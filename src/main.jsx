@@ -172,6 +172,7 @@ const Edit = () => <span>✏️</span>;
 function StudentDashboardView({ currentUser, activeEntry, todayEntries, recentEntries, onClockIn, onClockOut, onSubmitWorkLog, todayWorkLogs = [], recentWorkLogs = [], onLogout, fmtTime, fmtDate, darkMode }) {
   const [logNote, setLogNote] = React.useState('');
   const [skillsNote, setSkillsNote] = React.useState('');
+  const [clockOutDrive, setClockOutDrive] = React.useState('');
   const [clockingOut, setClockingOut] = React.useState(false);
   const [elapsed, setElapsed] = React.useState('');
   const [wlogWork, setWlogWork] = React.useState('');
@@ -203,8 +204,12 @@ function StudentDashboardView({ currentUser, activeEntry, todayEntries, recentEn
     if (logNote.trim()) parts.push('What I did:\n' + logNote.trim());
     if (skillsNote.trim()) parts.push('Key skills learned:\n' + skillsNote.trim());
     await onClockOut(parts.join('\n\n') || null);
+    if (logNote.trim() || clockOutDrive.trim()) {
+      await onSubmitWorkLog(logNote, clockOutDrive);
+    }
     setLogNote('');
     setSkillsNote('');
+    setClockOutDrive('');
   };
 
   const handleWorkLogSubmit = async () => {
@@ -258,6 +263,14 @@ function StudentDashboardView({ currentUser, activeEntry, todayEntries, recentEn
                   placeholder="e.g. Shot composition, colour grading"
                   rows={2}
                   style={{ width: '100%', borderRadius: 10, border: `1px solid ${darkMode ? '#374151' : '#d1d5db'}`, background: darkMode ? '#111827' : '#f9fafb', color: textPrimary, padding: '10px 12px', fontSize: 14, resize: 'vertical', boxSizing: 'border-box', marginBottom: 10 }}
+                />
+                <label style={{ color: textPrimary, fontSize: 13, fontWeight: 600, display: 'block', marginBottom: 6, textAlign: 'left' }}>💿 Which hard drive did you store your work on?</label>
+                <input
+                  type="text"
+                  value={clockOutDrive}
+                  onChange={e => setClockOutDrive(e.target.value)}
+                  placeholder="e.g. WD Black 2TB, Seagate #3…"
+                  style={{ width: '100%', borderRadius: 10, border: `2px solid ${clockOutDrive.trim() ? '#10b981' : (darkMode ? '#374151' : '#d1d5db')}`, background: darkMode ? '#111827' : '#f9fafb', color: textPrimary, padding: '10px 12px', fontSize: 14, boxSizing: 'border-box', marginBottom: 10 }}
                 />
                 <div style={{ display: 'flex', gap: 8 }}>
                   <button onClick={() => setClockingOut(false)}
