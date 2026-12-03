@@ -1608,6 +1608,11 @@ function EyeconMoments() {
   const [paymentSearch, setPaymentSearch] = useState('');
   const [showImportedJobs, setShowImportedJobs] = useState(false);
   const [logSearch, setLogSearch] = useState('');
+  const [studentLogFilterId, setStudentLogFilterId] = useState('');
+  const [studentLogFilterFrom, setStudentLogFilterFrom] = useState('');
+  const [studentLogFilterTo, setStudentLogFilterTo] = useState('');
+  const [shareTokens, setShareTokens] = useState([]);
+  const [shareTokensLoaded, setShareTokensLoaded] = useState(false);
   const logActivity = (action, jobName = '', details = '') => {
     const entry = { id: Date.now(), ts: new Date().toISOString(), action, jobName, details };
     const prev = (() => { try { return JSON.parse(localStorage.getItem('eyecon_activity_log') || '[]'); } catch { return []; } })();
@@ -8242,6 +8247,7 @@ Notes: ${j.notes || 'none'}`;
       { key: 'post-ideas', label: 'Posts' },
       { key: 'checklist',  label: 'Gear ✓' },
       { key: 'log',        label: 'Log' },
+      { key: 'student-logs', label: 'Student Logs' },
     ];
     const employeeTabs = [
       { key: 'employee-dashboard', label: 'My Jobs' },
@@ -24348,6 +24354,114 @@ Eyecon Moments
               ))}
             </div>
           )}
+        </div>
+      </div>
+    );
+  }
+
+  if (currentView === 'student-logs') {
+    const students = employees.filter(e => e.role === 'student');
+    const filtered = studentWorkLogs.filter(l => {
+      if (studentLogFilterId && String(l.employeeId) !== studentLogFilterId) return false;
+      if (studentLogFilterFrom && l.workDate < studentLogFilterFrom) return false;
+      if (studentLogFilterTo && l.workDate > studentLogFilterTo) return false;
+      return true;
+    }).sort((a, b) => b.workDate.localeCompare(a.workDate) || b.createdAt.localeCompare(a.createdAt));
+    return (
+      <div className={`min-h-screen ${darkMode ? 'bg-gray-900' : 'bg-gray-50'}`}>
+        {NavBar()}
+        <div className="px-4 py-4 max-w-2xl mx-auto">
+          <h2 className={`text-lg font-bold mb-4 ${darkMode ? 'text-white' : 'text-gray-900'}`}>📝 Student Work Logs</h2>
+
+          {/* Filters */}
+          <div className={`p-3 rounded-xl mb-4 flex flex-col gap-2 ${darkMode ? 'bg-gray-800' : 'bg-white border border-gray-200'}`}>
+            <select value={studentLogFilterId} onChange={e => setStudentLogFilterId(e.target.value)}
+              className={`w-full px-3 py-2 rounded-lg border text-sm ${darkMode ? 'bg-gray-700 border-gray-600 text-white' : 'bg-white border-gray-300 text-gray-900'}`}>
+              <option value="">All students</option>
+              {students.map(s => <option key={s.id} value={String(s.id)}>{s.name}</option>)}
+            </select>
+            <div className="flex gap-2">
+              <input type="date" value={studentLogFilterFrom} onChange={e => setStudentLogFilterFrom(e.target.value)}
+                className={`flex-1 px-3 py-2 rounded-lg border text-sm ${darkMode ? 'bg-gray-700 border-gray-600 text-white' : 'bg-white border-gray-300 text-gray-900'}`} />
+              <span className={`self-center text-sm ${darkMode ? 'text-gray-400' : 'text-gray-500'}`}>to</span>
+              <input type="date" value={studentLogFilterTo} onChange={e => setStudentLogFilterTo(e.target.value)}
+                className={`flex-1 px-3 py-2 rounded-lg border text-sm ${darkMode ? 'bg-gray-700 border-gray-600 text-white' : 'bg-white border-gray-300 text-gray-900'}`} />
+            </div>
+            {(studentLogFilterId || studentLogFilterFrom || studentLogFilterTo) && (
+              <button onClick={() => { setStudentLogFilterId(''); setStudentLogFilterFrom(''); setStudentLogFilterTo(''); }}
+                className="text-xs text-indigo-400 hover:text-indigo-300 self-start">Clear filters</button>
+            )}
+          </div>
+
+          {filtered.length === 0 ? (
+            <p className={`text-center py-8 text-sm ${darkMode ? 'text-gray-500' : 'text-gray-400'}`}>No log entries found.</p>
+          ) : (
+            <div className="space-y-3">
+              {filtered.map(l => {
+                const student = employees.find(e => e.id === l.employeeId);
+                return (
+                  <div key={l.id} className={`p-3 rounded-xl ${darkMode ? 'bg-gray-800' : 'bg-white border border-gray-200'}`}>
+                    <div className="flex justify-between items-start mb-1">
+                      <div>
+                        <span className={`font-semibold text-sm ${darkMode ? 'text-indigo-300' : 'text-indigo-700'}`}>{student?.name || 'Unknown'}</span>
+                        <span className={`ml-2 text-xs ${darkMode ? 'text-gray-400' : 'text-gray-500'}`}>{l.workDate}</span>
+                      </div>
+                      <span className={`text-xs ${darkMode ? 'text-gray-500' : 'text-gray-400'}`}>{new Date(l.createdAt).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}</span>
+                    </div>
+                    {l.workDescription && <p className={`text-sm mb-1 ${darkMode ? 'text-gray-300' : 'text-gray-700'}`}>{l.workDescription}</p>}
+                    {l.hardDrive && <p className={`text-sm font-medium ${darkMode ? 'text-indigo-400' : 'text-indigo-600'}`}>💿 {l.hardDrive}</p>}
+                    {!l.workDescription && !l.hardDrive && <p className={`text-xs italic ${darkMode ? 'text-gray-500' : 'text-gray-400'}`}>No details recorded</p>}
+                  </div>
+                );
+              })}
+              <p className={`text-center text-xs pt-2 ${darkMode ? 'text-gray-600' : 'text-gray-400'}`}>{filtered.length} {filtered.length === 1 ? 'entry' : 'entries'}</p>
+            </div>
+          )}
+
+          {/* Share link section */}
+          {(() => {
+            const loadTokens = async () => {
+              if (shareTokensLoaded) return;
+              const { data } = await db.from('share_tokens').select('*').order('created_at', { ascending: false });
+              if (data) setShareTokens(data.map(r => ({ id: r.id, token: r.token, label: r.label, revoked: r.revoked, createdAt: r.created_at })));
+              setShareTokensLoaded(true);
+            };
+            if (!shareTokensLoaded) loadTokens();
+            const activeTokens = shareTokens.filter(t => !t.revoked);
+            const baseUrl = 'https://eyeconapp.netlify.app/.netlify/functions/student-log-report';
+            const handleGenerate = async () => {
+              const { data } = await db.from('share_tokens').insert([{ label: 'College report' }]).select();
+              if (data?.[0]) setShareTokens(prev => [{ id: data[0].id, token: data[0].token, label: data[0].label, revoked: false, createdAt: data[0].created_at }, ...prev]);
+            };
+            const handleRevoke = async (id) => {
+              await db.from('share_tokens').update({ revoked: true }).eq('id', id);
+              setShareTokens(prev => prev.map(t => t.id === id ? { ...t, revoked: true } : t));
+            };
+            return (
+              <div className={`mt-6 p-4 rounded-xl ${darkMode ? 'bg-gray-800' : 'bg-white border border-gray-200'}`}>
+                <h3 className={`font-semibold text-sm mb-1 ${darkMode ? 'text-white' : 'text-gray-900'}`}>🔗 Share with college</h3>
+                <p className={`text-xs mb-3 ${darkMode ? 'text-gray-400' : 'text-gray-500'}`}>Generate a read-only link. Only work logs are shown — no other app data. You can revoke it at any time.</p>
+                {activeTokens.length === 0 ? (
+                  <button onClick={handleGenerate} className="px-4 py-2 rounded-lg text-sm font-semibold text-white bg-indigo-600 hover:bg-indigo-700">Generate link</button>
+                ) : (
+                  <div className="space-y-2">
+                    {activeTokens.map(t => (
+                      <div key={t.id} className={`flex items-center gap-2 p-2 rounded-lg ${darkMode ? 'bg-gray-700' : 'bg-indigo-50'}`}>
+                        <input readOnly value={`${baseUrl}?token=${t.token}`}
+                          className={`flex-1 text-xs rounded px-2 py-1 ${darkMode ? 'bg-gray-800 text-indigo-300 border border-gray-600' : 'bg-white text-indigo-700 border border-indigo-200'}`}
+                          onFocus={e => e.target.select()} />
+                        <button onClick={() => { try { navigator.clipboard.writeText(`${baseUrl}?token=${t.token}`); } catch(_) {} }}
+                          className={`text-xs px-2 py-1 rounded ${darkMode ? 'bg-gray-600 text-gray-200' : 'bg-white text-gray-600 border border-gray-200'}`}>Copy</button>
+                        <button onClick={() => handleRevoke(t.id)}
+                          className="text-xs px-2 py-1 rounded bg-red-100 text-red-600 hover:bg-red-200">Revoke</button>
+                      </div>
+                    ))}
+                    <button onClick={handleGenerate} className={`text-xs ${darkMode ? 'text-indigo-400' : 'text-indigo-600'} hover:underline`}>+ New link</button>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
         </div>
       </div>
     );
