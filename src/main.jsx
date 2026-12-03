@@ -1913,7 +1913,7 @@ function EyeconMoments() {
             if (saved && saved.role !== 'student') {
               const resolvedUser = saved.username?.toLowerCase() === 'sam' ? { ...saved, role: 'admin' } : saved;
               setCurrentUser(resolvedUser);
-              setCurrentView(resolvedUser.role === 'admin' || resolvedUser.role === 'manager' ? 'dashboard' : 'employee-dashboard');
+              setCurrentView(resolvedUser.role === 'admin' || resolvedUser.role === 'manager' ? 'dashboard' : resolvedUser.role === 'student' ? 'student-dashboard' : 'employee-dashboard');
               setShowClockInPrompt(true);
               if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
                 Notification.requestPermission().then(perm => { if (perm === 'granted') setTimeout(() => subscribeToPush(resolvedUser.id), 1000); }).catch(() => {});
