@@ -24420,21 +24420,22 @@ Eyecon Moments
 
           {/* Share link section */}
           {(() => {
+            const tokenFn = (body) => fetch('/.netlify/functions/manage-share-tokens', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...body, employee_id: currentUser?.id }) }).then(r => r.json());
             const loadTokens = async () => {
               if (shareTokensLoaded) return;
-              const { data } = await db.from('share_tokens').select('*').order('created_at', { ascending: false });
-              if (data) setShareTokens(data.map(r => ({ id: r.id, token: r.token, label: r.label, revoked: r.revoked, createdAt: r.created_at })));
+              const data = await tokenFn({ action: 'list' }).catch(() => []);
+              if (Array.isArray(data)) setShareTokens(data.map(r => ({ id: r.id, token: r.token, label: r.label, revoked: r.revoked, createdAt: r.created_at })));
               setShareTokensLoaded(true);
             };
             if (!shareTokensLoaded) loadTokens();
             const activeTokens = shareTokens.filter(t => !t.revoked);
             const baseUrl = 'https://eyeconapp.netlify.app/.netlify/functions/student-log-report';
             const handleGenerate = async () => {
-              const { data } = await db.from('share_tokens').insert([{ label: 'College report' }]).select();
-              if (data?.[0]) setShareTokens(prev => [{ id: data[0].id, token: data[0].token, label: data[0].label, revoked: false, createdAt: data[0].created_at }, ...prev]);
+              const r = await tokenFn({ action: 'create' }).catch(() => null);
+              if (r?.id) setShareTokens(prev => [{ id: r.id, token: r.token, label: r.label, revoked: false, createdAt: r.created_at }, ...prev]);
             };
             const handleRevoke = async (id) => {
-              await db.from('share_tokens').update({ revoked: true }).eq('id', id);
+              await tokenFn({ action: 'revoke', token_id: id });
               setShareTokens(prev => prev.map(t => t.id === id ? { ...t, revoked: true } : t));
             };
             return (
