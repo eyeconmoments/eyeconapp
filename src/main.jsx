@@ -24361,12 +24361,29 @@ Eyecon Moments
 
   if (currentView === 'student-logs') {
     const students = employees.filter(e => e.role === 'student');
-    const filtered = studentWorkLogs.filter(l => {
+    const studentIds = new Set(students.map(s => s.id));
+
+    const filteredWlogs = studentWorkLogs.filter(l => {
+      if (!studentIds.has(l.employeeId)) return false;
       if (studentLogFilterId && String(l.employeeId) !== studentLogFilterId) return false;
       if (studentLogFilterFrom && l.workDate < studentLogFilterFrom) return false;
       if (studentLogFilterTo && l.workDate > studentLogFilterTo) return false;
       return true;
-    }).sort((a, b) => b.workDate.localeCompare(a.workDate) || b.createdAt.localeCompare(a.createdAt));
+    }).map(l => ({ _type: 'worklog', _date: l.workDate, _sortKey: l.workDate + (l.createdAt || ''), ...l }));
+
+    const filteredClock = timeEntries.filter(e => {
+      if (!e.clockOut || !studentIds.has(e.employeeId)) return false;
+      if (!e.progressNote) return false;
+      if (studentLogFilterId && String(e.employeeId) !== studentLogFilterId) return false;
+      const dateStr = e.clockIn.toISOString().split('T')[0];
+      if (studentLogFilterFrom && dateStr < studentLogFilterFrom) return false;
+      if (studentLogFilterTo && dateStr > studentLogFilterTo) return false;
+      return true;
+    }).map(e => ({ _type: 'clock', _date: e.clockIn.toISOString().split('T')[0], _sortKey: e.clockIn.toISOString().split('T')[0] + e.clockIn.toISOString(), ...e }));
+
+    const filtered = [...filteredWlogs, ...filteredClock]
+      .sort((a, b) => b._sortKey.localeCompare(a._sortKey));
+
     return (
       <div className={`min-h-screen ${darkMode ? 'bg-gray-900' : 'bg-gray-50'}`}>
         {NavBar()}
@@ -24397,20 +24414,35 @@ Eyecon Moments
             <p className={`text-center py-8 text-sm ${darkMode ? 'text-gray-500' : 'text-gray-400'}`}>No log entries found.</p>
           ) : (
             <div className="space-y-3">
-              {filtered.map(l => {
-                const student = employees.find(e => e.id === l.employeeId);
+              {filtered.map(item => {
+                const student = employees.find(e => e.id === item.employeeId);
+                if (item._type === 'worklog') {
+                  return (
+                    <div key={`wl-${item.id}`} className={`p-3 rounded-xl ${darkMode ? 'bg-gray-800' : 'bg-white border border-gray-200'}`}>
+                      <div className="flex justify-between items-start mb-1">
+                        <div>
+                          <span className={`font-semibold text-sm ${darkMode ? 'text-indigo-300' : 'text-indigo-700'}`}>{student?.name || 'Unknown'}</span>
+                          <span className={`ml-2 text-xs ${darkMode ? 'text-gray-400' : 'text-gray-500'}`}>{item.workDate}</span>
+                        </div>
+                        <span className={`text-xs ${darkMode ? 'text-gray-500' : 'text-gray-400'}`}>{new Date(item.createdAt).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}</span>
+                      </div>
+                      {item.workDescription && <p className={`text-sm mb-1 ${darkMode ? 'text-gray-300' : 'text-gray-700'}`}>{item.workDescription}</p>}
+                      {item.hardDrive && <p className={`text-sm font-medium ${darkMode ? 'text-indigo-400' : 'text-indigo-600'}`}>💿 {item.hardDrive}</p>}
+                      {!item.workDescription && !item.hardDrive && <p className={`text-xs italic ${darkMode ? 'text-gray-500' : 'text-gray-400'}`}>No details recorded</p>}
+                    </div>
+                  );
+                }
                 return (
-                  <div key={l.id} className={`p-3 rounded-xl ${darkMode ? 'bg-gray-800' : 'bg-white border border-gray-200'}`}>
+                  <div key={`cl-${item.id}`} className={`p-3 rounded-xl ${darkMode ? 'bg-gray-800' : 'bg-white border border-gray-200'}`}>
                     <div className="flex justify-between items-start mb-1">
                       <div>
                         <span className={`font-semibold text-sm ${darkMode ? 'text-indigo-300' : 'text-indigo-700'}`}>{student?.name || 'Unknown'}</span>
-                        <span className={`ml-2 text-xs ${darkMode ? 'text-gray-400' : 'text-gray-500'}`}>{l.workDate}</span>
+                        <span className={`ml-2 text-xs ${darkMode ? 'text-gray-400' : 'text-gray-500'}`}>{item._date}</span>
+                        <span className={`ml-2 text-xs px-1.5 py-0.5 rounded ${darkMode ? 'bg-gray-700 text-gray-400' : 'bg-gray-100 text-gray-500'}`}>clock-out note</span>
                       </div>
-                      <span className={`text-xs ${darkMode ? 'text-gray-500' : 'text-gray-400'}`}>{new Date(l.createdAt).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}</span>
+                      <span className={`text-xs ${darkMode ? 'text-gray-500' : 'text-gray-400'}`}>{item.clockOut ? fmtTime(item.clockOut) : ''}</span>
                     </div>
-                    {l.workDescription && <p className={`text-sm mb-1 ${darkMode ? 'text-gray-300' : 'text-gray-700'}`}>{l.workDescription}</p>}
-                    {l.hardDrive && <p className={`text-sm font-medium ${darkMode ? 'text-indigo-400' : 'text-indigo-600'}`}>💿 {l.hardDrive}</p>}
-                    {!l.workDescription && !l.hardDrive && <p className={`text-xs italic ${darkMode ? 'text-gray-500' : 'text-gray-400'}`}>No details recorded</p>}
+                    <p className={`text-sm ${darkMode ? 'text-gray-300' : 'text-gray-700'}`}>{item.progressNote}</p>
                   </div>
                 );
               })}

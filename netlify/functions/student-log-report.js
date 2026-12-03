@@ -41,14 +41,27 @@ exports.handler = async (event) => {
     const employees = await supabase('employees?role=eq.student&select=id,name', key);
     const empMap = {};
     employees.forEach(e => { empMap[e.id] = e.name; });
+    const studentIds = employees.map(e => e.id);
 
-    // Fetch all work logs, newest first
-    const logs = await supabase('student_work_logs?select=id,employee_id,work_date,work_description,hard_drive,created_at&order=work_date.desc,created_at.desc', key);
+    // Fetch all work logs
+    const wlogs = await supabase('student_work_logs?select=id,employee_id,work_date,work_description,hard_drive,created_at&order=work_date.desc,created_at.desc', key);
+
+    // Fetch completed clock shifts for students that have a progress note (pre-dates the work log form)
+    let clockRows = [];
+    if (studentIds.length) {
+      const idList = studentIds.join(',');
+      clockRows = await supabase(`time_entries?employee_id=in.(${idList})&clock_out=not.is.null&progress_note=not.is.null&select=id,employee_id,clock_in,clock_out,progress_note&order=clock_in.desc`, key);
+    }
+
+    // Combine and sort by date desc
+    const wlogItems = wlogs.map(l => ({ date: l.work_date, employeeId: l.employee_id, text: l.work_description, hardDrive: l.hard_drive, source: 'worklog' }));
+    const clockItems = clockRows.map(e => ({ date: e.clock_in.split('T')[0], employeeId: e.employee_id, text: e.progress_note, hardDrive: null, source: 'clock', clockOut: e.clock_out }));
+    const combined = [...wlogItems, ...clockItems].sort((a, b) => b.date.localeCompare(a.date));
 
     return {
       statusCode: 200,
       headers: { 'Content-Type': 'text/html; charset=utf-8', 'X-Frame-Options': 'DENY', 'X-Content-Type-Options': 'nosniff' },
-      body: reportPage(label, logs, empMap),
+      body: reportPage(label, combined, empMap),
     };
   } catch (err) {
     console.error('student-log-report error:', err);
@@ -65,12 +78,13 @@ h2{color:#111827;margin-top:0}p{color:#6b7280}</style></head>
 <body><div class="box"><h2>🔒 Access Denied</h2><p>${msg}</p></div></body></html>`;
 }
 
-function reportPage(label, logs, empMap) {
-  const rows = logs.map(l => {
-    const name = empMap[l.employee_id] || 'Unknown';
-    const work = l.work_description ? escHtml(l.work_description) : '<em style="color:#9ca3af">—</em>';
-    const drive = l.hard_drive ? `💿 ${escHtml(l.hard_drive)}` : '<em style="color:#9ca3af">—</em>';
-    return `<tr><td>${escHtml(l.work_date)}</td><td>${escHtml(name)}</td><td>${work}</td><td>${drive}</td></tr>`;
+function reportPage(label, items, empMap) {
+  const rows = items.map(item => {
+    const name = empMap[item.employeeId] || 'Unknown';
+    const work = item.text ? escHtml(item.text) : '<em style="color:#9ca3af">—</em>';
+    const drive = item.hardDrive ? `💿 ${escHtml(item.hardDrive)}` : '<em style="color:#9ca3af">—</em>';
+    const srcBadge = item.source === 'clock' ? '<span style="font-size:.7rem;background:#f3f4f6;color:#6b7280;padding:1px 5px;border-radius:4px;margin-left:4px">clock-out note</span>' : '';
+    return `<tr><td>${escHtml(item.date)}${srcBadge}</td><td>${escHtml(name)}</td><td>${work}</td><td>${drive}</td></tr>`;
   }).join('');
 
   const empty = rows ? '' : '<tr><td colspan="4" style="text-align:center;color:#9ca3af;padding:24px">No entries yet.</td></tr>';
@@ -92,7 +106,7 @@ function reportPage(label, logs, empMap) {
 </style></head>
 <body><div class="wrap">
   <h1>📝 ${escHtml(label)}</h1>
-  <p class="sub">Eyecon Moments · Read-only report · ${logs.length} ${logs.length === 1 ? 'entry' : 'entries'}</p>
+  <p class="sub">Eyecon Moments · Read-only report · ${items.length} ${items.length === 1 ? 'entry' : 'entries'}</p>
   <table>
     <thead><tr><th>Date</th><th>Student</th><th>What they worked on</th><th>Hard drive</th></tr></thead>
     <tbody>${rows}${empty}</tbody>
