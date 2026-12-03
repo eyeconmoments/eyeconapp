@@ -1959,12 +1959,14 @@ function EyeconMoments() {
           }
         } catch(e) { /* quotes table may not exist yet */ }
 
-        // Auto-login: if this device has a saved user, skip the login screen
+        // Auto-login: if this device has a saved user, skip the login screen.
+        // Students are never auto-logged in — they must always enter their PIN so a
+        // shared PC never shows someone else's session to the next person.
         try {
           const savedId = localStorage.getItem('eyecon_saved_user') || sessionStorage.getItem('eyecon_saved_user');
           if (savedId) {
             const saved = (empRes.data || []).find(e => String(e.id) === savedId);
-            if (saved) {
+            if (saved && saved.role !== 'student') {
               const resolvedUser = saved.username?.toLowerCase() === 'sam' ? { ...saved, role: 'admin' } : saved;
               setCurrentUser(resolvedUser);
               setCurrentView(resolvedUser.role === 'admin' || resolvedUser.role === 'manager' ? 'dashboard' : resolvedUser.role === 'student' ? 'student-dashboard' : 'employee-dashboard');
@@ -1975,6 +1977,8 @@ function EyeconMoments() {
                 setTimeout(() => subscribeToPush(resolvedUser.id), 1000);
               }
             } else {
+              // No matching user, or it's a student — clear all saved state so the
+              // next person who opens the app sees a clean login screen.
               localStorage.removeItem('eyecon_saved_user');
               try { sessionStorage.removeItem('eyecon_saved_user'); } catch(_) {}
             }
@@ -11364,9 +11368,21 @@ Notes: ${j.notes || 'none'}`;
                                     >
                                       {job.driveFolderUrl ? '☁️ ' : '🔗 '}{job.jobName}
                                     </button>
-                                    <span className={`font-bold shrink-0 ${done ? 'text-green-600' : reported > 0 ? 'text-orange-500' : 'text-gray-400'}`}>
-                                      {done ? '✅ 100%' : reported > 0 ? `${reported}%` : '⏳ 0%'}
-                                    </span>
+                                    <div className="flex items-center gap-1 shrink-0">
+                                      <span className={`font-bold ${done ? 'text-green-600' : reported > 0 ? 'text-orange-500' : 'text-gray-400'}`}>
+                                        {done ? '✅ 100%' : reported > 0 ? `${reported}%` : '⏳ 0%'}
+                                      </span>
+                                      <button
+                                        title={isJobOnHold(job) ? 'Resume job' : 'Put on hold'}
+                                        onClick={e => { e.stopPropagation(); isJobOnHold(job) ? resumeJobFromHold(job.id) : putJobOnHold(job.id); }}
+                                        className="opacity-0 group-hover:opacity-100 transition-opacity ml-1 px-1 py-0.5 rounded text-xs bg-orange-100 hover:bg-orange-200 text-orange-700"
+                                      >{isJobOnHold(job) ? '▶' : '⏸'}</button>
+                                      <button
+                                        title="Archive job"
+                                        onClick={e => { e.stopPropagation(); toggleArchiveJob(job.id); }}
+                                        className="opacity-0 group-hover:opacity-100 transition-opacity px-1 py-0.5 rounded text-xs bg-gray-100 hover:bg-gray-200 text-gray-600"
+                                      >📦</button>
+                                    </div>
                                   </div>
                                   <ProgressBar pct={reported} color={done ? 'bg-green-500' : 'bg-orange-400'} />
                                   {/* Hover history tooltip */}
@@ -11417,7 +11433,7 @@ Notes: ${j.notes || 'none'}`;
                                 : stageBase;
                               const completedStages = job.stages.filter(s => s.status === 'completed');
                               return (
-                                <div key={job.id} className="text-xs py-1.5 px-2 rounded relative" style={{background: allDone ? '#f0fdf4' : '#fef9f0'}}>
+                                <div key={job.id} className="text-xs py-1.5 px-2 rounded relative group" style={{background: allDone ? '#f0fdf4' : '#fef9f0'}}>
                                   <div className="flex items-center justify-between">
                                     <button
                                       className="text-gray-800 truncate flex-1 mr-2 text-left hover:text-blue-600 hover:underline cursor-pointer transition-colors"
@@ -11434,10 +11450,22 @@ Notes: ${j.notes || 'none'}`;
                                     >
                                       {job.driveFolderUrl ? '☁️ ' : '🔗 '}{job.jobName}
                                     </button>
-                                    <span className={`font-bold shrink-0 ${allDone ? 'text-green-600' : pct > 0 ? 'text-blue-600' : 'text-gray-400'}`}>
-                                      {allDone ? '✅ 100%' : `${pct}%`}
-                                      <span className="font-normal text-gray-400 ml-1">({doneStages}/{totalStages})</span>
-                                    </span>
+                                    <div className="flex items-center gap-1 shrink-0">
+                                      <span className={`font-bold ${allDone ? 'text-green-600' : pct > 0 ? 'text-blue-600' : 'text-gray-400'}`}>
+                                        {allDone ? '✅ 100%' : `${pct}%`}
+                                        <span className="font-normal text-gray-400 ml-1">({doneStages}/{totalStages})</span>
+                                      </span>
+                                      <button
+                                        title={isJobOnHold(job) ? 'Resume job' : 'Put on hold'}
+                                        onClick={e => { e.stopPropagation(); isJobOnHold(job) ? resumeJobFromHold(job.id) : putJobOnHold(job.id); }}
+                                        className="opacity-0 group-hover:opacity-100 transition-opacity ml-1 px-1 py-0.5 rounded text-xs bg-orange-100 hover:bg-orange-200 text-orange-700"
+                                      >{isJobOnHold(job) ? '▶' : '⏸'}</button>
+                                      <button
+                                        title="Archive job"
+                                        onClick={e => { e.stopPropagation(); toggleArchiveJob(job.id); }}
+                                        className="opacity-0 group-hover:opacity-100 transition-opacity px-1 py-0.5 rounded text-xs bg-gray-100 hover:bg-gray-200 text-gray-600"
+                                      >📦</button>
+                                    </div>
                                   </div>
                                   <ProgressBar pct={pct} color={allDone ? 'bg-green-500' : 'bg-blue-500'} />
                                   {/* Hover history tooltip */}
