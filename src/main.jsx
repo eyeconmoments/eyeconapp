@@ -24474,6 +24474,7 @@ Eyecon Moments
   }
 
   if (currentView === 'student-logs') {
+    const fmtTime = (d) => d ? new Date(d).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }) : '—';
     const students = employees.filter(e => e.role === 'student');
     const studentIds = new Set(students.map(s => s.id));
 
