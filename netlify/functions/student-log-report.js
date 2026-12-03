@@ -55,7 +55,7 @@ exports.handler = async (event) => {
 
     // Combine and sort by date desc
     const wlogItems = wlogs.map(l => ({ date: l.work_date, employeeId: l.employee_id, text: l.work_description, hardDrive: l.hard_drive, source: 'worklog' }));
-    const clockItems = clockRows.map(e => ({ date: e.clock_in.split('T')[0], employeeId: e.employee_id, text: e.progress_note, hardDrive: null, source: 'clock', clockOut: e.clock_out }));
+    const clockItems = clockRows.map(e => ({ date: e.clock_in.split('T')[0], employeeId: e.employee_id, text: e.progress_note, hardDrive: null, source: 'clock' }));
     const combined = [...wlogItems, ...clockItems].sort((a, b) => b.date.localeCompare(a.date));
 
     return {
