@@ -1903,12 +1903,14 @@ function EyeconMoments() {
           }
         } catch(e) { /* quotes table may not exist yet */ }
 
-        // Auto-login: if this device has a saved user, skip the login screen
+        // Auto-login: if this device has a saved user, skip the login screen.
+        // Students are never auto-logged in — they must always enter their PIN so a
+        // shared PC never shows someone else's session to the next person.
         try {
           const savedId = localStorage.getItem('eyecon_saved_user') || sessionStorage.getItem('eyecon_saved_user');
           if (savedId) {
             const saved = (empRes.data || []).find(e => String(e.id) === savedId);
-            if (saved) {
+            if (saved && saved.role !== 'student') {
               const resolvedUser = saved.username?.toLowerCase() === 'sam' ? { ...saved, role: 'admin' } : saved;
               setCurrentUser(resolvedUser);
               setCurrentView(resolvedUser.role === 'admin' || resolvedUser.role === 'manager' ? 'dashboard' : resolvedUser.role === 'student' ? 'student-dashboard' : 'employee-dashboard');
@@ -1919,6 +1921,8 @@ function EyeconMoments() {
                 setTimeout(() => subscribeToPush(resolvedUser.id), 1000);
               }
             } else {
+              // No matching user, or it's a student — clear all saved state so the
+              // next person who opens the app sees a clean login screen.
               localStorage.removeItem('eyecon_saved_user');
               try { sessionStorage.removeItem('eyecon_saved_user'); } catch(_) {}
             }
