@@ -78,8 +78,19 @@ const rowToEntry = (r) => ({
   id: r.id, employeeId: r.employee_id, jobId: r.job_id,
   clockIn: new Date(r.clock_in), clockOut: r.clock_out ? new Date(r.clock_out) : null,
   hoursWorked: r.hours_worked, description: r.description || null,
-  progressPercent: r.progress_percent ?? null, progressNote: r.progress_note || null
+  progressPercent: r.progress_percent ?? null, progressNote: r.progress_note || null,
+  amendedClockIn: r.amended_clock_in ? new Date(r.amended_clock_in) : null,
+  amendedClockOut: r.amended_clock_out ? new Date(r.amended_clock_out) : null,
+  amendedAt: r.amended_at ? new Date(r.amended_at) : null,
 });
+
+/*
+-- Run in Supabase SQL editor:
+ALTER TABLE time_entries
+  ADD COLUMN IF NOT EXISTS amended_clock_in timestamptz,
+  ADD COLUMN IF NOT EXISTS amended_clock_out timestamptz,
+  ADD COLUMN IF NOT EXISTS amended_at timestamptz;
+*/
 
 /*
 -- Run in Supabase SQL editor:
@@ -169,7 +180,7 @@ const AlertTriangle = () => <span>⚠️</span>;
 const Video = () => <span>🎥</span>;
 const Edit = () => <span>✏️</span>;
 // ── StudentDashboardView ─────────────────────────────────────────────────────
-function StudentDashboardView({ currentUser, activeEntry, todayEntries, recentEntries, onClockIn, onClockOut, onSubmitWorkLog, todayWorkLogs = [], recentWorkLogs = [], onLogout, fmtTime, fmtDate, darkMode }) {
+function StudentDashboardView({ currentUser, activeEntry, todayEntries, recentEntries, onClockIn, onClockOut, onSubmitWorkLog, onAmendEntry, todayWorkLogs = [], recentWorkLogs = [], onLogout, fmtTime, fmtDate, darkMode }) {
   const [logNote, setLogNote] = React.useState('');
   const [skillsNote, setSkillsNote] = React.useState('');
   const [clockOutDrive, setClockOutDrive] = React.useState('');
@@ -178,6 +189,35 @@ function StudentDashboardView({ currentUser, activeEntry, todayEntries, recentEn
   const [wlogWork, setWlogWork] = React.useState('');
   const [wlogDrive, setWlogDrive] = React.useState('');
   const [wlogSaving, setWlogSaving] = React.useState(false);
+  const [amendModal, setAmendModal] = React.useState(null); // { entry, clockInVal, clockOutVal, saving, error }
+
+  const toTimeInputVal = (d) => {
+    if (!d) return '';
+    const dt = new Date(d);
+    return String(dt.getHours()).padStart(2,'0') + ':' + String(dt.getMinutes()).padStart(2,'0');
+  };
+  const openAmend = (entry) => {
+    const base = entry.amendedClockIn || entry.clockIn;
+    const baseOut = entry.amendedClockOut || entry.clockOut;
+    setAmendModal({ entry, clockInVal: toTimeInputVal(base), clockOutVal: toTimeInputVal(baseOut), saving: false, error: '' });
+  };
+  const handleAmendSave = async () => {
+    if (!amendModal) return;
+    const { entry, clockInVal, clockOutVal } = amendModal;
+    if (!clockInVal) { setAmendModal(m => ({ ...m, error: 'Clock-in time is required.' })); return; }
+    const baseDate = new Date(entry.clockIn);
+    const [ciH, ciM] = clockInVal.split(':').map(Number);
+    const newClockIn = new Date(baseDate); newClockIn.setHours(ciH, ciM, 0, 0);
+    let newClockOut = null;
+    if (clockOutVal && entry.clockOut) {
+      const [coH, coM] = clockOutVal.split(':').map(Number);
+      newClockOut = new Date(entry.clockOut); newClockOut.setHours(coH, coM, 0, 0);
+      if (newClockOut <= newClockIn) { setAmendModal(m => ({ ...m, error: 'Clock-out must be after clock-in.' })); return; }
+    }
+    setAmendModal(m => ({ ...m, saving: true, error: '' }));
+    await onAmendEntry(entry.id, newClockIn, newClockOut);
+    setAmendModal(null);
+  };
 
   React.useEffect(() => {
     if (!activeEntry) { setElapsed(''); return; }
@@ -223,6 +263,33 @@ function StudentDashboardView({ currentUser, activeEntry, todayEntries, recentEn
 
   return (
     <div style={{ minHeight: '100vh', background: bg, padding: '16px', maxWidth: 480, margin: '0 auto' }}>
+      {/* Amend Modal */}
+      {amendModal && (
+        <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.6)', zIndex: 1000, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 16 }}>
+          <div style={{ background: darkMode ? '#1f2937' : '#fff', borderRadius: 16, padding: 24, width: '100%', maxWidth: 360 }}>
+            <h3 style={{ color: textPrimary, fontSize: 17, fontWeight: 700, marginBottom: 4, marginTop: 0 }}>Amend Clock Times</h3>
+            <p style={{ color: textSecondary, fontSize: 12, marginBottom: 16 }}>
+              Original: {fmtTime(amendModal.entry.clockIn)} → {amendModal.entry.clockOut ? fmtTime(amendModal.entry.clockOut) : '—'}<br/>
+              Your correction is recorded alongside the original.
+            </p>
+            <label style={{ color: textSecondary, fontSize: 13, display: 'block', marginBottom: 4 }}>Corrected clock-in time</label>
+            <input type="time" value={amendModal.clockInVal} onChange={e => setAmendModal(m => ({ ...m, clockInVal: e.target.value }))}
+              style={{ width: '100%', borderRadius: 8, border: `1px solid ${darkMode ? '#374151' : '#d1d5db'}`, background: darkMode ? '#111827' : '#f9fafb', color: textPrimary, padding: '8px 12px', fontSize: 15, boxSizing: 'border-box', marginBottom: 12 }} />
+            {amendModal.entry.clockOut && <>
+              <label style={{ color: textSecondary, fontSize: 13, display: 'block', marginBottom: 4 }}>Corrected clock-out time</label>
+              <input type="time" value={amendModal.clockOutVal} onChange={e => setAmendModal(m => ({ ...m, clockOutVal: e.target.value }))}
+                style={{ width: '100%', borderRadius: 8, border: `1px solid ${darkMode ? '#374151' : '#d1d5db'}`, background: darkMode ? '#111827' : '#f9fafb', color: textPrimary, padding: '8px 12px', fontSize: 15, boxSizing: 'border-box', marginBottom: 12 }} />
+            </>}
+            {amendModal.error && <p style={{ color: '#ef4444', fontSize: 13, marginBottom: 10 }}>{amendModal.error}</p>}
+            <div style={{ display: 'flex', gap: 8 }}>
+              <button onClick={() => setAmendModal(null)} style={{ flex: 1, background: darkMode ? '#374151' : '#e5e7eb', color: textPrimary, border: 'none', borderRadius: 10, padding: '11px', fontSize: 14, fontWeight: 600, cursor: 'pointer' }}>Cancel</button>
+              <button onClick={handleAmendSave} disabled={amendModal.saving} style={{ flex: 2, background: '#6366f1', color: '#fff', border: 'none', borderRadius: 10, padding: '11px', fontSize: 14, fontWeight: 700, cursor: amendModal.saving ? 'wait' : 'pointer' }}>
+                {amendModal.saving ? 'Saving…' : 'Save Amendment'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
       {/* Header */}
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 24 }}>
         <div>
@@ -305,10 +372,21 @@ function StudentDashboardView({ currentUser, activeEntry, todayEntries, recentEn
             {todayEntries.map(e => (
               <div key={e.id} style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <span style={{ color: textPrimary, fontWeight: 600, fontSize: 14 }}>{fmtTime(e.clockIn)} → {e.clockOut ? fmtTime(e.clockOut) : 'In progress'}</span>
+                  <div>
+                    <span style={{ color: textPrimary, fontWeight: 600, fontSize: 14 }}>
+                      {fmtTime(e.amendedClockIn || e.clockIn)} → {e.clockOut ? fmtTime(e.amendedClockOut || e.clockOut) : 'In progress'}
+                    </span>
+                    {e.amendedClockIn && <span style={{ marginLeft: 6, fontSize: 11, color: '#f59e0b', fontWeight: 600, background: 'rgba(245,158,11,0.12)', borderRadius: 4, padding: '1px 5px' }}>amended</span>}
+                  </div>
                   {e.hoursWorked != null && <span style={{ color: '#6366f1', fontWeight: 700, fontSize: 14 }}>{e.hoursWorked.toFixed(1)}h</span>}
                 </div>
+                {e.amendedClockIn && <div style={{ color: textSecondary, fontSize: 11 }}>Original: {fmtTime(e.clockIn)} → {e.clockOut ? fmtTime(e.clockOut) : '—'}</div>}
                 {e.progressNote && <div style={{ color: textSecondary, fontSize: 13, fontStyle: 'italic' }}>"{e.progressNote}"</div>}
+                {e.clockOut && onAmendEntry && (
+                  <button onClick={() => openAmend(e)} style={{ alignSelf: 'flex-start', marginTop: 2, background: 'transparent', border: `1px solid ${darkMode ? '#4b5563' : '#d1d5db'}`, borderRadius: 6, padding: '2px 8px', fontSize: 11, color: textSecondary, cursor: 'pointer' }}>
+                    Amend time
+                  </button>
+                )}
               </div>
             ))}
           </div>
@@ -324,9 +402,22 @@ function StudentDashboardView({ currentUser, activeEntry, todayEntries, recentEn
               <div key={e.id} style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                   <span style={{ color: textSecondary, fontSize: 13 }}>{fmtDate(e.clockIn)}</span>
-                  {e.hoursWorked != null && <span style={{ color: '#6366f1', fontWeight: 600, fontSize: 13 }}>{e.hoursWorked.toFixed(1)}h</span>}
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    {e.amendedClockIn && <span style={{ fontSize: 10, color: '#f59e0b', fontWeight: 600, background: 'rgba(245,158,11,0.12)', borderRadius: 4, padding: '1px 4px' }}>amended</span>}
+                    {e.hoursWorked != null && <span style={{ color: '#6366f1', fontWeight: 600, fontSize: 13 }}>{e.hoursWorked.toFixed(1)}h</span>}
+                  </div>
                 </div>
-                <div style={{ color: textPrimary, fontSize: 13 }}>{fmtTime(e.clockIn)} → {e.clockOut ? fmtTime(e.clockOut) : '—'}</div>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                  <div style={{ color: textPrimary, fontSize: 13 }}>
+                    {fmtTime(e.amendedClockIn || e.clockIn)} → {e.clockOut ? fmtTime(e.amendedClockOut || e.clockOut) : '—'}
+                  </div>
+                  {e.clockOut && onAmendEntry && (
+                    <button onClick={() => openAmend(e)} style={{ background: 'transparent', border: `1px solid ${darkMode ? '#4b5563' : '#d1d5db'}`, borderRadius: 6, padding: '2px 8px', fontSize: 11, color: textSecondary, cursor: 'pointer' }}>
+                      Amend
+                    </button>
+                  )}
+                </div>
+                {e.amendedClockIn && <div style={{ color: textSecondary, fontSize: 11 }}>Original: {fmtTime(e.clockIn)} → {e.clockOut ? fmtTime(e.clockOut) : '—'}</div>}
                 {e.progressNote && <div style={{ color: textSecondary, fontSize: 12, fontStyle: 'italic' }}>"{e.progressNote}"</div>}
               </div>
             ))}
@@ -4803,6 +4894,24 @@ function EyeconMoments() {
       }
     };
 
+    const handleStudentAmend = async (entryId, newClockIn, newClockOut) => {
+      const existing = timeEntries.find(e => e.id === entryId);
+      if (!existing) return;
+      const ciRef = newClockIn;
+      const coRef = newClockOut || existing.clockOut;
+      const hoursWorked = coRef ? Math.max(0, Math.round(((coRef - ciRef) / (1000 * 60 * 60)) * 10) / 10) : existing.hoursWorked;
+      const update = {
+        amended_clock_in: newClockIn.toISOString(),
+        amended_clock_out: newClockOut ? newClockOut.toISOString() : null,
+        amended_at: new Date().toISOString(),
+        hours_worked: hoursWorked,
+      };
+      await db.from('time_entries').update(update).eq('id', entryId);
+      setTimeEntries(prev => prev.map(e => e.id === entryId
+        ? { ...e, amendedClockIn: newClockIn, amendedClockOut: newClockOut || null, amendedAt: new Date(), hoursWorked }
+        : e));
+    };
+
     return (
       <StudentDashboardView
         currentUser={currentUser}
@@ -4811,6 +4920,7 @@ function EyeconMoments() {
         recentEntries={studentEntries.slice(0, 20)}
         onClockIn={handleStudentClockIn}
         onClockOut={handleStudentClockOut}
+        onAmendEntry={handleStudentAmend}
         onSubmitWorkLog={handleSubmitWorkLog}
         todayWorkLogs={todayWorkLogs}
         recentWorkLogs={myWorkLogs.slice(0, 20)}
@@ -20251,7 +20361,11 @@ Eyecon Moments
                       </div>
                       <div className="text-right">
                         <p className="text-lg font-bold text-green-500">{entry.hoursWorked}h</p>
-                        <p className={`text-xs ${dm ? 'text-gray-500' : 'text-gray-400'}`}>{formatTime(entry.clockIn)} - {formatTime(entry.clockOut)}</p>
+                        <p className={`text-xs ${dm ? 'text-gray-500' : 'text-gray-400'}`}>
+                          {entry.amendedClockIn ? formatTime(entry.amendedClockIn) : formatTime(entry.clockIn)} - {entry.amendedClockOut ? formatTime(entry.amendedClockOut) : formatTime(entry.clockOut)}
+                          {entry.amendedClockIn && <span className="ml-1.5 text-amber-500 font-semibold">amended</span>}
+                        </p>
+                        {entry.amendedClockIn && <p className={`text-xs ${dm ? 'text-gray-600' : 'text-gray-400'}`}>Orig: {formatTime(entry.clockIn)} - {formatTime(entry.clockOut)}</p>}
                         {entry.progressPercent !== null && (
                           <div className="flex items-center justify-end gap-1.5 mt-1">
                             <div className={`w-14 h-1.5 rounded-full ${dm ? 'bg-gray-700' : 'bg-gray-200'}`}>
@@ -24439,9 +24553,13 @@ Eyecon Moments
                         <span className={`font-semibold text-sm ${darkMode ? 'text-indigo-300' : 'text-indigo-700'}`}>{student?.name || 'Unknown'}</span>
                         <span className={`ml-2 text-xs ${darkMode ? 'text-gray-400' : 'text-gray-500'}`}>{item._date}</span>
                         <span className={`ml-2 text-xs px-1.5 py-0.5 rounded ${darkMode ? 'bg-gray-700 text-gray-400' : 'bg-gray-100 text-gray-500'}`}>clock-out note</span>
+                        {item.amendedClockIn && <span className="ml-2 text-xs px-1.5 py-0.5 rounded bg-amber-100 text-amber-700 font-semibold">amended</span>}
                       </div>
-                      <span className={`text-xs ${darkMode ? 'text-gray-500' : 'text-gray-400'}`}>{item.clockOut ? fmtTime(item.clockOut) : ''}</span>
+                      <span className={`text-xs ${darkMode ? 'text-gray-500' : 'text-gray-400'}`}>
+                        {item.amendedClockIn ? fmtTime(item.amendedClockIn) : fmtTime(item.clockIn)} → {item.amendedClockOut ? fmtTime(item.amendedClockOut) : (item.clockOut ? fmtTime(item.clockOut) : '')}
+                      </span>
                     </div>
+                    {item.amendedClockIn && <p className={`text-xs mb-1 ${darkMode ? 'text-gray-500' : 'text-gray-400'}`}>Orig: {fmtTime(item.clockIn)} → {item.clockOut ? fmtTime(item.clockOut) : '—'}</p>}
                     <p className={`text-sm ${darkMode ? 'text-gray-300' : 'text-gray-700'}`}>{item.progressNote}</p>
                   </div>
                 );
