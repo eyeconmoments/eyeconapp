@@ -169,11 +169,14 @@ const AlertTriangle = () => <span>⚠️</span>;
 const Video = () => <span>🎥</span>;
 const Edit = () => <span>✏️</span>;
 // ── StudentDashboardView ─────────────────────────────────────────────────────
-function StudentDashboardView({ currentUser, activeEntry, todayEntries, recentEntries, onClockIn, onClockOut, onLogout, fmtTime, fmtDate, darkMode }) {
+function StudentDashboardView({ currentUser, activeEntry, todayEntries, recentEntries, onClockIn, onClockOut, onSubmitWorkLog, todayWorkLogs = [], recentWorkLogs = [], onLogout, fmtTime, fmtDate, darkMode }) {
   const [logNote, setLogNote] = React.useState('');
   const [skillsNote, setSkillsNote] = React.useState('');
   const [clockingOut, setClockingOut] = React.useState(false);
   const [elapsed, setElapsed] = React.useState('');
+  const [wlogWork, setWlogWork] = React.useState('');
+  const [wlogDrive, setWlogDrive] = React.useState('');
+  const [wlogSaving, setWlogSaving] = React.useState(false);
 
   React.useEffect(() => {
     if (!activeEntry) { setElapsed(''); return; }
@@ -202,6 +205,15 @@ function StudentDashboardView({ currentUser, activeEntry, todayEntries, recentEn
     await onClockOut(parts.join('\n\n') || null);
     setLogNote('');
     setSkillsNote('');
+  };
+
+  const handleWorkLogSubmit = async () => {
+    if (!wlogWork.trim() && !wlogDrive.trim()) return;
+    setWlogSaving(true);
+    await onSubmitWorkLog(wlogWork, wlogDrive);
+    setWlogWork('');
+    setWlogDrive('');
+    setWlogSaving(false);
   };
 
   return (
@@ -292,7 +304,7 @@ function StudentDashboardView({ currentUser, activeEntry, todayEntries, recentEn
 
       {/* Recent history */}
       {recentEntries.filter(e => new Date(e.clockIn).toDateString() !== new Date().toDateString()).length > 0 && (
-        <div style={card}>
+        <div style={{ ...card, marginBottom: 16 }}>
           <h2 style={{ color: textPrimary, fontSize: 15, fontWeight: 700, marginBottom: 12, marginTop: 0 }}>Recent</h2>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
             {recentEntries.filter(e => new Date(e.clockIn).toDateString() !== new Date().toDateString()).slice(0, 10).map(e => (
@@ -308,6 +320,47 @@ function StudentDashboardView({ currentUser, activeEntry, todayEntries, recentEn
           </div>
         </div>
       )}
+
+      {/* Daily Work Log */}
+      <div style={{ ...card, marginBottom: 16 }}>
+        <h2 style={{ color: textPrimary, fontSize: 15, fontWeight: 700, marginBottom: 4, marginTop: 0 }}>📝 Daily Work Log</h2>
+        <p style={{ color: textSecondary, fontSize: 12, marginBottom: 12 }}>Log what you worked on and which hard drive you used today.</p>
+        <label style={{ color: textSecondary, fontSize: 13, display: 'block', marginBottom: 6 }}>What did you work on today?</label>
+        <textarea
+          value={wlogWork}
+          onChange={e => setWlogWork(e.target.value)}
+          placeholder="Describe what you worked on..."
+          rows={3}
+          style={{ width: '100%', borderRadius: 10, border: `1px solid ${darkMode ? '#374151' : '#d1d5db'}`, background: darkMode ? '#111827' : '#f9fafb', color: textPrimary, padding: '10px 12px', fontSize: 14, resize: 'vertical', boxSizing: 'border-box', marginBottom: 10 }}
+        />
+        <label style={{ color: textSecondary, fontSize: 13, display: 'block', marginBottom: 6 }}>Which hard drive did you use?</label>
+        <input
+          type="text"
+          value={wlogDrive}
+          onChange={e => setWlogDrive(e.target.value)}
+          placeholder="e.g. WD Black 2TB, Seagate #3..."
+          style={{ width: '100%', borderRadius: 10, border: `1px solid ${darkMode ? '#374151' : '#d1d5db'}`, background: darkMode ? '#111827' : '#f9fafb', color: textPrimary, padding: '10px 12px', fontSize: 14, boxSizing: 'border-box', marginBottom: 12 }}
+        />
+        <button
+          onClick={handleWorkLogSubmit}
+          disabled={wlogSaving || (!wlogWork.trim() && !wlogDrive.trim())}
+          style={{ width: '100%', background: '#6366f1', color: '#fff', border: 'none', borderRadius: 10, padding: '12px', fontSize: 15, fontWeight: 700, cursor: wlogSaving ? 'wait' : 'pointer', opacity: (!wlogWork.trim() && !wlogDrive.trim()) ? 0.5 : 1 }}>
+          {wlogSaving ? 'Saving…' : 'Submit Log Entry'}
+        </button>
+
+        {todayWorkLogs.length > 0 && (
+          <div style={{ marginTop: 16, borderTop: `1px solid ${darkMode ? '#374151' : '#e5e7eb'}`, paddingTop: 12 }}>
+            <p style={{ color: textSecondary, fontSize: 12, fontWeight: 600, marginBottom: 8 }}>Today's entries:</p>
+            {todayWorkLogs.map(l => (
+              <div key={l.id} style={{ marginBottom: 10, padding: '8px 10px', background: darkMode ? '#111827' : '#f3f4f6', borderRadius: 8 }}>
+                {l.workDescription && <p style={{ color: textPrimary, fontSize: 13, margin: 0 }}>{l.workDescription}</p>}
+                {l.hardDrive && <p style={{ color: '#6366f1', fontSize: 12, margin: '4px 0 0' }}>💿 {l.hardDrive}</p>}
+                <p style={{ color: textSecondary, fontSize: 11, margin: '4px 0 0' }}>{new Date(l.createdAt).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}</p>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
     </div>
   );
 }
@@ -1642,6 +1695,7 @@ function EyeconMoments() {
   const getPhotoRate = (job) => (job?.numPhotographers || 1) >= 2 ? 60 : 40;
 
   const [employees, setEmployees] = useState([]);
+  const [studentWorkLogs, setStudentWorkLogs] = useState([]);
 
   const [timeEntries, setTimeEntries] = useState([]);
   
@@ -1813,7 +1867,7 @@ function EyeconMoments() {
   useEffect(() => {
     const loadAll = async () => {
       try {
-        const [empRes, jobRes, entryRes, inqRes, reqRes, revRes, sugRes, gearRes] = await Promise.all([
+        const [empRes, jobRes, entryRes, inqRes, reqRes, revRes, sugRes, gearRes, wlogRes] = await Promise.all([
           db.from('employees').select('*').order('id'),
           db.from('jobs').select('*').order('created_at'),
           db.from('time_entries').select('*').order('clock_in', { ascending: false }),
@@ -1821,7 +1875,8 @@ function EyeconMoments() {
           db.from('assignment_requests').select('*'),
           db.from('revisions').select('*').order('id', { ascending: false }),
           db.from('post_suggestions').select('*').order('created_at', { ascending: false }),
-          db.from('gear_checklists').select('*').order('created_at', { ascending: false }).gte('created_at', new Date(Date.now() - 90 * 24 * 60 * 60 * 1000).toISOString())
+          db.from('gear_checklists').select('*').order('created_at', { ascending: false }).gte('created_at', new Date(Date.now() - 90 * 24 * 60 * 60 * 1000).toISOString()),
+          db.from('student_work_logs').select('*').order('created_at', { ascending: false })
         ]);
         let loadedEmps = empRes.data && empRes.data.length > 0 ? empRes.data : null;
         if (loadedEmps) {
@@ -1886,6 +1941,7 @@ function EyeconMoments() {
         }
         if (sugRes.data) setPostSuggestions(sugRes.data.map(rowToSuggestion));
         if (gearRes.data) setGearChecklists(gearRes.data);
+        if (wlogRes.data) setStudentWorkLogs(wlogRes.data.map(r => ({ id: r.id, employeeId: r.employee_id, workDate: r.work_date, workDescription: r.work_description, hardDrive: r.hard_drive, createdAt: r.created_at })));
 
         // Load parked quotes from Supabase (migrate from localStorage if needed)
         try {
@@ -4712,6 +4768,19 @@ function EyeconMoments() {
       setTimeEntries(prev => prev.map(e => e.id === activeEntry.id ? { ...e, clockOut, hoursWorked, progressNote: note || null } : e));
     };
 
+    const myWorkLogs = studentWorkLogs.filter(l => l.employeeId === currentUser.id);
+    const todayWorkLogs = myWorkLogs.filter(l => l.workDate === new Date().toISOString().split('T')[0]);
+
+    const handleSubmitWorkLog = async (workDescription, hardDrive) => {
+      if (!workDescription.trim() && !hardDrive.trim()) return;
+      const row = { employee_id: currentUser.id, work_date: new Date().toISOString().split('T')[0], work_description: workDescription.trim() || null, hard_drive: hardDrive.trim() || null };
+      const { data } = await db.from('student_work_logs').insert([row]).select();
+      if (data?.[0]) {
+        const r = data[0];
+        setStudentWorkLogs(prev => [{ id: r.id, employeeId: r.employee_id, workDate: r.work_date, workDescription: r.work_description, hardDrive: r.hard_drive, createdAt: r.created_at }, ...prev]);
+      }
+    };
+
     return (
       <StudentDashboardView
         currentUser={currentUser}
@@ -4720,6 +4789,9 @@ function EyeconMoments() {
         recentEntries={studentEntries.slice(0, 20)}
         onClockIn={handleStudentClockIn}
         onClockOut={handleStudentClockOut}
+        onSubmitWorkLog={handleSubmitWorkLog}
+        todayWorkLogs={todayWorkLogs}
+        recentWorkLogs={myWorkLogs.slice(0, 20)}
         onLogout={() => { setCurrentUser(null); try { sessionStorage.removeItem('eyecon_saved_user'); } catch(_) {} try { localStorage.removeItem('eyecon_saved_user'); } catch(_) {} setCurrentView('login'); }}
         fmtTime={fmtTime}
         fmtDate={fmtDate}
@@ -19831,6 +19903,30 @@ Eyecon Moments
                     {assignedJobs.map(job => <p key={job.id} className={`text-xs ${darkMode ? 'text-gray-400' : 'text-gray-600'}`}>• {job.jobName}</p>)}
                   </div>
                 )}
+
+                {/* Student work logs — admin view */}
+                {employee.role === 'student' && (() => {
+                  const logs = studentWorkLogs.filter(l => l.employeeId === employee.id).slice(0, 20);
+                  if (logs.length === 0) return <p className={`text-xs mt-3 ${darkMode ? 'text-gray-500' : 'text-gray-400'}`}>No work log entries yet.</p>;
+                  return (
+                    <div className="mt-3">
+                      <p className={`text-sm font-semibold mb-2 ${darkMode ? 'text-white' : ''}`}>📝 Work Log</p>
+                      <div className="space-y-2">
+                        {logs.map(l => (
+                          <div key={l.id} className={`p-2 rounded-lg text-xs ${darkMode ? 'bg-gray-700' : 'bg-indigo-50'}`}>
+                            <div className="flex justify-between items-center mb-1">
+                              <span className={`font-medium ${darkMode ? 'text-indigo-300' : 'text-indigo-700'}`}>{l.workDate}</span>
+                              <span className={darkMode ? 'text-gray-400' : 'text-gray-500'}>{new Date(l.createdAt).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}</span>
+                            </div>
+                            {l.workDescription && <p className={`${darkMode ? 'text-gray-300' : 'text-gray-700'} mb-1`}>{l.workDescription}</p>}
+                            {l.hardDrive && <p className={`${darkMode ? 'text-indigo-400' : 'text-indigo-600'}`}>💿 {l.hardDrive}</p>}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })()}
+
                 {currentUser?.role === 'admin' && employee.id !== currentUser.id &&
                   !(currentUser.username?.toLowerCase() === 'sam' && employee.username?.toLowerCase() === 'rupon') && (
                   <button onClick={() => deleteEmployee(employee.id)}
