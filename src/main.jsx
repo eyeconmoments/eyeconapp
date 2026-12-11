@@ -1805,6 +1805,17 @@ function EyeconMoments() {
 
   const [employees, setEmployees] = useState([]);
   const [studentWorkLogs, setStudentWorkLogs] = useState([]);
+  const [studentWaivers, setStudentWaivers] = useState([]);
+  const [showWaiverModal, setShowWaiverModal] = useState(false);
+  const [waiverPhone, setWaiverPhone] = useState('');
+  const [waiverSignedName, setWaiverSignedName] = useState('');
+  const [waiverContactOptIn, setWaiverContactOptIn] = useState(false);
+  const [waiverAgreed, setWaiverAgreed] = useState(false);
+  const [waiverSubmitting, setWaiverSubmitting] = useState(false);
+  const [waiverError, setWaiverError] = useState('');
+  const [appSettings, setAppSettings] = useState({ emergencyContactName: '', emergencyContactPhone: '', waiverText: '' });
+  const [showWaiverSettingsModal, setShowWaiverSettingsModal] = useState(false);
+  const [waiverSettingsDraft, setWaiverSettingsDraft] = useState({ emergencyContactName: '', emergencyContactPhone: '', waiverText: '' });
 
   const [timeEntries, setTimeEntries] = useState([]);
   
@@ -1976,7 +1987,7 @@ function EyeconMoments() {
   useEffect(() => {
     const loadAll = async () => {
       try {
-        const [empRes, jobRes, entryRes, inqRes, reqRes, revRes, sugRes, gearRes, wlogRes] = await Promise.all([
+        const [empRes, jobRes, entryRes, inqRes, reqRes, revRes, sugRes, gearRes, wlogRes, waiversRes, appSettingsRes] = await Promise.all([
           db.from('employees').select('*').order('id'),
           db.from('jobs').select('*').order('created_at'),
           db.from('time_entries').select('*').order('clock_in', { ascending: false }),
@@ -1985,7 +1996,9 @@ function EyeconMoments() {
           db.from('revisions').select('*').order('id', { ascending: false }),
           db.from('post_suggestions').select('*').order('created_at', { ascending: false }),
           db.from('gear_checklists').select('*').order('created_at', { ascending: false }).gte('created_at', new Date(Date.now() - 90 * 24 * 60 * 60 * 1000).toISOString()),
-          db.from('student_work_logs').select('*').order('created_at', { ascending: false })
+          db.from('student_work_logs').select('*').order('created_at', { ascending: false }),
+          db.from('student_waivers').select('*').order('signed_at', { ascending: false }),
+          db.from('app_settings').select('*').eq('key', 'waiver_config').maybeSingle()
         ]);
         let loadedEmps = empRes.data && empRes.data.length > 0 ? empRes.data : null;
         if (loadedEmps) {
@@ -2051,6 +2064,8 @@ function EyeconMoments() {
         if (sugRes.data) setPostSuggestions(sugRes.data.map(rowToSuggestion));
         if (gearRes.data) setGearChecklists(gearRes.data);
         if (wlogRes.data) setStudentWorkLogs(wlogRes.data.map(r => ({ id: r.id, employeeId: r.employee_id, workDate: r.work_date, workDescription: r.work_description, hardDrive: r.hard_drive, createdAt: r.created_at })));
+        try { if (waiversRes.data) setStudentWaivers(waiversRes.data.map(r => ({ id: r.id, employeeId: r.employee_id, signedName: r.signed_name, phone: r.phone, contactOptIn: r.contact_opt_in, signedAt: r.signed_at, waiverText: r.waiver_text }))); } catch(_) {}
+        try { if (appSettingsRes.data?.value) { const v = appSettingsRes.data.value; setAppSettings({ emergencyContactName: v.emergencyContactName || '', emergencyContactPhone: v.emergencyContactPhone || '', waiverText: v.waiverText || '' }); } } catch(_) {}
 
         // Load parked quotes from Supabase (migrate from localStorage if needed)
         try {
@@ -2205,9 +2220,56 @@ function EyeconMoments() {
       setCurrentUser(student);
       try { sessionStorage.setItem('eyecon_saved_user', String(student.id)); } catch(_) {}
       setCurrentView('student-dashboard');
+      setShowWaiverModal(true);
       setShowStudentRegister(false);
       setStudentRegName(''); setStudentRegPin(''); setStudentRegPinConfirm('');
     }
+  };
+
+  const handleSubmitWaiver = async () => {
+    setWaiverError('');
+    if (!waiverPhone.trim()) { setWaiverError('Please enter your contact number.'); return; }
+    if (!waiverSignedName.trim()) { setWaiverError('Please type your full name to sign.'); return; }
+    if (!waiverAgreed) { setWaiverError('Please confirm you have read and agree to all statements.'); return; }
+    setWaiverSubmitting(true);
+    try {
+      const row = {
+        employee_id: currentUser.id,
+        signed_name: waiverSignedName.trim(),
+        phone: waiverPhone.trim(),
+        contact_opt_in: waiverContactOptIn,
+        signed_at: new Date().toISOString(),
+        waiver_text: JSON.stringify({
+          emergencyContactName: appSettings.emergencyContactName,
+          emergencyContactPhone: appSettings.emergencyContactPhone,
+        })
+      };
+      const { data, error } = await db.from('student_waivers').insert([row]).select();
+      if (error) { setWaiverError('Could not save: ' + error.message); setWaiverSubmitting(false); return; }
+      if (data?.[0]) {
+        const r = data[0];
+        setStudentWaivers(prev => [...prev, { id: r.id, employeeId: r.employee_id, signedName: r.signed_name, phone: r.phone, contactOptIn: r.contact_opt_in, signedAt: r.signed_at, waiverText: r.waiver_text }]);
+        // Also update phone on the employee record
+        await db.from('employees').update({ phone: waiverPhone.trim() }).eq('id', currentUser.id);
+        setEmployees(prev => prev.map(e => e.id === currentUser.id ? { ...e, phone: waiverPhone.trim() } : e));
+        setCurrentUser(prev => ({ ...prev, phone: waiverPhone.trim() }));
+      }
+      setShowWaiverModal(false);
+      setWaiverPhone(''); setWaiverSignedName(''); setWaiverContactOptIn(false); setWaiverAgreed(false);
+    } catch(e) { setWaiverError('Something went wrong. Please try again.'); }
+    setWaiverSubmitting(false);
+  };
+
+  const handleSaveWaiverSettings = async () => {
+    const val = { emergencyContactName: waiverSettingsDraft.emergencyContactName, emergencyContactPhone: waiverSettingsDraft.emergencyContactPhone, waiverText: waiverSettingsDraft.waiverText };
+    const { data: existing } = await db.from('app_settings').select('id').eq('key', 'waiver_config').maybeSingle();
+    if (existing?.id) {
+      await db.from('app_settings').update({ value: val }).eq('key', 'waiver_config');
+    } else {
+      await db.from('app_settings').insert([{ key: 'waiver_config', value: val }]);
+    }
+    setAppSettings(val);
+    setShowWaiverSettingsModal(false);
   };
 
   const handleLogin = async () => {
@@ -2270,6 +2332,9 @@ function EyeconMoments() {
       setShowClockInPrompt(true);
 
       setCurrentView(resolvedUser.role === 'admin' ? 'dashboard' : resolvedUser.role === 'student' ? 'student-dashboard' : 'employee-dashboard');
+      if (resolvedUser.role === 'student') {
+        // Will show waiver modal in dashboard if no waiver on file — checked there
+      }
       if (resolvedUser.role === 'admin') setShowRundownModal(true);
       if (resolvedUser.role !== 'admin' && resolvedUser.role !== 'student') {
         const unread = (resolvedUser.feedback || []).filter(f => !f.acknowledgedAt);
@@ -4853,6 +4918,12 @@ function EyeconMoments() {
 
   // ── STUDENT DASHBOARD ──────────────────────────────────────────────────────────
   if (currentView === 'student-dashboard' && currentUser?.role === 'student') {
+    // Show waiver if not yet signed
+    const hasWaiver = studentWaivers.some(w => w.employeeId === currentUser.id);
+    if (!hasWaiver && !showWaiverModal) {
+      // Trigger the modal; the modal blocks until signed
+      setTimeout(() => setShowWaiverModal(true), 100);
+    }
     const studentEntries = timeEntries
       .filter(e => e.employeeId === currentUser.id)
       .sort((a, b) => new Date(b.clockIn) - new Date(a.clockIn));
@@ -4912,23 +4983,91 @@ function EyeconMoments() {
         : e));
     };
 
+    const WAIVER_STATEMENTS = [
+      `I have been shown the fire exits and emergency escape routes for this location.`,
+      `I know who to contact in an emergency${appSettings.emergencyContactName ? ` — ${appSettings.emergencyContactName}${appSettings.emergencyContactPhone ? ` (${appSettings.emergencyContactPhone})` : ''}` : ''}.`,
+      `I understand I must not remain on site alone at any time.`,
+      `I will follow all health and safety instructions given by my supervisor.`,
+      `I understand that any equipment or materials I use must be handled with care and returned in good condition.`,
+      `I confirm I am fit and well enough to undertake the work assigned to me today.`,
+      `I agree to report any accidents, near-misses, or hazards immediately to my supervisor.`,
+    ];
+
+    const waiverModal = showWaiverModal ? (
+      <div style={{position:'fixed',inset:0,background:'rgba(0,0,0,0.85)',zIndex:9999,display:'flex',alignItems:'center',justifyContent:'center',padding:'16px'}}>
+        <div style={{background:'#1a2535',border:'1px solid rgba(193,167,106,0.4)',borderRadius:'16px',width:'100%',maxWidth:'500px',maxHeight:'90vh',overflowY:'auto',padding:'24px'}}>
+          <div style={{textAlign:'center',marginBottom:'20px'}}>
+            <div style={{fontSize:'32px',marginBottom:'8px'}}>📋</div>
+            <h2 style={{color:'#fff',fontFamily:'Cormorant Garamond, serif',fontSize:'22px',marginBottom:'4px'}}>Health & Safety Induction</h2>
+            <p style={{color:'rgba(255,255,255,0.5)',fontSize:'13px'}}>Please read and agree to each statement before continuing.</p>
+          </div>
+
+          <div style={{marginBottom:'20px',display:'flex',flexDirection:'column',gap:'10px'}}>
+            {WAIVER_STATEMENTS.map((stmt, i) => (
+              <div key={i} style={{background:'rgba(255,255,255,0.05)',borderRadius:'10px',padding:'12px',fontSize:'13px',color:'rgba(255,255,255,0.85)',lineHeight:'1.5',borderLeft:'3px solid rgba(193,167,106,0.5)'}}>
+                {stmt}
+              </div>
+            ))}
+          </div>
+
+          <div style={{display:'flex',flexDirection:'column',gap:'14px',marginBottom:'20px'}}>
+            <div>
+              <label style={{color:'rgba(255,255,255,0.7)',fontSize:'13px',display:'block',marginBottom:'6px'}}>Your contact phone number *</label>
+              <input type="tel" value={waiverPhone} onChange={e => setWaiverPhone(e.target.value)}
+                placeholder="e.g. 07700 900000"
+                style={{width:'100%',background:'rgba(255,255,255,0.08)',border:'1px solid rgba(193,167,106,0.3)',borderRadius:'10px',padding:'10px 14px',color:'#fff',fontSize:'14px',outline:'none',boxSizing:'border-box'}} />
+            </div>
+
+            <div>
+              <label style={{color:'rgba(255,255,255,0.7)',fontSize:'13px',display:'block',marginBottom:'6px'}}>Type your full name to sign *</label>
+              <input type="text" value={waiverSignedName} onChange={e => setWaiverSignedName(e.target.value)}
+                placeholder="Full name"
+                style={{width:'100%',background:'rgba(255,255,255,0.08)',border:'1px solid rgba(193,167,106,0.3)',borderRadius:'10px',padding:'10px 14px',color:'#fff',fontSize:'14px',outline:'none',boxSizing:'border-box'}} />
+            </div>
+
+            <label style={{display:'flex',alignItems:'flex-start',gap:'10px',cursor:'pointer'}}>
+              <input type="checkbox" checked={waiverContactOptIn} onChange={e => setWaiverContactOptIn(e.target.checked)}
+                style={{marginTop:'2px',width:'16px',height:'16px',flexShrink:0}} />
+              <span style={{color:'rgba(255,255,255,0.7)',fontSize:'13px'}}>I am happy to be contacted about future work opportunities with Eyecon Moments.</span>
+            </label>
+
+            <label style={{display:'flex',alignItems:'flex-start',gap:'10px',cursor:'pointer'}}>
+              <input type="checkbox" checked={waiverAgreed} onChange={e => setWaiverAgreed(e.target.checked)}
+                style={{marginTop:'2px',width:'16px',height:'16px',flexShrink:0}} />
+              <span style={{color:'rgba(255,255,255,0.7)',fontSize:'13px',fontWeight:'600'}}>I have read and understand all of the above statements.</span>
+            </label>
+          </div>
+
+          {waiverError && <p style={{color:'#f87171',fontSize:'13px',textAlign:'center',marginBottom:'12px'}}>{waiverError}</p>}
+
+          <button onClick={handleSubmitWaiver} disabled={waiverSubmitting}
+            style={{width:'100%',padding:'12px',borderRadius:'10px',fontWeight:'700',fontSize:'14px',color:'#fff',border:'none',cursor:waiverSubmitting?'default':'pointer',background:'linear-gradient(135deg,#c1a76a,#a0865a)',opacity:waiverSubmitting?0.7:1}}>
+            {waiverSubmitting ? 'Saving…' : 'Sign & Continue'}
+          </button>
+        </div>
+      </div>
+    ) : null;
+
     return (
-      <StudentDashboardView
-        currentUser={currentUser}
-        activeEntry={activeEntry}
-        todayEntries={todayEntries}
-        recentEntries={studentEntries.slice(0, 20)}
-        onClockIn={handleStudentClockIn}
-        onClockOut={handleStudentClockOut}
-        onAmendEntry={handleStudentAmend}
-        onSubmitWorkLog={handleSubmitWorkLog}
-        todayWorkLogs={todayWorkLogs}
-        recentWorkLogs={myWorkLogs.slice(0, 20)}
-        onLogout={() => { setCurrentUser(null); try { sessionStorage.removeItem('eyecon_saved_user'); } catch(_) {} try { localStorage.removeItem('eyecon_saved_user'); } catch(_) {} setCurrentView('login'); }}
-        fmtTime={fmtTime}
-        fmtDate={fmtDate}
-        darkMode={darkMode}
-      />
+      <>
+        {waiverModal}
+        <StudentDashboardView
+          currentUser={currentUser}
+          activeEntry={activeEntry}
+          todayEntries={todayEntries}
+          recentEntries={studentEntries.slice(0, 20)}
+          onClockIn={handleStudentClockIn}
+          onClockOut={handleStudentClockOut}
+          onAmendEntry={handleStudentAmend}
+          onSubmitWorkLog={handleSubmitWorkLog}
+          todayWorkLogs={todayWorkLogs}
+          recentWorkLogs={myWorkLogs.slice(0, 20)}
+          onLogout={() => { setCurrentUser(null); try { sessionStorage.removeItem('eyecon_saved_user'); } catch(_) {} try { localStorage.removeItem('eyecon_saved_user'); } catch(_) {} setCurrentView('login'); }}
+          fmtTime={fmtTime}
+          fmtDate={fmtDate}
+          darkMode={darkMode}
+        />
+      </>
     );
   }
 
@@ -19877,6 +20016,11 @@ Eyecon Moments
             ➕ Add New Staff Member
           </button>
 
+          <button onClick={() => { setWaiverSettingsDraft({ emergencyContactName: appSettings.emergencyContactName, emergencyContactPhone: appSettings.emergencyContactPhone, waiverText: appSettings.waiverText }); setShowWaiverSettingsModal(true); }}
+            className={`w-full py-2 rounded-lg font-semibold text-sm ${darkMode ? 'bg-gray-700 text-gray-300 hover:bg-gray-600' : 'bg-gray-100 text-gray-700 hover:bg-gray-200'}`}>
+            ⚙️ Student Waiver Emergency Contact
+          </button>
+
           {/* Fix Sam's role if needed */}
           {employees.some(e => e.username?.toLowerCase() === 'sam' && e.role !== 'admin') && (
             <button onClick={async () => {
@@ -20080,6 +20224,25 @@ Eyecon Moments
                           </div>
                         ))}
                       </div>
+                    </div>
+                  );
+                })()}
+
+                {/* Student waiver info — admin only */}
+                {employee.role === 'student' && currentUser?.role === 'admin' && (() => {
+                  const waiver = studentWaivers.find(w => w.employeeId === employee.id);
+                  if (!waiver) return (
+                    <div className={`mt-3 p-2 rounded-lg text-xs ${darkMode ? 'bg-red-900/40 text-red-300' : 'bg-red-50 text-red-600'}`}>
+                      ⚠️ H&amp;S waiver not yet signed
+                    </div>
+                  );
+                  return (
+                    <div className={`mt-3 p-3 rounded-lg text-xs ${darkMode ? 'bg-green-900/30' : 'bg-green-50'}`}>
+                      <p className={`font-semibold mb-1 ${darkMode ? 'text-green-300' : 'text-green-700'}`}>✅ Waiver signed</p>
+                      <p className={darkMode ? 'text-gray-300' : 'text-gray-700'}>Signed: <strong>{waiver.signedName}</strong></p>
+                      <p className={darkMode ? 'text-gray-300' : 'text-gray-700'}>Phone: {waiver.phone}</p>
+                      <p className={darkMode ? 'text-gray-300' : 'text-gray-700'}>Contact for work: {waiver.contactOptIn ? '✅ Yes' : '❌ No'}</p>
+                      <p className={`mt-1 ${darkMode ? 'text-gray-500' : 'text-gray-500'}`}>{new Date(waiver.signedAt).toLocaleDateString('en-GB', { day:'numeric', month:'short', year:'numeric', hour:'2-digit', minute:'2-digit' })}</p>
                     </div>
                   );
                 })()}
@@ -24669,6 +24832,36 @@ Eyecon Moments
               ))}
             </div>
           )}
+        </div>
+      </div>
+    );
+  }
+
+  // Admin: waiver settings modal
+  if (showWaiverSettingsModal && currentUser?.role === 'admin') {
+    return (
+      <div style={{position:'fixed',inset:0,background:'rgba(0,0,0,0.75)',zIndex:9999,display:'flex',alignItems:'center',justifyContent:'center',padding:'16px'}}>
+        <div className={`rounded-2xl p-6 w-full max-w-md shadow-2xl ${darkMode ? 'bg-gray-800 text-white' : 'bg-white text-gray-900'}`}>
+          <h2 className="text-lg font-bold mb-4">⚙️ Waiver Settings</h2>
+          <p className={`text-sm mb-4 ${darkMode ? 'text-gray-400' : 'text-gray-500'}`}>This information appears on the student H&amp;S induction form.</p>
+          <div className="space-y-3">
+            <div>
+              <label className={`text-xs font-semibold block mb-1 ${darkMode ? 'text-gray-300' : 'text-gray-600'}`}>Emergency Contact Name</label>
+              <input type="text" value={waiverSettingsDraft.emergencyContactName} onChange={e => setWaiverSettingsDraft(d => ({ ...d, emergencyContactName: e.target.value }))}
+                placeholder="e.g. Rupon Miah"
+                className={`w-full px-3 py-2 rounded-lg text-sm outline-none border ${darkMode ? 'bg-gray-700 border-gray-600 text-white' : 'bg-gray-50 border-gray-300'}`} />
+            </div>
+            <div>
+              <label className={`text-xs font-semibold block mb-1 ${darkMode ? 'text-gray-300' : 'text-gray-600'}`}>Emergency Contact Phone</label>
+              <input type="tel" value={waiverSettingsDraft.emergencyContactPhone} onChange={e => setWaiverSettingsDraft(d => ({ ...d, emergencyContactPhone: e.target.value }))}
+                placeholder="e.g. 07700 900000"
+                className={`w-full px-3 py-2 rounded-lg text-sm outline-none border ${darkMode ? 'bg-gray-700 border-gray-600 text-white' : 'bg-gray-50 border-gray-300'}`} />
+            </div>
+          </div>
+          <div className="flex gap-2 mt-5">
+            <button onClick={() => setShowWaiverSettingsModal(false)} className={`flex-1 py-2 rounded-lg text-sm font-semibold ${darkMode ? 'bg-gray-700 text-gray-300' : 'bg-gray-100 text-gray-700'}`}>Cancel</button>
+            <button onClick={handleSaveWaiverSettings} className="flex-1 py-2 rounded-lg text-sm font-semibold text-white" style={{background:'linear-gradient(135deg,#c1a76a,#a0865a)'}}>Save</button>
+          </div>
         </div>
       </div>
     );
