@@ -72,3 +72,34 @@ def test_timeout(monkeypatch):
 def test_error_banner(monkeypatch):
     res, _ = run(monkeypatch, busy_until=100, errors_at=5)
     assert not res.ok and "dimensions" in res.detail
+
+
+def test_done_counter_finishes_early(monkeypatch):
+    """The real pattern from Premiere 23.2: 104 while analysing, 305 stabilising, 408 done."""
+    clock = Clock()
+    monkeypatch.setattr(warp, "time", clock)
+    start = {}
+
+    def cpu(pid, interval=0.5):
+        clock.t += interval
+        if "t" not in start:
+            return 2.0
+        return 30.0 if clock.t - start["t"] < 12 else 1.0
+    monkeypatch.setattr(premiere_proc, "cpu_percent", cpu)
+
+    class Reader:
+        def read(self):
+            return (["Analyzing in background (step 1 of 2)"] if clock.t - start["t"] < 11 else []), []
+
+    class Bridge:
+        def call(self, expr, timeout=0):
+            if expr.startswith("AS.removeWarp"):
+                return {"before": 0, "after": 0}
+            if expr.startswith("AS.applyWarp"):
+                start["t"] = clock.t
+                return {"Method": 0}
+            el = clock.t - start["t"]
+            return {"present": True, "AnalysisStatusCounter": 104 if el < 11 else (305 if el < 12 else 408)}
+    res = warp.stabilise_nest(Bridge(), "x", {"start": 0.0, "end": 4.0}, 1, Reader(), lambda s: None, trace=False)
+    assert res.ok and res.detail == "counter=408"
+    assert 12 <= res.seconds <= 17

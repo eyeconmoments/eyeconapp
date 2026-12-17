@@ -247,7 +247,7 @@ class Job:
             args = (f"{_js(self.new_seq_id)}, {c['track']}, {c['index']}, {_js(c['name'])}, {c['start']!r}")
             self.log(f"   warp  V{c['track']} {c['tc']}  {c['name']}  ({c['end'] - c['start']:.1f}s long)")
             try:
-                res = stabilise_nest(self.bridge, args, c, pid, reader, self.log, trace=n <= 3)
+                res = stabilise_nest(self.bridge, args, c, pid, reader, self.log, trace=n <= 1)
             except JsxError as e:
                 res = None
                 self.summary.warp_failed.append((c["name"], c["tc"], str(e)))

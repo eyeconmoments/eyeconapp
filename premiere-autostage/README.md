@@ -15,7 +15,7 @@ A Windows tool that runs next to Adobe Premiere Pro 2023 (v23) or newer and, on 
 | 0 | Bridge panel, diagnostics (monitors/scaling, Premiere, ExtendScript, clip survey, Auto button found on screen, Warp status test) | tested |
 | 1 | Make the new stage (pick sequence, duplicate, rename, same bin, open it, save) | tested |
 | 2 | Lumetri Auto on every clip, with read-back check and retries | tested |
-| 3 | Warp Stabilizer on nests, one at a time, wait for completion (no Analyzing text + CPU back to idle + Warp's AnalysisStatusCounter steady) | **ready to test** |
+| 3 | Warp Stabilizer on nests, one at a time; finished = Warp's AnalysisStatusCounter reaches 408 (104 analysing, 305 stabilising) with no Analyzing text and CPU settled | tested on 2 nests |
 | 4 | Saving, Stop button, colour/warp/both option, summary | |
 
 ---

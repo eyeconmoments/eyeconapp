@@ -1,7 +1,15 @@
 """Stage 3: Warp Stabilizer on nested sequences, strictly one at a time.
 
-How "finished" is detected (Premiere has no scripting event for it). A nest is
-done only when ALL of these hold at the same time:
+How "finished" is detected (Premiere has no scripting event for it).
+
+Main signal (measured on Premiere 23.2): Warp's AnalysisStatusCounter, readable by
+script, goes 0 -> 104 (analysing, step 1 of 2) -> 305 (stabilising, step 2 of 2)
+-> 408 (finished). A nest is done when the counter reads 408 twice in a row, the
+last screen check showed no "Analyzing/Stabilizing" text, and Premiere's CPU has
+been back near its pre-Warp level for 2 seconds.
+
+Fallback, if the counter never reaches 408 (e.g. another Premiere version): done
+only when ALL of these hold at the same time:
   1. no Warp status text ("Analyzing in background", "Stabilizing", "step x of 2")
      is visible in any Premiere window, for the last 3 checks in a row;
   2. Premiere's CPU use is back near what it was before Warp was added
@@ -29,6 +37,7 @@ ERROR_RE = re.compile(r"dimensions to match|stabili[sz]ation failed|analysis fai
 MIN_SECONDS = 8
 CPU_MARGIN = 10.0        # percentage points above the pre-Warp baseline that still counts as idle
 QUIET_SAMPLES = 5        # ~1 s each
+DONE_COUNTER = 408       # AnalysisStatusCounter when analysis + stabilising are finished
 
 
 @dataclass
@@ -117,6 +126,11 @@ def stabilise_nest(bridge, args: str, clip: dict, pid: int, reader: StatusReader
             if line != last_line:
                 log(line)
                 last_line = line
+        at_done = (len(counters) >= 2 and all(str(v) in (str(DONE_COUNTER), f"{DONE_COUNTER}.0")
+                                                  for v in list(counters)[-2:]))
+        cpu_settled = len(cpus) >= 2 and max(list(cpus)[-2:]) <= baseline + CPU_MARGIN
+        if at_done and cpu_settled and texts and not texts[-1] and elapsed >= 3:
+            return WarpResult(True, elapsed, f"counter={DONE_COUNTER}")
         if elapsed >= MIN_SECONDS and counter_still and cpu_idle and text_gone:
             note = "" if seen_status else " (never saw the Analyzing text - check this one)"
             return WarpResult(True, elapsed, f"counter={counters[-1]}{note}")
