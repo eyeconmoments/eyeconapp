@@ -342,3 +342,130 @@ AS.warpProbe = function () {
     }
     return { selected: out };
 };
+
+/* ---------------------------------------------------------------------------
+ * Stage 2: Lumetri Auto. Clips are addressed by (track, index) and checked
+ * against name + start time on every call, so a changed timeline is caught.
+ * ------------------------------------------------------------------------- */
+
+AS.BASIC_DEFAULTS = { Temperature: 0, Tint: 0, Saturation: 100, Exposure: 0, Contrast: 0,
+                      Highlights: 0, Shadows: 0, Whites: 0, Blacks: 0 };
+
+AS.listClips = function (seqId) {
+    var seq = AS.findSequenceById(seqId);
+    if (!seq) { throw new Error('Sequence not found.'); }
+    var r = AS.surveySequence(seq, 100000);
+    delete r.lumetriProps;
+    delete r.warpProps;
+    for (var i = 0; i < r.clips.length; i++) {
+        var c = r.clips[i];
+        var comps = c.components.join('\n');
+        c.hasLumetri = comps.indexOf(AS.LUMETRI_MATCH) >= 0;
+        c.hasWarp = comps.indexOf(AS.WARP_MATCH) >= 0;
+    }
+    return r;
+};
+
+AS.getClip = function (seq, t, i, name, start) {
+    var track = seq.videoTracks[t - 1];
+    var ti = track ? track.clips[i] : null;
+    if (!ti || ti.name !== name || Math.abs(ti.start.seconds - start) > 0.01) {
+        throw new Error('The timeline changed: clip "' + name + '" is no longer at V' + t + ' #' + i + '.');
+    }
+    return ti;
+};
+
+AS.lumetriComponents = function (ti) {
+    var out = [];
+    for (var k = 0; k < ti.components.numItems; k++) {
+        if (ti.components[k].matchName === AS.LUMETRI_MATCH) { out.push(ti.components[k]); }
+    }
+    return out;
+};
+
+/* First occurrence of each Basic Correction name (Basic Correction comes first in Lumetri). */
+AS.readLumetri = function (comp) {
+    var r = { values: {}, analytics: null, progress: null };
+    for (var p = 0; p < comp.properties.numItems; p++) {
+        var prop = comp.properties[p];
+        var n = AS.safe(function () { return prop.displayName; }, '');
+        if (AS.BASIC_DEFAULTS.hasOwnProperty(n) && !r.values.hasOwnProperty(n)) {
+            r.values[n] = AS.safe(function () { return Number(prop.getValue()); }, null);
+        } else if (n === 'Auto Tone Analytics Data') {
+            r.analytics = AS.safe(function () { return String(prop.getValue()); }, null);
+        } else if (n === 'SemanticAutoTone Progress') {
+            r.progress = AS.safe(function () { return prop.getValue(); }, null);
+        }
+    }
+    return r;
+};
+
+AS.resetBasic = function (comp) {
+    var done = {};
+    for (var p = 0; p < comp.properties.numItems; p++) {
+        var prop = comp.properties[p];
+        var n = AS.safe(function () { return prop.displayName; }, '');
+        if (AS.BASIC_DEFAULTS.hasOwnProperty(n) && !done[n]) {
+            done[n] = true;
+            AS.safe(function () { prop.setValue(AS.BASIC_DEFAULTS[n], true); }, null);
+        }
+    }
+};
+
+AS.addLumetriQE = function (t, ti) {
+    app.enableQE();
+    var effect = qe.project.getVideoEffectByName('Lumetri Color');
+    var qseq = qe.project.getActiveSequence();
+    var qtrack = qseq.getVideoTrackAt(t - 1);
+    var halfFrame = 0.5 / 24;
+    for (var k = 0; k < qtrack.numItems; k++) {
+        var it = qtrack.getItemAt(k);
+        var type = AS.safe(function () { return it.type; }, '');
+        if (type === 'Empty') { continue; }
+        var secs = AS.safe(function () { return Number(it.start.secs); }, null);
+        if (it.name === ti.name && secs !== null && Math.abs(secs - ti.start.seconds) < halfFrame) {
+            it.addVideoEffect(effect);
+            return true;
+        }
+    }
+    return false;
+};
+
+/* Select one clip (only), park the playhead in its middle, make sure it has
+   Lumetri, then reset Basic Correction so a working Auto click is visible. */
+AS.prepareColour = function (seqId, t, i, name, start) {
+    var seq = AS.findSequenceById(seqId);
+    if (!seq) { throw new Error('The new sequence is no longer in the project.'); }
+    if (!app.project.activeSequence || app.project.activeSequence.sequenceID !== seqId) {
+        app.project.openSequence(seqId);
+        app.project.activeSequence = seq;
+    }
+    var ti = AS.getClip(seq, t, i, name, start);
+    var r = { added: false };
+    if (AS.lumetriComponents(ti).length === 0) {
+        if (!AS.addLumetriQE(t, ti)) { throw new Error('Could not add Lumetri Color (QE could not find the clip).'); }
+        ti = AS.getClip(seq, t, i, name, start);
+        r.added = true;
+    }
+    var comps = AS.lumetriComponents(ti);
+    if (comps.length === 0) { throw new Error('Lumetri Color was added but does not show on the clip.'); }
+    r.lumetriCount = comps.length;
+    var sel = seq.getSelection();
+    for (var s = 0; s < sel.length; s++) { AS.safe(function () { sel[s].setSelected(false, false); }, null); }
+    ti.setSelected(true, true);
+    var mid = (Number(ti.start.ticks) + Number(ti.end.ticks)) / 2;
+    AS.safe(function () { seq.setPlayerPosition(String(Math.round(mid))); }, null);
+    r.before = AS.readLumetri(comps[0]);
+    AS.resetBasic(comps[0]);
+    r.reset = AS.readLumetri(comps[0]);
+    return r;
+};
+
+AS.readClipLumetri = function (seqId, t, i, name, start) {
+    var ti = AS.getClip(AS.findSequenceById(seqId), t, i, name, start);
+    var comps = AS.lumetriComponents(ti);
+    if (comps.length === 0) { throw new Error('Clip has no Lumetri Color.'); }
+    var r = AS.readLumetri(comps[0]);
+    r.selected = AS.safe(function () { return ti.isSelected(); }, null);
+    return r;
+};

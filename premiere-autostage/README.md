@@ -7,14 +7,14 @@ A Windows tool that runs next to Adobe Premiere Pro 2023 (v23) and, on your wedd
 3. applies Warp Stabilizer (Method: Position) to nested sequences, one at a time,
 4. saves as it goes.
 
-> **Status: Stage 1 test build.** Start makes the new stage (copy, rename, same bin, open, save).
-> Colour and Warp are not built yet. Diagnostics (bottom row) change nothing.
+> **Status: Stage 2 test build.** Start makes the new stage and runs Lumetri Auto on its clips.
+> Warp is not built yet. Diagnostics (bottom row) change nothing.
 
 | Stage | What it adds | Status |
 |-------|--------------|--------|
 | 0 | Bridge panel, diagnostics (monitors/scaling, Premiere, ExtendScript, clip survey, Auto button found on screen, Warp status test) | tested |
-| 1 | Make the new stage (pick sequence, duplicate, rename, same bin, open it, save) | **ready to test** |
-| 2 | Lumetri Auto on every clip, with read-back check and retries | |
+| 1 | Make the new stage (pick sequence, duplicate, rename, same bin, open it, save) | tested |
+| 2 | Lumetri Auto on every clip, with read-back check and retries | **ready to test** |
 | 3 | Warp Stabilizer on nests, one at a time, wait for completion | |
 | 4 | Saving, Stop button, colour/warp/both option, summary | |
 

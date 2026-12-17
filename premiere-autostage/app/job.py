@@ -1,7 +1,7 @@
 """The automation job, step by step. Runs in a worker thread; talks to the GUI
 only through the `log` and `progress` callbacks.
 
-Built so far: start-up check and Stage 1 (make the new stage).
+Built so far: start-up check, Stage 1 (make the new stage), Stage 2 (colour).
 """
 from __future__ import annotations
 
@@ -93,7 +93,8 @@ class Summary:
 
 class Job:
     def __init__(self, bridge: Bridge, log, progress, stop: threading.Event,
-                 source: StageChoice, new_name: str, do_colour: bool, do_warp: bool):
+                 source: StageChoice, new_name: str, do_colour: bool, do_warp: bool,
+                 max_clips: int = 0):
         self.bridge = bridge
         self.log = log
         self.progress = progress  # progress(step_text, done, total)
@@ -102,7 +103,9 @@ class Job:
         self.new_name = new_name
         self.do_colour = do_colour
         self.do_warp = do_warp
+        self.max_clips = max_clips   # testing: only the first N clips (0 = all)
         self.summary = Summary()
+        self.since_save = 0
 
     # -- steps -----------------------------------------------------------
     def make_stage(self) -> bool:
@@ -135,10 +138,68 @@ class Job:
         self.progress("1. Making the new stage", 1, 1)
         return not problems
 
+    def list_clips(self):
+        from . import classify
+        from .diagnostics import timecode
+        r = self.bridge.call(f"AS.listClips({_js(self.new_seq_id)})", timeout=900)
+        fps, zero = r.get("fps"), r.get("zeroPoint") or 0
+        clips = sorted(r.get("clips") or [], key=lambda c: (c["start"], c["track"]))
+        for c in clips:
+            c["action"], c["reason"] = classify.classify(c)
+            c["tc"] = timecode(c["start"] - zero, fps)
+        return clips
+
+    def colour(self, clips):
+        from . import classify, uiinspect
+        from .colour import AutoClicker, ColourAbort, colour_clip
+        targets = [c for c in clips if c["action"] in (classify.COLOUR, classify.COLOUR_WARP)]
+        for c in clips:
+            if c["action"] == classify.SKIP:
+                self.log(f"   skip  V{c['track']} {c['tc']}  {c['name']}  ({c['reason']})")
+        if self.max_clips:
+            targets = targets[:self.max_clips]
+            self.log(f"TEST MODE: colouring only the first {len(targets)} clips.")
+        total = len(targets)
+        self.log(f"Colour: {total} clips to Auto, in timeline order. Please don't touch the mouse.")
+        pid = premiere_proc.find_premiere()[0].pid
+        clicker = AutoClicker(pid, self.log)
+        windows = premiere_proc.premiere_windows([pid])
+        if windows:
+            uiinspect.bring_to_front(windows[0].hwnd)
+        for n, c in enumerate(targets, start=1):
+            if self.stop.is_set():
+                self.summary.stopped = True
+                self.log("Stopped by you.")
+                break
+            self.progress(f"2. Colour - {c['name'][:40]}", n - 1, total)
+            t0 = time.time()
+            try:
+                res = colour_clip(self.bridge, clicker, self.new_seq_id, c, _js)
+            except ColourAbort as e:
+                self.log(f"   STOPPED at {c['tc']} {c['name']}: {e}")
+                self.summary.errors.append(str(e))
+                break
+            except JsxError as e:
+                self.summary.colour_failed.append((c["name"], c["tc"], str(e)))
+                self.log(f"   FAIL  V{c['track']} {c['tc']}  {c['name']}: {e}")
+                continue
+            if res.ok:
+                self.summary.coloured += 1
+                tries = f", try {res.attempts}" if res.attempts > 1 else ""
+                self.log(f"   ok    V{c['track']} {c['tc']}  {c['name']}  [{time.time()-t0:.1f}s{tries}] {res.detail}")
+            else:
+                self.summary.colour_failed.append((c["name"], c["tc"], res.detail))
+                self.log(f"   CHECK V{c['track']} {c['tc']}  {c['name']}: {res.detail}")
+            self.since_save += 1
+            if self.since_save >= 10:
+                self.save(f"after {n} clips")
+        self.progress("2. Colour", min(n, total) if targets else 0, total)
+
     def save(self, why: str):
         t0 = time.time()
         r = self.bridge.call("AS.saveProject()", timeout=600)
         self.summary.saved = bool(r.get("saved"))
+        self.since_save = 0
         self.log(f"Saved project ({why}) in {time.time() - t0:.1f} s")
 
     # -- run -------------------------------------------------------------
@@ -147,10 +208,13 @@ class Job:
             if not self.make_stage():
                 self.log("Stopping: the new stage didn't come out right, so nothing else was done.")
                 return self.summary
+            clips = self.list_clips() if (self.do_colour or self.do_warp) else []
+            if self.do_colour and not self.stop.is_set():
+                self.colour(clips)
+            if self.do_warp and not self.stop.is_set():
+                self.log("(Warp Stabilizer step is not built yet in this test version.)")
             if self.stop.is_set():
                 self.summary.stopped = True
-            elif self.do_colour or self.do_warp:
-                self.log("(Colour and Warp steps are not built yet in this test version.)")
             self.save("end of run")
         except (BridgeError, JsxError) as e:
             self.summary.errors.append(str(e))

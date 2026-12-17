@@ -48,6 +48,12 @@ class App:
         ttk.Label(setup, text="Do:").grid(row=2, column=0, sticky="w", pady=(6, 0))
         for value, text in (("both", "Colour + Warp"), ("colour", "Colour only"), ("warp", "Warp only")):
             ttk.Radiobutton(modes, text=text, value=value, variable=self.mode).pack(side="left", padx=(0, 12))
+        test = ttk.Frame(setup)
+        test.grid(row=3, column=1, sticky="w", pady=(6, 0))
+        ttk.Label(test, text="Test: only the first").pack(side="left")
+        self.max_var = tk.StringVar(value="")
+        ttk.Entry(test, textvariable=self.max_var, width=6).pack(side="left", padx=4)
+        ttk.Label(test, text="clips  (leave empty for all)").pack(side="left")
         setup.columnconfigure(1, weight=1)
 
         # -- start / stop / progress --------------------------------------
@@ -208,11 +214,18 @@ class App:
             messagebox.showwarning("Autostage", problem)
             return
         mode = self.mode.get()
+        raw = self.max_var.get().strip()
+        if raw and not raw.isdigit():
+            messagebox.showwarning("Autostage", "'Only the first ... clips' must be a number, or empty for all.")
+            return
+        max_clips = int(raw or 0)
         if not messagebox.askyesno(
                 "Autostage",
                 f"Copy  '{source.name}'\nto a new sequence  '{new_name}'\n\n"
                 f"then {dict(both='colour and stabilise', colour='colour', warp='stabilise')[mode]} the copy "
-                "and save the project?\n\nThe original stays untouched."):
+                "and save the project?\n\nThe original stays untouched."
+                + (f"\n\nTEST: only the first {max_clips} clips." if max_clips else "")
+                + "\n\nDon't touch the mouse while it runs (press Stop to halt)."):
             return
 
         def go():
@@ -228,7 +241,8 @@ class App:
                 self.ui(lambda: messagebox.showwarning("Autostage", str(e)))
                 return
             job = Job(self.bridge, self.log, self.progress, self.stop, source, new_name,
-                      do_colour=mode in ("both", "colour"), do_warp=mode in ("both", "warp"))
+                      do_colour=mode in ("both", "colour"), do_warp=mode in ("both", "warp"),
+                      max_clips=max_clips)
             summary = job.run()
             for line in format_summary(summary):
                 self.log(line)

@@ -76,8 +76,52 @@ def test_job_make_stage_and_summary():
             return {"saved": True}
     logs = []
     job = Job(FakeBridge(), logs.append, lambda *a: None, threading.Event(),
-              StageChoice('Stage 5 "x"', 5, "1", 'Stage 6 "x"'), 'Stage 6 "x"', True, True)
+              StageChoice('Stage 5 "x"', 5, "1", 'Stage 6 "x"'), 'Stage 6 "x"', False, False)
     s = job.run()
     assert calls[0] == 'AS.makeStage("1", "Stage 6 \\"x\\"")'
     assert calls[-1] == "AS.saveProject()" and s.saved and not s.errors
     assert any("New sequence:     Stage 6" in l for l in format_summary(s))
+
+
+def test_colour_loop_with_fakes(monkeypatch):
+    """Colour step: order, skips, retries, 'check by hand', saving every 10."""
+    import threading
+    from app import job as jobmod, colour, premiere_proc, uiinspect
+    monkeypatch.setattr(premiere_proc, "find_premiere", lambda: [premiere_proc.PremiereProcess(1, "x", "23.2")])
+    monkeypatch.setattr(premiere_proc, "premiere_windows", lambda pids: [])
+    monkeypatch.setattr(colour, "WAITS", (0.3, 0.3, 0.3))
+    monkeypatch.setattr(colour.time, "sleep", lambda s: None)
+    clicks = []
+    monkeypatch.setattr(colour.AutoClicker, "wait_panel_settled", lambda self, timeout=3: None)
+    monkeypatch.setattr(colour.AutoClicker, "find", lambda self, force=False: None)
+    monkeypatch.setattr(colour.AutoClicker, "click", lambda self: clicks.append(1))
+    clips = [dict(track=1, index=i, name=f"c{i}.mov", start=float(i), end=i + 1.0, piName="x",
+                  mediaPath="D:/x", components=[]) for i in range(12)]
+    clips.append(dict(track=2, index=0, name="Adjustment Layer", start=0.5, end=3, piName="Adjustment Layer",
+                      mediaPath="", components=[]))
+    state = {"clicked": 0}
+
+    class FakeBridge:
+        def call(self, expr, timeout=0):
+            if expr.startswith("AS.listClips"):
+                return {"fps": 25, "zeroPoint": 0, "clips": clips}
+            if expr.startswith("AS.prepareColour"):
+                state["clicks_at_prep"] = len(clicks)
+                return {"reset": {"values": {"Exposure": 0.0}, "analytics": None}, "added": False}
+            if expr.startswith("AS.readClipLumetri"):
+                bad = '"c5.mov"' in expr  # this clip never changes
+                return {"values": {"Exposure": 0.0 if bad or len(clicks) == state["clicks_at_prep"] else 0.7}}
+            if expr.startswith("AS.saveProject"):
+                state["saves"] = state.get("saves", 0) + 1
+                return {"saved": True}
+            raise AssertionError(expr)
+    logs = []
+    j = jobmod.Job(FakeBridge(), logs.append, lambda *a: None, threading.Event(),
+                   jobmod.StageChoice("S 1", 1, "1", "S 2"), "S 2", True, False)
+    j.new_seq_id = "9"
+    j.colour(j.list_clips())
+    assert j.summary.coloured == 11
+    assert [f[0] for f in j.summary.colour_failed] == ["c5.mov"]
+    assert len(clicks) == 11 + 3
+    assert state["saves"] == 1  # after 10 clips; the end-of-run save is in run()
+    assert any("skip" in l and "Adjustment Layer" in l for l in logs)

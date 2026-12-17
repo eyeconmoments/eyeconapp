@@ -1,0 +1,162 @@
+"""Stage 2: click Lumetri "Auto" on one clip at a time and prove it worked.
+
+Per clip:
+  1. ExtendScript selects only this clip, parks the playhead mid-clip, adds
+     Lumetri Color if missing, then resets Basic Correction to defaults.
+  2. Wait until the Lumetri panel has stopped redrawing (two identical
+     screenshots in a row), then find the Auto button (cached position checked
+     against the live screen each time; full OCR search if it moved).
+  3. Make sure the point to click really belongs to Premiere (not covered by
+     another window), then click.
+  4. Read the Lumetri values back by script until they change from the reset
+     defaults (or Auto's analysis data changes). No change -> retry with a
+     longer wait; after 3 tries the clip is logged "check by hand".
+"""
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass
+
+from . import lumetri_ui, ocr, premiere_proc, screen, uiinspect
+from .lumetri_ui import AutoButton, Box
+
+WAITS = (4.0, 8.0, 15.0)   # seconds to wait for Auto's result on attempts 1, 2, 3
+
+
+class ColourAbort(Exception):
+    """Something that will fail for every clip (panel closed, Premiere gone)."""
+
+
+def _changed(reset: dict, now: dict) -> bool:
+    rv, nv = reset.get("values") or {}, now.get("values") or {}
+    for k, v in nv.items():
+        if v is None or rv.get(k) is None:
+            continue
+        if abs(float(v) - float(rv[k])) > 0.01:
+            return True
+    return bool(now.get("analytics")) and now.get("analytics") != reset.get("analytics")
+
+
+def _values_text(r: dict) -> str:
+    v = r.get("values") or {}
+    keys = ("Exposure", "Contrast", "Highlights", "Shadows", "Whites", "Blacks", "Temperature", "Tint", "Saturation")
+    return " ".join(f"{k[:4]}={v[k]:.1f}" for k in keys if v.get(k) is not None)
+
+
+class AutoClicker:
+    """Finds and clicks the Auto button; remembers where it was."""
+
+    def __init__(self, pid: int, log):
+        self.pid = pid
+        self.log = log
+        self.button: AutoButton | None = None
+        self.text_h = 9
+
+    def _region(self) -> tuple:
+        """Part of the screen around the cached Auto button (the Lumetri panel's top)."""
+        b, th = self.button.box, self.text_h
+        return (b.left - 8 * th, b.top - 16 * th, b.right + 16 * th, b.bottom + 6 * th)
+
+    def wait_panel_settled(self, timeout=3.0):
+        """Until two screenshots 0.15 s apart are identical (the panel has redrawn)."""
+        if not self.button:
+            time.sleep(0.5)
+            return
+        rect = self._region()
+        prev = screen.capture(rect).tobytes()
+        t0 = time.time()
+        while time.time() - t0 < timeout:
+            time.sleep(0.15)
+            cur = screen.capture(rect).tobytes()
+            if cur == prev:
+                return
+            prev = cur
+
+    def _cached_still_there(self) -> bool:
+        b, th = self.button.box, self.text_h
+        pad = 4
+        img = screen.capture((b.left - pad, b.top - pad, b.right + pad + 1, b.bottom + pad + 1))
+        pills = lumetri_ui.find_pills(img, th)
+        return any(abs(p.left - pad) <= 2 and abs(p.w - b.w) <= 3 for p in pills)
+
+    def find(self, force=False) -> AutoButton:
+        if self.button and not force and self._cached_still_there():
+            return self.button
+        windows = premiere_proc.premiere_windows([self.pid])
+        if not windows:
+            raise ColourAbort("Premiere's window has disappeared.")
+        for w in windows[:4]:
+            img = screen.capture(w.rect)
+            words = ocr.read_words(img, origin=w.rect[:2])
+            found = lumetri_ui.locate_auto(img, w.rect[:2], words)
+            if found:
+                inputs = [x for x in words if x.text.lower() == "input"]
+                self.text_h = max([x.height for x in inputs] + [8])
+                if not self.button or found.box != self.button.box:
+                    self.log(f"   (found Auto button at {found.click_point}, via {found.anchor})")
+                self.button = found
+                return found
+        self.button = None
+        raise ColourAbort("Can't find the Lumetri Auto button. Open the Lumetri Color panel with "
+                          "Basic Correction expanded (and not covered by other windows), then Start again.")
+
+    def _belongs_to_premiere(self, x, y) -> bool:
+        import win32gui
+        import win32process
+        hwnd = win32gui.WindowFromPoint((x, y))
+        root = win32gui.GetAncestor(hwnd, 2) if hwnd else 0  # GA_ROOT
+        if not root:
+            return False
+        _, pid = win32process.GetWindowThreadProcessId(root)
+        return pid == self.pid
+
+    def click(self):
+        import win32api
+        import win32con
+        x, y = self.button.click_point
+        if not self._belongs_to_premiere(x, y):
+            windows = premiere_proc.premiere_windows([self.pid])
+            if windows:
+                uiinspect.bring_to_front(windows[0].hwnd)
+            if not self._belongs_to_premiere(x, y):
+                raise ColourAbort("Another window is covering the Lumetri Auto button. Move it away and Start again.")
+        win32api.SetCursorPos((x, y))
+        time.sleep(0.05)
+        win32api.mouse_event(win32con.MOUSEEVENTF_LEFTDOWN, 0, 0)
+        time.sleep(0.05)
+        win32api.mouse_event(win32con.MOUSEEVENTF_LEFTUP, 0, 0)
+
+
+@dataclass
+class ClipResult:
+    ok: bool
+    attempts: int
+    detail: str
+
+
+def colour_clip(bridge, clicker: AutoClicker, seq_id: str, clip: dict, js) -> ClipResult:
+    args = f"{js(seq_id)}, {clip['track']}, {clip['index']}, {js(clip['name'])}, {clip['start']!r}"
+    last = ""
+    for attempt, wait in enumerate(WAITS, start=1):
+        prep = bridge.call(f"AS.prepareColour({args})", timeout=60)
+        reset = prep["reset"]
+        clicker.wait_panel_settled()
+        clicker.find(force=attempt > 1)
+        clicker.click()
+        t0 = time.time()
+        while time.time() - t0 < wait:
+            time.sleep(0.25)
+            now = bridge.call(f"AS.readClipLumetri({args})", timeout=30)
+            if _changed(reset, now):
+                time.sleep(0.3)   # let Auto finish writing all values, then report the final ones
+                final = bridge.call(f"AS.readClipLumetri({args})", timeout=30)
+                extra = []
+                if prep.get("added"):
+                    extra.append("added Lumetri")
+                if prep.get("lumetriCount", 1) > 1:
+                    extra.append(f"{prep['lumetriCount']} Lumetri effects - used the first")
+                return ClipResult(True, attempt, _values_text(final) + (f" ({', '.join(extra)})" if extra else ""))
+        last = f"no change after {wait:.0f} s"
+        if (prep.get("before") or {}).get("values") == reset.get("values") and not prep.get("added"):
+            last += "; note: the script's reset of the values had no effect"
+    return ClipResult(False, len(WAITS), f"Auto made no change in {len(WAITS)} tries ({last})")
