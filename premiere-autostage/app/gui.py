@@ -81,6 +81,7 @@ class App:
         for b in (self.btn_install, self.btn_diag, self.btn_warp):
             b.pack(side="left", padx=(0, 6))
         ttk.Button(tools, text="Open report folder", command=self.open_folder).pack(side="right")
+        ttk.Button(tools, text="Check for updates", command=lambda: self.check_updates(quiet=False)).pack(side="right", padx=(0, 6))
         ttk.Button(tools, text="Copy log", command=self.copy_log).pack(side="right", padx=6)
 
         self.busy_buttons = (self.btn_start, self.btn_refresh, self.btn_install, self.btn_diag, self.btn_warp)
@@ -88,6 +89,7 @@ class App:
         root.protocol("WM_DELETE_WINDOW", self.on_close)
         if auto_refresh:
             root.after(300, self.refresh)
+            root.after(1500, self.check_updates)
 
     # -- thread plumbing (worker threads never touch tk directly) -----------
     def log(self, line: str):
@@ -267,6 +269,46 @@ class App:
     def request_stop(self):
         self.stop.set()
         self.status.set("Stopping after the current clip...")
+
+    # -- updates ---------------------------------------------------------------
+    def check_updates(self, quiet: bool = True):
+        from . import updater
+        updater.cleanup_old()
+
+        def go():
+            try:
+                info = updater.check()
+            except Exception as e:
+                if not quiet:
+                    self.ui(lambda: messagebox.showwarning("Autostage", f"Couldn't check for updates: {e}"))
+                return
+            if not info:
+                if not quiet:
+                    self.ui(lambda: messagebox.showinfo("Autostage", "You have the latest version."))
+                return
+            self.ui(lambda: self.offer_update(info))
+        threading.Thread(target=go, daemon=True).start()
+
+    def offer_update(self, info: dict):
+        from . import updater
+        if self.worker and self.worker.is_alive():
+            return  # never interrupt a run; it'll be offered next start
+        if not messagebox.askyesno(
+                "Autostage update",
+                f"A newer version is available (build {info.get('build')}, you have build "
+                f"{updater.current_build()}).\n\nWhat's new: {info.get('notes', '')}\n\nUpdate now? "
+                "The tool will restart."):
+            return
+
+        def go():
+            try:
+                updater.install(info, self.log)
+            except Exception as e:
+                self.log(f"Update failed: {e}")
+                self.ui(lambda: messagebox.showwarning("Autostage", f"Update failed: {e}"))
+                return
+            self.ui(self.root.destroy)
+        self.start("Updating", go)
 
     # -- tools -----------------------------------------------------------------
     def install_panel(self):

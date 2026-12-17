@@ -24,9 +24,11 @@ A Windows tool that runs next to Adobe Premiere Pro 2023 (v23) and, on your wedd
 
 You don't need Python or anything else. Just the one `.exe` and a one-time panel install.
 
-1. **Download the tool.** On GitHub, open this repository → **Actions** → **Build Premiere Autostage**
-   → the latest green run → under **Artifacts** download **PremiereAutostage-windows**. Unzip it
-   anywhere (e.g. `Documents\PremiereAutostage`).
+1. **Download the tool:**
+   https://github.com/eyeconmoments/eyeconapp/releases/download/autostage-latest/PremiereAutostage.exe
+   Save it anywhere (e.g. `Documents\PremiereAutostage`). No GitHub login needed.
+   **Updates:** when you open the tool it checks for a newer build and offers to update itself
+   (or press *Check for updates*). You never need to download it again.
 2. **Start it.** Double-click `PremiereAutostage.exe`. Windows may warn
    "Windows protected your PC" because the file isn't signed: click **More info → Run anyway**.
 3. **Install the Premiere panel.** Click **Install Premiere panel**. This copies a small panel

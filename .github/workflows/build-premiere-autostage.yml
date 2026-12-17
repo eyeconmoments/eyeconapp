@@ -8,6 +8,9 @@ on:
       - ".github/workflows/build-premiere-autostage.yml"
   workflow_dispatch:
 
+permissions:
+  contents: write   # to publish the .exe to the fixed "autostage-latest" release
+
 jobs:
   build:
     runs-on: windows-latest
@@ -34,6 +37,11 @@ jobs:
           python autostage.py --selftest selftest-src.json
           Get-Content selftest-src.json
 
+      - name: Stamp build number
+        run: |
+          "# Written by the build.`nBUILD = $env:GITHUB_RUN_NUMBER`nCOMMIT = `"$env:GITHUB_SHA`"" | Set-Content -Encoding utf8NoBOM app/build_info.py
+          Get-Content app/build_info.py
+
       - name: Build .exe
         run: >
           pyinstaller --noconfirm --clean --onefile --windowed
@@ -59,9 +67,32 @@ jobs:
           Copy-Item dist\PremiereAutostage.exe out\
           Copy-Item README.md out\
           Copy-Item selftest-exe.json out\
+          $hash = (Get-FileHash out\PremiereAutostage.exe -Algorithm SHA256).Hash.ToLower()
+          $notes = (git log -1 --format=%s)
+          @{ build = [int]$env:GITHUB_RUN_NUMBER; sha256 = $hash; commit = $env:GITHUB_SHA; notes = $notes } |
+            ConvertTo-Json | Set-Content -Encoding utf8NoBOM out\version.json
+          Get-Content out\version.json
 
       - uses: actions/upload-artifact@v4
         with:
           name: PremiereAutostage-windows
           path: premiere-autostage/out/
           retention-days: 30
+
+      - name: Publish to the fixed download link (autostage-latest)
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view autostage-latest *> $null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create autostage-latest --prerelease --target $env:GITHUB_SHA `
+              --title "Premiere Autostage - latest build" `
+              --notes "Download PremiereAutostage.exe. The tool updates itself from here."
+            if ($LASTEXITCODE -ne 0) { throw "could not create release" }
+          }
+          # exe first, then version.json, so the tool never sees a version it can't download yet
+          gh release upload autostage-latest out\PremiereAutostage.exe --clobber
+          if ($LASTEXITCODE -ne 0) { throw "upload exe failed" }
+          gh release upload autostage-latest out\version.json --clobber
+          if ($LASTEXITCODE -ne 0) { throw "upload version.json failed" }

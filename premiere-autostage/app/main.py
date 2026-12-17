@@ -12,9 +12,10 @@ def selftest(out_path: str) -> int:
     try:
         from . import screen
         results["dpi"] = screen.enable_dpi_awareness()
-        from . import bridge, classify, diagnostics, job, lumetri_ui, ocr, panel_install, premiere_proc, stages, uiinspect  # noqa
+        from . import bridge, classify, diagnostics, job, lumetri_ui, updater, ocr, panel_install, premiere_proc, stages, uiinspect  # noqa
         import pywinauto  # noqa: F401
         results["imports"] = "ok"
+        results["build"] = updater.current_build()
         results["jsx_bytes"] = len(__import__("app.paths", fromlist=["x"]).jsx_library())
         results["panel_version"] = panel_install.bundled_version()
         assert stages.next_name(stages.parse("Smith Wedding Stage 4")) == "Smith Wedding Stage 5"
