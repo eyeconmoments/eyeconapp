@@ -7,7 +7,7 @@ from pathlib import Path
 from . import paths
 
 EXT_ID = "com.eyecon.autostage.bridge"
-CSXS_VERSIONS = ("9", "10", "11", "12")  # Premiere 2023 uses CSXS.11; others are harmless
+CSXS_VERSIONS = ("9", "10", "11", "12", "13")  # 2023 uses CSXS.11, 2024/2025 use 12; others harmless
 
 
 def install_dir() -> Path:

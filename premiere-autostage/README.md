@@ -1,6 +1,6 @@
 # Premiere Autostage
 
-A Windows tool that runs next to Adobe Premiere Pro 2023 (v23) and, on your wedding edits:
+A Windows tool that runs next to Adobe Premiere Pro 2023 (v23) or newer and, on your wedding edits:
 
 1. duplicates the latest "… Stage N" sequence as "… Stage N+1" (the old stage stays untouched as a backup),
 2. clicks Lumetri Color **Auto** on every clip of the new stage,

@@ -86,9 +86,11 @@ class Diagnostics:
         if len(self.premiere) > 1:
             self.result("WARN", "Premiere Pro running", f"{len(self.premiere)} copies are open; keep only one")
         p = self.premiere[0]
-        ok = (p.version or "").startswith("23.")
-        self.result("OK" if ok else "WARN", "Premiere Pro running",
-                    f"version {p.version} (pid {p.pid})" + ("" if ok else " - this tool targets 23.x"))
+        major = int((p.version or "0").split(".")[0] or 0)
+        ok = major >= 23
+        note = "" if major == 23 else (" - newer than 2023: run this check fully before relying on it"
+                                       if ok else " - too old, needs 23.x or newer")
+        self.result("OK" if ok else "WARN", "Premiere Pro running", f"version {p.version} (pid {p.pid}){note}")
         self.windows = premiere_proc.premiere_windows([q.pid for q in self.premiere])
         self.report["premiere_windows"] = []
         for i, w in enumerate(self.windows):

@@ -34,8 +34,9 @@ def preflight(bridge: Bridge) -> ProjectInfo:
     if len(procs) > 1:
         raise PreflightError("More than one copy of Premiere Pro is open. Close the extra one.")
     version = procs[0].version or "?"
-    if not version.startswith("23."):
-        raise PreflightError(f"This is Premiere Pro {version}. The tool is built for Premiere Pro 2023 (23.x).")
+    major = int(version.split(".")[0]) if version.split(".")[0].isdigit() else 0
+    if major and major < 23:
+        raise PreflightError(f"This is Premiere Pro {version}. The tool needs Premiere Pro 2023 (23.x) or newer.")
     try:
         state = bridge.call("AS.projectState()", timeout=30)
     except BridgeError as e:
