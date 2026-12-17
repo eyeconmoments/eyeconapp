@@ -220,6 +220,52 @@ class Job:
                 self.save(f"after {n} clips")
         self.progress("2. Colour", min(n, total) if targets else 0, total)
 
+    def warp(self, clips):
+        from . import classify, uiinspect
+        from .warp import StatusReader, clean_up_failed, stabilise_nest
+        nests = [c for c in clips if c["action"] == classify.COLOUR_WARP]
+        if self.max_clips:
+            nests = nests[:self.max_clips]
+            self.log(f"TEST MODE: stabilising only the first {len(nests)} nests.")
+        total = len(nests)
+        self.log(f"Warp Stabilizer: {total} nests, one at a time (Method: Position).")
+        if not total:
+            return
+        pid = premiere_proc.find_premiere()[0].pid
+        windows = premiere_proc.premiere_windows([pid])
+        if windows and not self.background:
+            uiinspect.bring_to_front(windows[0].hwnd)
+        reader = StatusReader(pid, self.background)
+        n = 0
+        for n, c in enumerate(nests, start=1):
+            self.wait_if_paused("3. Warp", n - 1, total)
+            if self.stop.is_set():
+                self.summary.stopped = True
+                self.log("Stopped by you.")
+                break
+            self.progress("3. Warp", n - 1, total, f"{c['tc']}  {c['name'][:50]}")
+            args = (f"{_js(self.new_seq_id)}, {c['track']}, {c['index']}, {_js(c['name'])}, {c['start']!r}")
+            self.log(f"   warp  V{c['track']} {c['tc']}  {c['name']}  ({c['end'] - c['start']:.1f}s long)")
+            try:
+                res = stabilise_nest(self.bridge, args, c, pid, reader, self.log, trace=n <= 3)
+            except JsxError as e:
+                res = None
+                self.summary.warp_failed.append((c["name"], c["tc"], str(e)))
+                self.log(f"   FAIL  {c['name']}: {e}")
+                clean_up_failed(self.bridge, args, self.log)
+            if res is not None:
+                if res.ok:
+                    self.summary.stabilised += 1
+                    self.log(f"   ok    {c['name']}  stabilised in {res.seconds:.0f}s  {res.detail}")
+                else:
+                    self.summary.warp_failed.append((c["name"], c["tc"], res.detail))
+                    self.log(f"   FAIL  {c['name']}: {res.detail}")
+                    clean_up_failed(self.bridge, args, self.log)
+            self.since_save += 1
+            if self.since_save >= 10:
+                self.save(f"after {n} nests")
+        self.progress("3. Warp", n if not self.stop.is_set() else n - 1, total)
+
     def wait_if_paused(self, step: str, done: int, total: int):
         """Called between clips. Returns when resumed (or Stop is pressed)."""
         if not self.pause.is_set():
@@ -252,7 +298,7 @@ class Job:
             if self.do_colour and not self.stop.is_set():
                 self.colour(clips)
             if self.do_warp and not self.stop.is_set():
-                self.log("(Warp Stabilizer step is not built yet in this test version.)")
+                self.warp(clips)
             if self.stop.is_set():
                 self.summary.stopped = True
             self.save("end of run")

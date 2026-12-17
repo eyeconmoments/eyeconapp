@@ -483,3 +483,136 @@ AS.activeInfo = function () {
         zeroPoint: AS.safe(function () { return Number(seq.zeroPoint) / AS.TICKS_PER_SECOND; }, 0)
     };
 };
+
+/* ---------------------------------------------------------------------------
+ * Stage 3: Warp Stabilizer on nests, one at a time.
+ * ------------------------------------------------------------------------- */
+
+AS.WARP_POSITION = 0;   // Method popup: 0 Position, 1 Position/Scale/Rotation, 2 Perspective, 3 Subspace Warp
+
+AS.warpComponents = function (ti) {
+    var out = [];
+    for (var k = 0; k < ti.components.numItems; k++) {
+        if (ti.components[k].matchName === AS.WARP_MATCH) { out.push(ti.components[k]); }
+    }
+    return out;
+};
+
+AS.qeItemFor = function (t, ti) {
+    app.enableQE();
+    var qtrack = qe.project.getActiveSequence().getVideoTrackAt(t - 1);
+    for (var k = 0; k < qtrack.numItems; k++) {
+        var it = qtrack.getItemAt(k);
+        if (AS.safe(function () { return it.type; }, '') === 'Empty') { continue; }
+        var secs = AS.safe(function () { return Number(it.start.secs); }, null);
+        if (it.name === ti.name && secs !== null && Math.abs(secs - ti.start.seconds) < 0.5 / 24) { return it; }
+    }
+    return null;
+};
+
+AS.methodsOf = function (obj) {
+    var names = [];
+    AS.safe(function () {
+        var m = obj.reflect.methods;
+        for (var i = 0; i < m.length; i++) { names.push(String(m[i].name)); }
+    }, null);
+    return names.join(',');
+};
+
+AS.selectOnly = function (seq, ti) {
+    var sel = seq.getSelection();
+    for (var s = 0; s < sel.length; s++) { AS.safe(function () { sel[s].setSelected(false, false); }, null); }
+    ti.setSelected(true, true);
+    var mid = (Number(ti.start.ticks) + Number(ti.end.ticks)) / 2;
+    AS.safe(function () { seq.setPlayerPosition(String(Math.round(mid))); }, null);
+};
+
+/* Remove every Warp Stabilizer from the clip. Tries the methods Premiere versions offer. */
+AS.removeWarp = function (seqId, t, i, name, start) {
+    var seq = AS.findSequenceById(seqId);
+    var ti = AS.getClip(seq, t, i, name, start);
+    var r = { before: AS.warpComponents(ti).length, how: [] };
+    if (r.before === 0) { r.after = 0; return r; }
+    var comps = AS.warpComponents(ti);
+    for (var c = 0; c < comps.length; c++) {
+        if (typeof comps[c].remove === 'function') {
+            AS.safe(function () { comps[c].remove(); r.how.push('component.remove'); }, null);
+        }
+    }
+    ti = AS.getClip(seq, t, i, name, start);
+    if (AS.warpComponents(ti).length > 0) {
+        var q = AS.qeItemFor(t, ti);
+        if (q) {
+            r.qeItemMethods = AS.methodsOf(q);
+            var n = AS.safe(function () { return q.numComponents; }, 0);
+            for (var k = n - 1; k >= 0; k--) {
+                var qc = AS.safe(function () { return q.getComponentAt(k); }, null);
+                if (!qc) { continue; }
+                var qn = AS.safe(function () { return qc.name; }, '');
+                if (qn !== 'Warp Stabilizer') { continue; }
+                if (!r.qeComponentMethods) { r.qeComponentMethods = AS.methodsOf(qc); }
+                if (AS.safe(function () { qc.remove(); return true; }, false) === true) { r.how.push('qe component.remove'); }
+                else if (AS.safe(function () { q.removeComponent(qc); return true; }, false) === true) { r.how.push('qe removeComponent'); }
+            }
+        }
+    }
+    ti = AS.getClip(seq, t, i, name, start);
+    r.after = AS.warpComponents(ti).length;
+    return r;
+};
+
+AS.readWarp = function (comp) {
+    var r = {};
+    for (var p = 0; p < comp.properties.numItems; p++) {
+        var prop = comp.properties[p];
+        var n = AS.safe(function () { return prop.displayName; }, '');
+        if (n === 'AnalysisStatusCounter' || n === 'Result' || n === 'Method') {
+            r[n] = AS.safe(function () { return prop.getValue(); }, null);
+        }
+    }
+    return r;
+};
+
+AS.setWarpMethod = function (comp, value) {
+    for (var p = 0; p < comp.properties.numItems; p++) {
+        var prop = comp.properties[p];
+        if (AS.safe(function () { return prop.displayName; }, '') === 'Method') {
+            prop.setValue(value, true);
+            return true;
+        }
+    }
+    return false;
+};
+
+/* Select only this nest, add a fresh Warp Stabilizer, set Method = Position. */
+AS.applyWarp = function (seqId, t, i, name, start) {
+    var seq = AS.findSequenceById(seqId);
+    if (!app.project.activeSequence || app.project.activeSequence.sequenceID !== seqId) {
+        app.project.openSequence(seqId);
+        app.project.activeSequence = seq;
+    }
+    var ti = AS.getClip(seq, t, i, name, start);
+    AS.selectOnly(seq, ti);
+    var before = AS.warpComponents(ti).length;
+    var q = AS.qeItemFor(t, ti);
+    if (!q) { throw new Error('QE could not find the clip to add Warp Stabilizer.'); }
+    q.addVideoEffect(qe.project.getVideoEffectByName('Warp Stabilizer'));
+    ti = AS.getClip(seq, t, i, name, start);
+    var comps = AS.warpComponents(ti);
+    if (comps.length <= before) { throw new Error('Warp Stabilizer was not added.'); }
+    var w = comps[comps.length - 1];
+    AS.setWarpMethod(w, AS.WARP_POSITION);
+    var state = AS.readWarp(w);
+    state.count = comps.length;
+    return state;
+};
+
+AS.warpState = function (seqId, t, i, name, start) {
+    var ti = AS.getClip(AS.findSequenceById(seqId), t, i, name, start);
+    var comps = AS.warpComponents(ti);
+    if (comps.length === 0) { return { present: false }; }
+    var r = AS.readWarp(comps[comps.length - 1]);
+    r.present = true;
+    r.count = comps.length;
+    return r;
+};
