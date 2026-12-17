@@ -1,0 +1,58 @@
+"""Entry point. Run with no arguments for the window, or --selftest FILE."""
+from __future__ import annotations
+
+import json
+import sys
+
+
+def selftest(out_path: str) -> int:
+    """Used by the build to prove the packaged .exe works on Windows."""
+    results = {}
+    ok = True
+    try:
+        from . import screen
+        results["dpi"] = screen.enable_dpi_awareness()
+        from . import bridge, classify, diagnostics, ocr, panel_install, premiere_proc, stages, uiinspect  # noqa
+        import pywinauto  # noqa: F401
+        results["imports"] = "ok"
+        results["jsx_bytes"] = len(__import__("app.paths", fromlist=["x"]).jsx_library())
+        results["panel_version"] = panel_install.bundled_version()
+        assert stages.next_name(stages.parse("Smith Wedding Stage 4")) == "Smith Wedding Stage 5"
+        results["monitors"] = [m.__dict__ for m in screen.monitors()]
+        results["premiere"] = [p.__dict__ for p in premiere_proc.find_premiere()]
+    except Exception as e:
+        ok = False
+        results["error"] = f"{type(e).__name__}: {e}"
+    try:  # OCR may be missing on build servers; report, don't fail
+        from PIL import Image, ImageDraw, ImageFont
+        from . import ocr
+        img = Image.new("RGB", (420, 80), (35, 35, 35))
+        try:
+            font = ImageFont.truetype("arial.ttf", 28)
+        except OSError:
+            font = ImageFont.load_default()
+        ImageDraw.Draw(img).text((10, 20), "Auto  Reset  Exposure", fill=(220, 220, 220), font=font)
+        results["ocr"] = [w.text for w in ocr.read_words(img)]
+    except Exception as e:
+        results["ocr"] = f"unavailable: {type(e).__name__}: {e}"
+    results["ok"] = ok
+    with open(out_path, "w", encoding="utf-8") as f:
+        json.dump(results, f, indent=2, default=str)
+    return 0 if ok else 1
+
+
+def main() -> int:
+    if len(sys.argv) >= 3 and sys.argv[1] == "--selftest":
+        return selftest(sys.argv[2])
+    from . import screen
+    dpi = screen.enable_dpi_awareness()  # must happen before any window exists
+    import tkinter as tk
+    from .gui import App
+    root = tk.Tk()
+    App(root, dpi)
+    root.mainloop()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

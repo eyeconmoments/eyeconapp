@@ -1,0 +1,64 @@
+name: Build Premiere Autostage (Windows .exe)
+
+on:
+  push:
+    branches: [ "claude/sleepy-ramanujan-dxd2gh", "main" ]
+    paths:
+      - "premiere-autostage/**"
+      - ".github/workflows/build-premiere-autostage.yml"
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: premiere-autostage
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller pytest
+
+      - name: Unit tests
+        run: python -m pytest -q tests
+
+      - name: Self-test from source
+        run: |
+          python autostage.py --selftest selftest-src.json
+          Get-Content selftest-src.json
+
+      - name: Build .exe
+        run: >
+          pyinstaller --noconfirm --clean --onefile --windowed
+          --name PremiereAutostage
+          --add-data "cep_panel;cep_panel"
+          --add-data "app/jsx;app/jsx"
+          --collect-all winrt
+          --hidden-import win32timezone
+          autostage.py
+
+      - name: Self-test the packaged .exe
+        run: |
+          $p = Start-Process -FilePath dist\PremiereAutostage.exe -ArgumentList '--selftest', "$PWD\selftest-exe.json" -Wait -PassThru
+          Get-Content selftest-exe.json
+          if ($p.ExitCode -ne 0) { throw "selftest failed with exit code $($p.ExitCode)" }
+
+      - name: Package
+        run: |
+          New-Item -ItemType Directory -Force out | Out-Null
+          Copy-Item dist\PremiereAutostage.exe out\
+          Copy-Item README.md out\
+          Copy-Item selftest-exe.json out\
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PremiereAutostage-windows
+          path: premiere-autostage/out/
+          retention-days: 30
