@@ -469,3 +469,17 @@ AS.readClipLumetri = function (seqId, t, i, name, start) {
     r.selected = AS.safe(function () { return ti.isSelected(); }, null);
     return r;
 };
+
+/* The sequence open in the timeline and where its playhead is (read-only). */
+AS.activeInfo = function () {
+    var seq = app.project.activeSequence;
+    if (!seq) { return null; }
+    var tb = AS.safe(function () { return Number(seq.timebase); }, null);
+    return {
+        id: seq.sequenceID,
+        name: seq.name,
+        playhead: AS.safe(function () { return seq.getPlayerPosition().seconds; }, 0),
+        fps: tb ? AS.TICKS_PER_SECOND / tb : null,
+        zeroPoint: AS.safe(function () { return Number(seq.zeroPoint) / AS.TICKS_PER_SECOND; }, 0)
+    };
+};

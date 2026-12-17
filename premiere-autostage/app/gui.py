@@ -36,25 +36,33 @@ class App:
         # -- job setup ---------------------------------------------------
         setup = ttk.LabelFrame(root, text="New stage", padding=8)
         setup.pack(fill="x", padx=8, pady=(8, 4))
-        ttk.Label(setup, text="Copy from:").grid(row=0, column=0, sticky="w")
+        self.where = tk.StringVar(value="new")
+        ttk.Label(setup, text="Where:").grid(row=0, column=0, sticky="w", pady=(0, 6))
+        where = ttk.Frame(setup)
+        where.grid(row=0, column=1, sticky="w", pady=(0, 6))
+        ttk.Radiobutton(where, text="Make a new stage (copy), then do all of it", value="new",
+                        variable=self.where, command=self.on_where).pack(side="left", padx=(0, 16))
+        ttk.Radiobutton(where, text="Continue on the sequence open now, from the playhead (no copy)",
+                        value="continue", variable=self.where, command=self.on_where).pack(side="left")
+        ttk.Label(setup, text="Copy from:").grid(row=1, column=0, sticky="w")
         self.source_var = tk.StringVar()
         self.source_box = ttk.Combobox(setup, textvariable=self.source_var, state="readonly", width=70)
-        self.source_box.grid(row=0, column=1, sticky="we", padx=6)
+        self.source_box.grid(row=1, column=1, sticky="we", padx=6)
         self.source_box.bind("<<ComboboxSelected>>", lambda e: self.on_source())
         self.btn_refresh = ttk.Button(setup, text="Refresh from Premiere", command=self.refresh)
-        self.btn_refresh.grid(row=0, column=2)
-        ttk.Label(setup, text="New name:").grid(row=1, column=0, sticky="w", pady=(6, 0))
+        self.btn_refresh.grid(row=1, column=2)
+        ttk.Label(setup, text="New name:").grid(row=2, column=0, sticky="w", pady=(6, 0))
         self.name_var = tk.StringVar()
         self.name_entry = ttk.Entry(setup, textvariable=self.name_var, width=72)
-        self.name_entry.grid(row=1, column=1, sticky="we", padx=6, pady=(6, 0))
+        self.name_entry.grid(row=2, column=1, sticky="we", padx=6, pady=(6, 0))
         self.mode = tk.StringVar(value="both")
         modes = ttk.Frame(setup)
-        modes.grid(row=2, column=1, sticky="w", pady=(6, 0))
-        ttk.Label(setup, text="Do:").grid(row=2, column=0, sticky="w", pady=(6, 0))
+        modes.grid(row=3, column=1, sticky="w", pady=(6, 0))
+        ttk.Label(setup, text="Do:").grid(row=3, column=0, sticky="w", pady=(6, 0))
         for value, text in (("both", "Colour + Warp"), ("colour", "Colour only"), ("warp", "Warp only")):
             ttk.Radiobutton(modes, text=text, value=value, variable=self.mode).pack(side="left", padx=(0, 12))
         test = ttk.Frame(setup)
-        test.grid(row=3, column=1, sticky="w", pady=(6, 0))
+        test.grid(row=4, column=1, sticky="w", pady=(6, 0))
         ttk.Label(test, text="Test: only the first").pack(side="left")
         self.max_var = tk.StringVar(value="")
         ttk.Entry(test, textvariable=self.max_var, width=6).pack(side="left", padx=4)
@@ -63,7 +71,7 @@ class App:
         ttk.Checkbutton(setup, variable=self.background,
                         text="Background mode (experimental): click Auto without moving your mouse, "
                              "so you can use other programs. Premiere must not be minimised."
-                        ).grid(row=4, column=1, sticky="w", pady=(6, 0))
+                        ).grid(row=5, column=1, sticky="w", pady=(6, 0))
         setup.columnconfigure(1, weight=1)
 
         # -- start / stop / progress --------------------------------------
@@ -147,8 +155,12 @@ class App:
             while True:
                 item = self.q.get_nowait()
                 if callable(item):
-                    item()
-                    continue
+                    try:
+                        item()
+                    except Exception as e:   # one failing UI update must never stop the window updating
+                        item = f"(window error: {type(e).__name__}: {e})"
+                    else:
+                        continue
                 self.lines.append(item)
                 self.text.configure(state="normal")
                 self.text.insert("end", item + "\n")
@@ -212,8 +224,8 @@ class App:
                 info = preflight(self.bridge)
             except PreflightError as e:
                 self.log(f"WARNING: {e}")
-                self.ui(lambda: (self.status.set("Not ready - see the warning."),
-                                 messagebox.showwarning("Autostage", str(e))))
+                self.ui(lambda m=str(e): (self.status.set("Not ready - see the warning."),
+                                              messagebox.showwarning("Autostage", m)))
                 return
             choices = stage_choices(info.sequences)
             self.log(f"Premiere {info.premiere_version}, project: {info.path}")
@@ -238,6 +250,46 @@ class App:
 
         self.start("Reading project", go)
 
+    def on_where(self):
+        state = "disabled" if self.where.get() == "continue" else "readonly"
+        self.source_box.configure(state=state)
+        self.name_entry.configure(state="disabled" if state == "disabled" else "normal")
+
+    def start_continue(self, mode, max_clips, background):
+        """Work on the open sequence from its playhead. Confirms first."""
+        from .bridge import BridgeError, JsxError
+        from .diagnostics import timecode
+        from . import stages
+        try:
+            info = self.bridge.call("AS.activeInfo()", timeout=20)
+        except (BridgeError, JsxError) as e:
+            messagebox.showwarning("Autostage", str(e))
+            return None
+        if not info:
+            messagebox.showwarning("Autostage", "No sequence is open in Premiere's timeline.")
+            return None
+        warn = ""
+        st = stages.parse(info["name"])
+        top = max((c.number for c in self.choices), default=None)
+        if not st:
+            warn = "\n\nWARNING: this sequence has no 'Stage <number>' in its name."
+        elif top is not None and st.number < top:
+            warn = (f"\n\nWARNING: this is Stage {st.number}, but the project has a Stage {top}. "
+                    "Is this your backup? Only continue if you're sure.")
+        tc = timecode(info["playhead"] - (info.get("zeroPoint") or 0), info.get("fps"))
+        verb = dict(both="colour and stabilise", colour="colour", warp="stabilise")[mode]
+        if not messagebox.askyesno(
+                "Autostage",
+                f"{verb.capitalize()} the clips of\n'{info['name']}'\n(the sequence open now)\n\n"
+                f"starting from the clip under the playhead at {tc}, to the end,\nthen save the project?"
+                "\n\nNo new stage is made: this changes this sequence." + warn
+                + (f"\n\nTEST: only the first {max_clips} clips." if max_clips else "")
+                + ("\n\nBackground mode: don't minimise Premiere." if background else
+                   "\n\nDon't touch the mouse while it runs. Press Pause first if you need it."),
+                icon="warning" if warn else "question"):
+            return None
+        return info
+
     def on_source(self):
         i = self.source_box.current()
         if 0 <= i < len(self.choices):
@@ -245,7 +297,20 @@ class App:
 
     # -- the job -------------------------------------------------------------
     def start_job(self):
-        from .job import Job, format_summary, name_problem
+        from .job import name_problem
+        continuing = self.where.get() == "continue"
+        raw = self.max_var.get().strip()
+        if raw and not raw.isdigit():
+            messagebox.showwarning("Autostage", "'Only the first ... clips' must be a number, or empty for all.")
+            return
+        if continuing:
+            mode, max_clips, background = self.mode.get(), int(raw or 0), self.background.get()
+            cont = self.start_continue(mode, max_clips, background)
+            if not cont:
+                return
+            source, new_name = None, None
+            self._run_job(mode, max_clips, background, source, new_name, cont)
+            return
         i = self.source_box.current()
         if not self.project or not (0 <= i < len(self.choices)):
             messagebox.showwarning("Autostage", "Press 'Refresh from Premiere' and pick the sequence to copy.")
@@ -257,10 +322,6 @@ class App:
             messagebox.showwarning("Autostage", problem)
             return
         mode = self.mode.get()
-        raw = self.max_var.get().strip()
-        if raw and not raw.isdigit():
-            messagebox.showwarning("Autostage", "'Only the first ... clips' must be a number, or empty for all.")
-            return
         max_clips = int(raw or 0)
         background = self.background.get()
         if not messagebox.askyesno(
@@ -273,6 +334,10 @@ class App:
                    "or close its Lumetri Color panel." if background else
                    "\n\nDon't touch the mouse while it runs. Press Pause first if you need it.")):
             return
+        self._run_job(mode, max_clips, background, source, new_name, None)
+
+    def _run_job(self, mode, max_clips, background, source, new_name, cont):
+        from .job import Job, format_summary
 
         def go():
             folder = paths.output_root() / "runs" / datetime.now().strftime("%Y%m%d-%H%M%S")
@@ -284,11 +349,11 @@ class App:
                 preflight(self.bridge)
             except PreflightError as e:
                 self.log(f"WARNING: {e}")
-                self.ui(lambda: messagebox.showwarning("Autostage", str(e)))
+                self.ui(lambda m=str(e): messagebox.showwarning("Autostage", m))
                 return
             job = Job(self.bridge, self.log, self.progress, self.stop, source, new_name,
                       do_colour=mode in ("both", "colour"), do_warp=mode in ("both", "warp"),
-                      max_clips=max_clips, pause=self.pause, background=background)
+                      max_clips=max_clips, pause=self.pause, background=background, continue_from=cont)
             self.job_running = True
             try:
                 summary = job.run()
@@ -340,7 +405,7 @@ class App:
                 info = updater.check()
             except Exception as e:
                 if not quiet:
-                    self.ui(lambda: messagebox.showwarning("Autostage", f"Couldn't check for updates: {e}"))
+                    self.ui(lambda m=str(e): messagebox.showwarning("Autostage", f"Couldn't check for updates: {m}"))
                 return
             if not info:
                 if not quiet:
@@ -367,7 +432,7 @@ class App:
                 updater.install(info, self.log)
             except Exception as e:
                 self.log(f"Update failed: {e}")
-                self.ui(lambda: messagebox.showwarning("Autostage", f"Update failed: {e}"))
+                self.ui(lambda m=str(e): messagebox.showwarning("Autostage", f"Update failed: {m}"))
                 return
             self.ui(self.root.destroy)
         self.start("Updating", go)

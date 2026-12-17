@@ -95,7 +95,8 @@ class Summary:
 class Job:
     def __init__(self, bridge: Bridge, log, progress, stop: threading.Event,
                  source: StageChoice, new_name: str, do_colour: bool, do_warp: bool,
-                 max_clips: int = 0, pause: threading.Event | None = None, background: bool = False):
+                 max_clips: int = 0, pause: threading.Event | None = None, background: bool = False,
+                 continue_from: dict | None = None):
         self.bridge = bridge
         self.log = log
         self.progress = progress  # progress(step_text, done, total)
@@ -107,6 +108,8 @@ class Job:
         self.max_clips = max_clips   # testing: only the first N clips (0 = all)
         self.pause = pause or threading.Event()
         self.background = background
+        # {"id", "name", "playhead"}: work on the open sequence from the playhead, no new stage
+        self.continue_from = continue_from
         self.summary = Summary()
         self.since_save = 0
 
@@ -147,6 +150,12 @@ class Job:
         r = self.bridge.call(f"AS.listClips({_js(self.new_seq_id)})", timeout=900)
         fps, zero = r.get("fps"), r.get("zeroPoint") or 0
         clips = sorted(r.get("clips") or [], key=lambda c: (c["start"], c["track"]))
+        if self.continue_from:
+            ph = float(self.continue_from.get("playhead") or 0)
+            before = len(clips)
+            clips = [c for c in clips if c["end"] > ph + 1e-6]   # the clip under the playhead and after
+            self.log(f"Starting from the playhead ({timecode(ph - zero, fps)}): "
+                     f"{len(clips)} of {before} clips are at or after it.")
         for c in clips:
             c["action"], c["reason"] = classify.classify(c)
             c["tc"] = timecode(c["start"] - zero, fps)
@@ -232,7 +241,11 @@ class Job:
     # -- run -------------------------------------------------------------
     def run(self) -> Summary:
         try:
-            if not self.make_stage():
+            if self.continue_from:
+                self.new_seq_id = self.continue_from["id"]
+                self.summary.new_sequence = self.continue_from["name"] + " (continued, no new stage made)"
+                self.log(f"Continuing on '{self.continue_from['name']}' (no new stage made).")
+            elif not self.make_stage():
                 self.log("Stopping: the new stage didn't come out right, so nothing else was done.")
                 return self.summary
             clips = self.list_clips() if (self.do_colour or self.do_warp) else []

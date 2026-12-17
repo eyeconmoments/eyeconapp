@@ -125,3 +125,23 @@ def test_colour_loop_with_fakes(monkeypatch):
     assert len(clicks) == 11 + 3
     assert state["saves"] == 1  # after 10 clips; the end-of-run save is in run()
     assert any("skip" in l and "Adjustment Layer" in l for l in logs)
+
+
+def test_continue_from_playhead():
+    import threading
+    from app.job import Job
+
+    clips = [dict(track=1, index=i, name=f"c{i}", start=float(i * 2), end=float(i * 2 + 2), piName="x",
+                  mediaPath="D:/x", components=[]) for i in range(5)]
+
+    class FB:
+        def call(self, expr, timeout=0):
+            assert expr.startswith("AS.listClips(\"S5\")"), expr
+            return {"fps": 25, "zeroPoint": 0, "clips": clips}
+    logs = []
+    j = Job(FB(), logs.append, lambda *a: None, threading.Event(), None, None, True, False,
+            continue_from={"id": "S5", "name": "Stage 5", "playhead": 5.0})
+    j.new_seq_id = "S5"
+    got = j.list_clips()
+    assert [c["name"] for c in got] == ["c2", "c3", "c4"]   # c2 (4-6 s) is under the playhead
+    assert "3 of 5 clips" in logs[-1]
