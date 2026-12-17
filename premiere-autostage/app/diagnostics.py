@@ -119,7 +119,7 @@ class Diagnostics:
             self.result("SKIP", "Project checks", "bridge not available")
             return
         self.log("Reading project (read-only)...")
-        diag = self.bridge.call("AS.diagnose(400)", timeout=300)
+        diag = self.bridge.call("AS.diagnose(5000)", timeout=600)
         self.report["premiere"] = diag
         proj = diag.get("project") or {}
         if not proj.get("path"):
@@ -161,9 +161,14 @@ class Diagnostics:
                  f"{len(clips)} clips, {fps and round(fps, 3)} fps"
                  + (" (list truncated)" if survey.get("truncated") else ""))
         counts = {}
+        shown = 0
         for c in sorted(clips, key=lambda c: (c["start"], c["track"])):
             action, reason = classify.classify(c)
             counts[action] = counts.get(action, 0) + 1
+            # Show every skipped clip (so wrong skips are visible) but only a sample of the rest.
+            if action != classify.SKIP and shown >= 25:
+                continue
+            shown += action != classify.SKIP
             fx = [x.split(" | ")[0] for x in c.get("components", [])]
             fx = [x for x in fx if x not in ("Motion", "Opacity", "Time Remapping")]
             self.log(f"  V{c['track']} {timecode(c['start'] - (survey.get('zeroPoint') or 0), fps)} "
@@ -176,10 +181,11 @@ class Diagnostics:
         lp = survey.get("lumetriProps")
         if lp:
             props = lp["props"]
-            self.log(f"Lumetri Color on '{lp['clip']}' exposes {len(props)} values to scripts:")
+            self.log(f"Lumetri Color on '{lp['clip']}' exposes {len(props)} values to scripts (full list in report.json)")
             for p in props:
-                self.log(f"    [{p['i']}] {p['name']} = {p['value']}")
-            key = [p for p in props if LUMETRI_KEYS.match(str(p["name"]).strip())]
+                if LUMETRI_KEYS.match(str(p["name"]).strip()) or "auto" in str(p["name"]).lower():
+                    self.log(f"    [{p['i']}] {p['name']} = {p['value']}")
+            key = [p for p in props if 13 <= p["i"] <= 24 and LUMETRI_KEYS.match(str(p["name"]).strip())]
             self.result("OK" if len(key) >= 5 else "WARN", "Lumetri values readable",
                         ", ".join(f"{p['name']}={p['value']}" for p in key) or "none of the Basic Correction names found")
         else:
@@ -220,33 +226,49 @@ class Diagnostics:
             self.log(f"   match: class={m['class']!r} text={m['text']!r} rect={m['rect']}")
 
     def check_ocr(self):
-        from . import ocr, uiinspect
+        from . import lumetri_ui, ocr, uiinspect
+        from PIL import ImageDraw
         if not self.windows:
             self.result("SKIP", "OCR", "no Premiere window")
             return
         uiinspect.bring_to_front(self.windows[0].hwnd)
-        found_auto = []
+        found = None
         for i, w in enumerate(self.windows[:4]):
             img = screen.capture(w.rect)
             img.save(self.folder / f"premiere_window_{i+1}.png")
             t0 = time.time()
             words = ocr.read_words(img, origin=w.rect[:2])
-            secs = time.time() - t0
             (self.folder / f"ocr_window_{i+1}.txt").write_text(
                 "\n".join(f"{x.left},{x.top} {x.width}x{x.height}  {x.text}   | {x.line}" for x in words),
                 encoding="utf-8")
-            self.log(f"Window {i+1}: OCR read {len(words)} words in {secs:.1f} s")
+            self.log(f"Window {i+1}: OCR read {len(words)} words in {time.time()-t0:.1f} s")
             for x in words:
-                low = x.text.lower()
-                if low == "auto" or low in ("reset", "lumetri") or WARP_STATUS.search(x.line) \
-                        or "basic correction" in x.line.lower() or "effect controls" in x.line.lower():
+                low = x.line.lower()
+                if WARP_STATUS.search(x.line) or (x.text.lower() == "input" and "lut" in low) \
+                        or x.text.lower().startswith("intensit"):
                     mon = screen.monitor_for(*x.center, self.monitors)
-                    self.log(f"   '{x.text}' at {x.center} (monitor {mon.index if mon else '?'}) in line '{x.line[:70]}'")
-                if low == "auto":
-                    found_auto.append(x)
-        self.result("OK" if found_auto else "WARN", "OCR finds Lumetri 'Auto' button",
-                    f"{len(found_auto)} match(es)" if found_auto else
-                    "not found - make sure the Lumetri Color panel is open with Basic Correction expanded")
+                    self.log(f"   '{x.text}' at {x.center} (monitor {mon.index if mon else '?'}) in line '{x.line[:60]}'")
+            if found:
+                continue
+            t0 = time.time()
+            found = lumetri_ui.locate_auto(img, w.rect[:2], words, ocr_reader=ocr.read_words)
+            if found:
+                mon = screen.monitor_for(*found.click_point, self.monitors)
+                where = f"monitor {mon.index}, {mon.scale*100:.0f}% scaling" if mon else "monitor ?"
+                self.log(f"   Auto button found in {time.time()-t0:.1f} s at {found.box} -> would click "
+                         f"{found.click_point} ({where})")
+                self.log(f"   Reset button at {found.reset_box}; text read inside buttons: {found.confirmed_text}")
+                marked = img.copy()
+                d = ImageDraw.Draw(marked)
+                ox, oy = w.rect[:2]
+                for box, colour in ((found.box, (0, 255, 0)), (found.reset_box, (255, 0, 0))):
+                    d.rectangle((box.left - ox - 3, box.top - oy - 3, box.right - ox + 3, box.bottom - oy + 3),
+                                outline=colour, width=3)
+                marked.save(self.folder / "auto_button_found.png")
+        self.report["auto_button"] = found.__dict__ if found else None
+        self.result("OK" if found else "FAIL", "Lumetri 'Auto' button located on screen",
+                    f"click point {found.click_point} (green box in auto_button_found.png)" if found else
+                    "not found - open the Lumetri Color panel with Basic Correction expanded, select a clip, re-run")
         self.log(f"Screenshots and OCR text saved in {self.folder}")
 
     # -- run -------------------------------------------------------------

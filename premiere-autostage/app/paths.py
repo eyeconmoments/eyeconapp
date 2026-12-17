@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 APP_NAME = "PremiereAutostage"
-APP_VERSION = "0.0.1 (Stage 0 diagnostics)"
+APP_VERSION = "0.0.2 (Stage 0 diagnostics)"
 
 
 def resource_dir() -> Path:

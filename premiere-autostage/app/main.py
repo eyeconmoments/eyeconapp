@@ -12,7 +12,7 @@ def selftest(out_path: str) -> int:
     try:
         from . import screen
         results["dpi"] = screen.enable_dpi_awareness()
-        from . import bridge, classify, diagnostics, ocr, panel_install, premiere_proc, stages, uiinspect  # noqa
+        from . import bridge, classify, diagnostics, lumetri_ui, ocr, panel_install, premiere_proc, stages, uiinspect  # noqa
         import pywinauto  # noqa: F401
         results["imports"] = "ok"
         results["jsx_bytes"] = len(__import__("app.paths", fromlist=["x"]).jsx_library())
