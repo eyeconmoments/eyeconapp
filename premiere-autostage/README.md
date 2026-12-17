@@ -7,13 +7,13 @@ A Windows tool that runs next to Adobe Premiere Pro 2023 (v23) and, on your wedd
 3. applies Warp Stabilizer (Method: Position) to nested sequences, one at a time,
 4. saves as it goes.
 
-> **Status: Stage 0 (diagnostics).** This build only *checks* your setup and changes nothing in
-> your project. The automation stages are added one at a time after each is tested.
+> **Status: Stage 1 test build.** Start makes the new stage (copy, rename, same bin, open, save).
+> Colour and Warp are not built yet. Diagnostics (bottom row) change nothing.
 
 | Stage | What it adds | Status |
 |-------|--------------|--------|
-| 0 | Bridge panel, diagnostics (monitors/scaling, Premiere, ExtendScript, clip survey, can we see the Auto button, Warp status test) | **ready to test** |
-| 1 | Make the new stage (pick film, duplicate, rename, same bin, open it) | next |
+| 0 | Bridge panel, diagnostics (monitors/scaling, Premiere, ExtendScript, clip survey, Auto button found on screen, Warp status test) | tested |
+| 1 | Make the new stage (pick sequence, duplicate, rename, same bin, open it, save) | **ready to test** |
 | 2 | Lumetri Auto on every clip, with read-back check and retries | |
 | 3 | Warp Stabilizer on nests, one at a time, wait for completion | |
 | 4 | Saving, Stop button, colour/warp/both option, summary | |
@@ -91,7 +91,9 @@ or at least on the most different two.
   Method = Position, all else default; one at a time; timeout 3× clip duration (minimum 5 min);
   a failed Warp is removed and logged.
 - Saving: normal save (Ctrl+S equivalent) every 10 clips and at the end.
-- Several films in one project: you pick from a list.
+- New stage: the highest "Stage N" sequence is pre-selected (you can pick another); the new name is
+  the same name with N+1, e.g. "Stage 5 RTSO - COL/STAB/FINAL 15.12.2026" becomes
+  "Stage 6 RTSO - COL/STAB/FINAL 15.12.2026", and you can edit it before pressing Start.
 
 ## Developer notes
 

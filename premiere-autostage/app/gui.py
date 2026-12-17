@@ -1,90 +1,140 @@
-"""The Autostage window. Stage 0: panel install and diagnostics only."""
+"""The Autostage window."""
 from __future__ import annotations
 
 import os
 import queue
 import threading
 import tkinter as tk
+from datetime import datetime
 from tkinter import messagebox, scrolledtext, ttk
 
 from . import paths
 
 
 class App:
-    def __init__(self, root: tk.Tk, dpi_mode: str):
+    def __init__(self, root: tk.Tk, dpi_mode: str, auto_refresh: bool = True):
         self.root = root
         self.dpi_mode = dpi_mode
-        self.q: queue.Queue = queue.Queue()
+        self.q: queue.Queue = queue.Queue()   # log lines (str) or callables to run on the tk thread
         self.lines: list[str] = []
         self.worker: threading.Thread | None = None
         self.stop = threading.Event()
         self.last_folder = None
+        self.choices = []
+        self.project = None
+        self._bridge = None
 
         root.title(f"Premiere Autostage - {paths.APP_VERSION}")
-        root.geometry("900x620")
-        root.minsize(640, 400)
+        root.geometry("980x700")
+        root.minsize(720, 480)
 
-        bar = ttk.Frame(root, padding=8)
-        bar.pack(fill="x")
-        self.btn_install = ttk.Button(bar, text="Install Premiere panel", command=self.install_panel)
-        self.btn_diag = ttk.Button(bar, text="Run diagnostics", command=self.run_diag)
-        self.btn_warp = ttk.Button(bar, text="Watch Warp status (3 min)", command=self.run_warp)
-        self.btn_stop = ttk.Button(bar, text="Stop", command=self.request_stop, state="disabled")
-        for b in (self.btn_install, self.btn_diag, self.btn_warp, self.btn_stop):
-            b.pack(side="left", padx=(0, 6))
-        ttk.Button(bar, text="Open report folder", command=self.open_folder).pack(side="right")
-        ttk.Button(bar, text="Copy log", command=self.copy_log).pack(side="right", padx=6)
+        # -- job setup ---------------------------------------------------
+        setup = ttk.LabelFrame(root, text="New stage", padding=8)
+        setup.pack(fill="x", padx=8, pady=(8, 4))
+        ttk.Label(setup, text="Copy from:").grid(row=0, column=0, sticky="w")
+        self.source_var = tk.StringVar()
+        self.source_box = ttk.Combobox(setup, textvariable=self.source_var, state="readonly", width=70)
+        self.source_box.grid(row=0, column=1, sticky="we", padx=6)
+        self.source_box.bind("<<ComboboxSelected>>", lambda e: self.on_source())
+        self.btn_refresh = ttk.Button(setup, text="Refresh from Premiere", command=self.refresh)
+        self.btn_refresh.grid(row=0, column=2)
+        ttk.Label(setup, text="New name:").grid(row=1, column=0, sticky="w", pady=(6, 0))
+        self.name_var = tk.StringVar()
+        self.name_entry = ttk.Entry(setup, textvariable=self.name_var, width=72)
+        self.name_entry.grid(row=1, column=1, sticky="we", padx=6, pady=(6, 0))
+        self.mode = tk.StringVar(value="both")
+        modes = ttk.Frame(setup)
+        modes.grid(row=2, column=1, sticky="w", pady=(6, 0))
+        ttk.Label(setup, text="Do:").grid(row=2, column=0, sticky="w", pady=(6, 0))
+        for value, text in (("both", "Colour + Warp"), ("colour", "Colour only"), ("warp", "Warp only")):
+            ttk.Radiobutton(modes, text=text, value=value, variable=self.mode).pack(side="left", padx=(0, 12))
+        setup.columnconfigure(1, weight=1)
 
-        self.status = tk.StringVar(value="Ready. Open Premiere with your test project, then Run diagnostics.")
-        ttk.Label(root, textvariable=self.status, padding=(8, 0)).pack(fill="x")
+        # -- start / stop / progress --------------------------------------
+        run = ttk.Frame(root, padding=(8, 4))
+        run.pack(fill="x")
+        self.btn_start = ttk.Button(run, text="Start", command=self.start_job)
+        self.btn_stop = ttk.Button(run, text="Stop", command=self.request_stop, state="disabled")
+        self.btn_start.pack(side="left")
+        self.btn_stop.pack(side="left", padx=6)
+        self.status = tk.StringVar(value="Starting...")
+        ttk.Label(run, textvariable=self.status).pack(side="left", padx=10)
+        self.bar = ttk.Progressbar(root, mode="determinate")
+        self.bar.pack(fill="x", padx=8)
 
         self.text = scrolledtext.ScrolledText(root, wrap="none", font=("Consolas", 9))
         self.text.pack(fill="both", expand=True, padx=8, pady=8)
         self.text.configure(state="disabled")
+
+        # -- tools ---------------------------------------------------------
+        tools = ttk.Frame(root, padding=(8, 0, 8, 8))
+        tools.pack(fill="x")
+        self.btn_install = ttk.Button(tools, text="Install Premiere panel", command=self.install_panel)
+        self.btn_diag = ttk.Button(tools, text="Run diagnostics", command=self.run_diag)
+        self.btn_warp = ttk.Button(tools, text="Watch Warp status (3 min)", command=self.run_warp)
+        for b in (self.btn_install, self.btn_diag, self.btn_warp):
+            b.pack(side="left", padx=(0, 6))
+        ttk.Button(tools, text="Open report folder", command=self.open_folder).pack(side="right")
+        ttk.Button(tools, text="Copy log", command=self.copy_log).pack(side="right", padx=6)
+
+        self.busy_buttons = (self.btn_start, self.btn_refresh, self.btn_install, self.btn_diag, self.btn_warp)
         root.after(100, self.pump)
         root.protocol("WM_DELETE_WINDOW", self.on_close)
+        if auto_refresh:
+            root.after(300, self.refresh)
 
-    # -- log plumbing (worker threads never touch tk directly) -------------
+    # -- thread plumbing (worker threads never touch tk directly) -----------
     def log(self, line: str):
         self.q.put(line)
+
+    def ui(self, fn):
+        self.q.put(fn)
+
+    def progress(self, step: str, done: int, total: int):
+        def apply():
+            self.status.set(f"{step}: {done} of {total}" if total > 1 else step)
+            self.bar.configure(maximum=max(total, 1), value=done)
+        self.ui(apply)
 
     def pump(self):
         try:
             while True:
-                line = self.q.get_nowait()
-                self.lines.append(line)
+                item = self.q.get_nowait()
+                if callable(item):
+                    item()
+                    continue
+                self.lines.append(item)
                 self.text.configure(state="normal")
-                self.text.insert("end", line + "\n")
+                self.text.insert("end", item + "\n")
                 self.text.see("end")
                 self.text.configure(state="disabled")
         except queue.Empty:
             pass
         busy = self.worker is not None and self.worker.is_alive()
-        for b in (self.btn_install, self.btn_diag, self.btn_warp):
+        for b in self.busy_buttons:
             b.configure(state="disabled" if busy else "normal")
         self.btn_stop.configure(state="normal" if busy else "disabled")
         self.root.after(100, self.pump)
 
-    def start(self, label: str, fn):
+    def start(self, label: str, fn, clear=True):
         if self.worker and self.worker.is_alive():
             return
         self.stop.clear()
-        self.lines.clear()
-        self.text.configure(state="normal")
-        self.text.delete("1.0", "end")
-        self.text.configure(state="disabled")
+        if clear:
+            self.lines.clear()
+            self.text.configure(state="normal")
+            self.text.delete("1.0", "end")
+            self.text.configure(state="disabled")
         self.status.set(label + "...")
 
         def body():
             try:
                 fn()
-                self.root.after(0, lambda: self.status.set(label + " finished."))
             except Exception as e:
                 self.log(f"ERROR: {type(e).__name__}: {e}")
-                self.root.after(0, lambda: self.status.set(label + " failed - see log."))
+                self.ui(lambda: self.status.set(label + " failed - see log."))
             finally:
-                self.root.after(500, self.save_log)
-                self.root.after(600, lambda: (self.root.lift(), self.root.focus_force()))
+                self.ui(self.save_log)
 
         self.worker = threading.Thread(target=body, daemon=True)
         self.worker.start()
@@ -96,7 +146,115 @@ class App:
             except OSError:
                 pass
 
-    # -- buttons ------------------------------------------------------------
+    @property
+    def bridge(self):
+        if self._bridge is None:
+            from .bridge import Bridge
+            self._bridge = Bridge()
+        return self._bridge
+
+    # -- project / picker ------------------------------------------------------
+    def refresh(self):
+        from .job import PreflightError, preflight, stage_choices
+
+        def go():
+            self.last_folder = None
+            try:
+                info = preflight(self.bridge)
+            except PreflightError as e:
+                self.log(f"WARNING: {e}")
+                self.ui(lambda: (self.status.set("Not ready - see the warning."),
+                                 messagebox.showwarning("Autostage", str(e))))
+                return
+            choices = stage_choices(info.sequences)
+            self.log(f"Premiere {info.premiere_version}, project: {info.path}")
+            self.log(f"{len(info.sequences)} sequences, {len(choices)} with 'Stage <number>' in the name.")
+
+            def apply():
+                self.project, self.choices = info, choices
+                self.source_box["values"] = [c.label for c in choices]
+                if choices:
+                    self.source_box.current(0)
+                    self.on_source()
+                    top = [c for c in choices if c.number == choices[0].number]
+                    if len(top) > 1:
+                        self.status.set(f"{len(top)} sequences are Stage {choices[0].number} - "
+                                        "check 'Copy from' is the right film.")
+                    else:
+                        self.status.set("Ready. Check the names, then press Start.")
+                else:
+                    self.name_var.set("")
+                    self.status.set("No sequence has 'Stage <number>' in its name.")
+            self.ui(apply)
+
+        self.start("Reading project", go)
+
+    def on_source(self):
+        i = self.source_box.current()
+        if 0 <= i < len(self.choices):
+            self.name_var.set(self.choices[i].suggested)
+
+    # -- the job -------------------------------------------------------------
+    def start_job(self):
+        from .job import Job, format_summary, name_problem
+        i = self.source_box.current()
+        if not self.project or not (0 <= i < len(self.choices)):
+            messagebox.showwarning("Autostage", "Press 'Refresh from Premiere' and pick the sequence to copy.")
+            return
+        source = self.choices[i]
+        new_name = self.name_var.get()
+        problem = name_problem(new_name, self.project.sequences)
+        if problem:
+            messagebox.showwarning("Autostage", problem)
+            return
+        mode = self.mode.get()
+        if not messagebox.askyesno(
+                "Autostage",
+                f"Copy  '{source.name}'\nto a new sequence  '{new_name}'\n\n"
+                f"then {dict(both='colour and stabilise', colour='colour', warp='stabilise')[mode]} the copy "
+                "and save the project?\n\nThe original stays untouched."):
+            return
+
+        def go():
+            folder = paths.output_root() / "runs" / datetime.now().strftime("%Y%m%d-%H%M%S")
+            folder.mkdir(parents=True, exist_ok=True)
+            self.last_folder = folder
+            self.log(f"Run started {datetime.now():%Y-%m-%d %H:%M:%S}  ({paths.APP_VERSION})")
+            from .job import PreflightError, preflight
+            try:
+                preflight(self.bridge)
+            except PreflightError as e:
+                self.log(f"WARNING: {e}")
+                self.ui(lambda: messagebox.showwarning("Autostage", str(e)))
+                return
+            job = Job(self.bridge, self.log, self.progress, self.stop, source, new_name,
+                      do_colour=mode in ("both", "colour"), do_warp=mode in ("both", "warp"))
+            summary = job.run()
+            for line in format_summary(summary):
+                self.log(line)
+            self.ui(lambda: self.status.set("Finished." if not summary.errors else "Finished with problems - see log."))
+            self.ui(self.refresh_quietly)
+
+        self.start("Running", go)
+
+    def refresh_quietly(self):
+        """After a run, reload the picker without clearing the log."""
+        from .job import preflight, stage_choices
+        try:
+            info = preflight(self.bridge)
+        except Exception:
+            return
+        self.project, self.choices = info, stage_choices(info.sequences)
+        self.source_box["values"] = [c.label for c in self.choices]
+        if self.choices:
+            self.source_box.current(0)
+            self.on_source()
+
+    def request_stop(self):
+        self.stop.set()
+        self.status.set("Stopping after the current clip...")
+
+    # -- tools -----------------------------------------------------------------
     def install_panel(self):
         from . import panel_install
 
@@ -114,6 +272,8 @@ class App:
             d = Diagnostics(self.log, self.stop)
             self.last_folder = d.folder
             d.run()
+            self.ui(lambda: self.status.set("Diagnostics finished."))
+            self.ui(lambda: (self.root.lift(), self.root.focus_force()))
         self.start("Diagnostics", go)
 
     def run_warp(self):
@@ -121,11 +281,8 @@ class App:
 
         def go():
             self.last_folder = watch_warp(self.log, self.stop, seconds=180)
+            self.ui(lambda: self.status.set("Warp watch finished."))
         self.start("Warp watch", go)
-
-    def request_stop(self):
-        self.stop.set()
-        self.status.set("Stopping after the current step...")
 
     def copy_log(self):
         self.root.clipboard_clear()

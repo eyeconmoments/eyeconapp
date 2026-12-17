@@ -51,6 +51,7 @@ jobs:
           if ($p.ExitCode -ne 0) { throw "selftest failed with exit code $($p.ExitCode)" }
           $r = Get-Content selftest-exe.json | ConvertFrom-Json
           if (-not ($r.ocr -contains 'Auto')) { throw "Windows OCR did not read the test word 'Auto'" }
+          if ($r.gui -ne 'ok') { throw "window failed to open: $($r.gui)" }
 
       - name: Package
         run: |

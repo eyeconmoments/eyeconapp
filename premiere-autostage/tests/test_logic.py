@@ -48,3 +48,36 @@ def test_classify():
     assert classify({"piName": "t", "isMGT": True})[0] == SKIP
     assert classify({"piName": "Adjustment Layer", "mediaPath": ""}) == (SKIP, "no media file (adjustment layer)")
     assert classify({"piName": None})[0] == SKIP
+
+
+def test_stage_choices_and_names():
+    from app.job import stage_choices, name_problem
+    seqs = [{"name": "Stage 2", "id": "a"}, {"name": "Stage 5 RTSO - COL/STAB/FINAL 15.12.2026", "id": "b"},
+            {"name": "Stage 3 BOB", "id": "c"}, {"name": "Trailer", "id": "d"}]
+    ch = stage_choices(seqs)
+    assert [c.seq_id for c in ch] == ["b", "c", "a"]
+    assert ch[0].suggested == "Stage 6 RTSO - COL/STAB/FINAL 15.12.2026"
+    assert name_problem("stage 3 bob", seqs)
+    assert name_problem(" x", seqs)
+    assert name_problem(ch[0].suggested, seqs) is None
+
+
+def test_job_make_stage_and_summary():
+    import threading
+    from app.job import Job, StageChoice, format_summary
+    calls = []
+
+    class FakeBridge:
+        def call(self, expr, timeout=0):
+            calls.append(expr)
+            if expr.startswith("AS.makeStage"):
+                return {"steps": ["duplicated"], "newName": 'Stage 6 "x"', "newId": "9", "sourceClips": 4,
+                        "newClips": 4, "isActive": True, "binPath": "\\P", "sourceBinPath": "\\P"}
+            return {"saved": True}
+    logs = []
+    job = Job(FakeBridge(), logs.append, lambda *a: None, threading.Event(),
+              StageChoice('Stage 5 "x"', 5, "1", 'Stage 6 "x"'), 'Stage 6 "x"', True, True)
+    s = job.run()
+    assert calls[0] == 'AS.makeStage("1", "Stage 6 \\"x\\"")'
+    assert calls[-1] == "AS.saveProject()" and s.saved and not s.errors
+    assert any("New sequence:     Stage 6" in l for l in format_summary(s))

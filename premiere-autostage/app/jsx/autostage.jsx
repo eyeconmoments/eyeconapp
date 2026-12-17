@@ -202,3 +202,143 @@ AS.diagnose = function (maxClips) {
     if (active) { r.survey = AS.surveySequence(active, maxClips || 400); }
     return r;
 };
+
+/* ---------------------------------------------------------------------------
+ * Stage 1: make the new stage. These functions CHANGE the project.
+ * ------------------------------------------------------------------------- */
+
+AS.projectState = function () {
+    var p = app.project;
+    var path = p ? AS.safe(function () { return p.path; }, '') : '';
+    var active = path ? AS.safe(function () { return p.activeSequence; }, null) : null;
+    return {
+        version: app.version,
+        path: path,
+        name: path ? p.name : null,
+        sequences: path ? AS.listSequences() : [],
+        activeId: active ? active.sequenceID : null
+    };
+};
+
+AS.findSequenceById = function (id) {
+    var seqs = app.project.sequences;
+    for (var i = 0; i < seqs.numSequences; i++) {
+        if (seqs[i].sequenceID === id) { return seqs[i]; }
+    }
+    return null;
+};
+
+AS.parentPath = function (treePath) {
+    if (!treePath) { return null; }
+    var i = treePath.lastIndexOf('\\');
+    return i > 0 ? treePath.substr(0, i) : null;
+};
+
+/* treePath looks like \Project.prproj\Bin A\Bin B ; first part is the project itself. */
+AS.findBinByPath = function (path) {
+    var parts = path.split('\\');
+    var names = [];
+    for (var i = 0; i < parts.length; i++) { if (parts[i] !== '') { names.push(parts[i]); } }
+    var item = app.project.rootItem;
+    for (var n = 1; n < names.length; n++) {
+        var next = null;
+        for (var c = 0; c < item.children.numItems; c++) {
+            var ch = item.children[c];
+            if (ch.type === ProjectItemType.BIN && ch.name === names[n]) { next = ch; break; }
+        }
+        if (!next) { return null; }
+        item = next;
+    }
+    return item;
+};
+
+AS.countVideoClips = function (seq) {
+    var n = 0;
+    for (var t = 0; t < seq.videoTracks.numTracks; t++) { n += seq.videoTracks[t].clips.numItems; }
+    return n;
+};
+
+AS.makeStage = function (sourceId, newName) {
+    var r = { steps: [] };
+    var src = AS.findSequenceById(sourceId);
+    if (!src) { throw new Error('The source sequence is no longer in the project.'); }
+    var seqs = app.project.sequences;
+    var before = {};
+    for (var i = 0; i < seqs.numSequences; i++) {
+        if (seqs[i].name.toLowerCase() === newName.toLowerCase()) {
+            throw new Error('A sequence named "' + newName + '" already exists.');
+        }
+        before[seqs[i].sequenceID] = true;
+    }
+    var srcPath = AS.safe(function () { return src.projectItem.treePath; }, null);
+    r.sourceName = src.name;
+    r.sourceClips = AS.countVideoClips(src);
+
+    var cloned = src.clone();
+    var copy = null;
+    seqs = app.project.sequences;
+    for (var j = 0; j < seqs.numSequences; j++) {
+        if (!before[seqs[j].sequenceID]) { copy = seqs[j]; break; }
+    }
+    if (!copy) { throw new Error('Premiere did not create a copy (clone returned ' + cloned + ').'); }
+    r.steps.push('duplicated as "' + copy.name + '"');
+
+    copy.projectItem.name = newName;
+    if (copy.name !== newName) { AS.safe(function () { copy.name = newName; }, null); }
+    r.newName = copy.name;
+    r.newId = copy.sequenceID;
+    if (r.newName !== newName) { throw new Error('Copy made but could not be renamed (it is called "' + r.newName + '").'); }
+    r.steps.push('renamed to "' + newName + '"');
+
+    var wantBin = AS.parentPath(srcPath);
+    var haveBin = AS.parentPath(AS.safe(function () { return copy.projectItem.treePath; }, null));
+    if (wantBin && haveBin !== wantBin) {
+        var bin = AS.findBinByPath(wantBin);
+        if (bin) {
+            copy.projectItem.moveBin(bin);
+            r.steps.push('moved to bin ' + wantBin);
+        } else {
+            r.binWarning = 'could not find bin ' + wantBin + '; the copy is in ' + haveBin;
+        }
+    }
+    r.binPath = AS.parentPath(AS.safe(function () { return copy.projectItem.treePath; }, null));
+    r.sourceBinPath = wantBin;
+
+    app.project.openSequence(copy.sequenceID);
+    app.project.activeSequence = copy;
+    var active = app.project.activeSequence;
+    r.isActive = !!active && active.sequenceID === copy.sequenceID;
+    r.newClips = AS.countVideoClips(copy);
+    return r;
+};
+
+AS.saveProject = function () {
+    app.project.save();
+    return { saved: true, path: app.project.path };
+};
+
+/* Read-only: Warp Stabilizer values of the selected clip(s) in the active sequence. */
+AS.warpProbe = function () {
+    var seq = app.project.activeSequence;
+    if (!seq) { return { error: 'no active sequence' }; }
+    var sel = seq.getSelection();
+    var out = [];
+    for (var i = 0; i < sel.length; i++) {
+        var ti = sel[i];
+        var entry = { clip: ti.name, warp: false };
+        for (var k = 0; k < ti.components.numItems; k++) {
+            var comp = ti.components[k];
+            if (comp.matchName !== AS.WARP_MATCH) { continue; }
+            entry.warp = true;
+            for (var p = 0; p < comp.properties.numItems; p++) {
+                var prop = comp.properties[p];
+                var n = AS.safe(function () { return prop.displayName; }, '');
+                if (n === 'AnalysisStatusCounter' || n === 'Result' || n === 'Method') {
+                    entry[n] = AS.safe(function () { return AS.short(prop.getValue(), 40); });
+                }
+            }
+        }
+        out.push(entry);
+    }
+    return { selected: out };
+};

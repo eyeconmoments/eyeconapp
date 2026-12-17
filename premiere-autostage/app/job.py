@@ -1,0 +1,185 @@
+"""The automation job, step by step. Runs in a worker thread; talks to the GUI
+only through the `log` and `progress` callbacks.
+
+Built so far: start-up check and Stage 1 (make the new stage).
+"""
+from __future__ import annotations
+
+import threading
+import time
+from dataclasses import dataclass, field
+
+from . import premiere_proc, stages
+from .bridge import Bridge, BridgeError, JsxError
+
+
+class PreflightError(Exception):
+    """Something the user has to fix before a run (shown as a warning)."""
+
+
+@dataclass
+class ProjectInfo:
+    path: str
+    name: str
+    sequences: list
+    active_id: str | None
+    premiere_version: str
+
+
+def preflight(bridge: Bridge) -> ProjectInfo:
+    """Premiere 2023 open, bridge panel answering, a saved project loaded."""
+    procs = premiere_proc.find_premiere()
+    if not procs:
+        raise PreflightError("Premiere Pro isn't running. Open Premiere Pro 2023 with your project.")
+    if len(procs) > 1:
+        raise PreflightError("More than one copy of Premiere Pro is open. Close the extra one.")
+    version = procs[0].version or "?"
+    if not version.startswith("23."):
+        raise PreflightError(f"This is Premiere Pro {version}. The tool is built for Premiere Pro 2023 (23.x).")
+    try:
+        state = bridge.call("AS.projectState()", timeout=30)
+    except BridgeError as e:
+        raise PreflightError(str(e))
+    if not state.get("path"):
+        raise PreflightError("No project is open in Premiere. Open your project (and save it at least once).")
+    return ProjectInfo(state["path"], state.get("name") or "", state.get("sequences") or [],
+                       state.get("activeId"), version)
+
+
+@dataclass
+class StageChoice:
+    name: str
+    number: int
+    seq_id: str
+    suggested: str      # N+1 name
+
+    @property
+    def label(self):
+        return self.name
+
+
+def stage_choices(sequences: list[dict]) -> list[StageChoice]:
+    """Every sequence with "Stage <number>" in its name, highest stage first."""
+    out = []
+    for s in sequences:
+        st = stages.parse(s.get("name") or "")
+        if st:
+            out.append(StageChoice(st.name, st.number, s["id"], stages.next_name(st)))
+    out.sort(key=lambda c: (-c.number, c.name.lower()))
+    return out
+
+
+def name_problem(new_name: str, sequences: list[dict]) -> str | None:
+    if not new_name.strip():
+        return "The new name is empty."
+    if new_name != new_name.strip():
+        return "The new name starts or ends with a space."
+    if any((s.get("name") or "").strip().lower() == new_name.strip().lower() for s in sequences):
+        return f"A sequence called '{new_name}' already exists."
+    return None
+
+
+@dataclass
+class Summary:
+    new_sequence: str | None = None
+    coloured: int = 0
+    colour_failed: list = field(default_factory=list)   # (clip, timecode, reason)
+    stabilised: int = 0
+    warp_failed: list = field(default_factory=list)
+    saved: bool = False
+    stopped: bool = False
+    errors: list = field(default_factory=list)
+
+
+class Job:
+    def __init__(self, bridge: Bridge, log, progress, stop: threading.Event,
+                 source: StageChoice, new_name: str, do_colour: bool, do_warp: bool):
+        self.bridge = bridge
+        self.log = log
+        self.progress = progress  # progress(step_text, done, total)
+        self.stop = stop
+        self.source = source
+        self.new_name = new_name
+        self.do_colour = do_colour
+        self.do_warp = do_warp
+        self.summary = Summary()
+
+    # -- steps -----------------------------------------------------------
+    def make_stage(self) -> bool:
+        self.progress("1. Making the new stage", 0, 1)
+        self.log(f"Duplicating '{self.source.name}' as '{self.new_name}'...")
+        r = self.bridge.call(f"AS.makeStage({_js(self.source.seq_id)}, {_js(self.new_name)})", timeout=600)
+        for step in r.get("steps", []):
+            self.log(f"   {step}")
+        if r.get("binWarning"):
+            self.log(f"   WARNING: {r['binWarning']}")
+        self.log(f"   bin: {r.get('binPath')} (original's bin: {r.get('sourceBinPath')})")
+        problems = []
+        if r.get("newName") != self.new_name:
+            problems.append(f"name is '{r.get('newName')}'")
+        if r.get("newClips") != r.get("sourceClips"):
+            problems.append(f"copy has {r.get('newClips')} video clips, original has {r.get('sourceClips')}")
+        if not r.get("isActive"):
+            problems.append("the new sequence didn't open in the timeline")
+        if r.get("binPath") != r.get("sourceBinPath"):
+            problems.append("the copy isn't in the same bin as the original")
+        if problems:
+            for p in problems:
+                self.log(f"   PROBLEM: {p}")
+            self.summary.errors.extend(problems)
+        else:
+            self.log(f"   OK: '{self.new_name}' created with {r.get('newClips')} video clips, same bin, "
+                     "and open in the timeline. The original is untouched.")
+        self.summary.new_sequence = r.get("newName")
+        self.new_seq_id = r.get("newId")
+        self.progress("1. Making the new stage", 1, 1)
+        return not problems
+
+    def save(self, why: str):
+        t0 = time.time()
+        r = self.bridge.call("AS.saveProject()", timeout=600)
+        self.summary.saved = bool(r.get("saved"))
+        self.log(f"Saved project ({why}) in {time.time() - t0:.1f} s")
+
+    # -- run -------------------------------------------------------------
+    def run(self) -> Summary:
+        try:
+            if not self.make_stage():
+                self.log("Stopping: the new stage didn't come out right, so nothing else was done.")
+                return self.summary
+            if self.stop.is_set():
+                self.summary.stopped = True
+            elif self.do_colour or self.do_warp:
+                self.log("(Colour and Warp steps are not built yet in this test version.)")
+            self.save("end of run")
+        except (BridgeError, JsxError) as e:
+            self.summary.errors.append(str(e))
+            self.log(f"ERROR from Premiere: {e}")
+        return self.summary
+
+
+def _js(s: str) -> str:
+    """A Python string as a safe ExtendScript string literal."""
+    import json
+    return json.dumps(s, ensure_ascii=True)
+
+
+def format_summary(s: Summary) -> list[str]:
+    lines = ["", "=== SUMMARY ===",
+             f"New sequence:     {s.new_sequence or '(none created)'}",
+             f"Clips coloured:   {s.coloured}",
+             f"Nests stabilised: {s.stabilised}"]
+    if s.colour_failed or s.warp_failed:
+        lines.append("Check these by hand:")
+        for clip, tc, why in s.colour_failed:
+            lines.append(f"   colour  {tc}  {clip}  ({why})")
+        for clip, tc, why in s.warp_failed:
+            lines.append(f"   warp    {tc}  {clip}  ({why})")
+    else:
+        lines.append("Clips needing a manual check: none")
+    for e in s.errors:
+        lines.append(f"Problem: {e}")
+    lines.append("Project saved." if s.saved else "Project NOT saved.")
+    if s.stopped:
+        lines.append("Stopped early by you.")
+    return lines

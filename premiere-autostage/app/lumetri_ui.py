@@ -127,34 +127,52 @@ def _norm(s: str) -> str:
     return "".join(ch for ch in s.lower() if ch.isalnum())
 
 
+BELOW_LABELS = ("intensity", "color", "colour", "white", "temperature")
+
+
 def locate_auto(img, origin, words, ocr_reader=None) -> AutoButton | None:
     """img: screenshot (PIL) whose top-left is at screen `origin`; words: OCR words
-    (screen coordinates) of that screenshot. ocr_reader(img, origin) -> words, optional,
-    used only to confirm the button text."""
+    (screen coordinates) of that screenshot. ocr_reader(img, origin, upscale) -> words,
+    optional, used only to confirm the button text.
+
+    The bottom anchor is the first label under "Input LUT" in the same column:
+    normally "Intensity", but that label is greyed out (and unreadable) when the
+    clip's Lumetri is at default values, so "Color" / "White Balance" also work.
+    Likewise "Reset" is greyed out then, so a single Auto button is accepted."""
     ox, oy = origin
     inputs = [x for x in words if _norm(x.text) == "input" and "lut" in x.line.lower()]
-    intens = [x for x in words if _norm(x.text).startswith("intensit")]
     candidates = []
     for a in inputs:
-        for b in intens:
-            dy = b.top - (a.top + a.height)
-            if abs(b.left - a.left) <= 3 * a.height and 0 < dy <= 12 * a.height:
-                candidates.append((a, b))
+        below = [b for b in words
+                 if any(_norm(b.text).startswith(k) for k in BELOW_LABELS)
+                 and abs(b.left - a.left) <= 3 * a.height
+                 and 0 < b.top - (a.top + a.height) <= 16 * a.height]
+        if below:
+            b = min(below, key=lambda w: w.top)
+            candidates.append((a, b))
     for a, b in sorted(candidates, key=lambda ab: -ab[0].left):  # rightmost first = Lumetri panel
-        text_h = max(a.height, b.height, 6)
+        text_h = max(a.height, 6)
         left = a.left - 2 * text_h
         right = min(img.width + ox, a.left + 40 * text_h)
         top = a.top + a.height + 1
         bottom = b.top - 1
         strip = img.crop((left - ox, top - oy, right - ox, bottom - oy))
-        pair = _pair(find_pills(strip, text_h))
-        if not pair:
+        pills = find_pills(strip, text_h)
+        pair = _pair(pills)
+        if pair:
+            auto, reset = (p.shift(left, top) for p in pair)
+            how = "Input LUT / " + b.text + " labels, Auto + Reset buttons"
+        elif pills:
+            auto, reset = pills[0].shift(left, top), None   # Reset greyed out: Auto is the leftmost
+            how = "Input LUT / " + b.text + " labels, Auto button only (Reset greyed out)"
+        else:
             continue
-        auto, reset = (p.shift(left, top) for p in pair)
-        found = AutoButton(auto, reset, "Input LUT / Intensity labels")
+        found = AutoButton(auto, reset, how)
         if ocr_reader:
             from PIL import ImageOps
             for box in (auto, reset):
+                if box is None:
+                    continue
                 crop = img.crop((box.left - ox + 2, box.top - oy + 2, box.right - ox - 1, box.bottom - oy - 1))
                 crop = ImageOps.invert(ImageOps.autocontrast(crop.convert("L"))).convert("RGB")
                 try:

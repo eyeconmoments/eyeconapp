@@ -39,3 +39,13 @@ def test_scaled_and_offset_monitor():
 def test_no_buttons_when_collapsed():
     img = Image.new("RGB", (300, 140), (35, 35, 35))
     assert locate_auto(img, (0, 0), [Word("Basic", 10, 10, 20, 9, "Basic Correction")]) is None
+
+
+def test_reset_greyed_and_intensity_unreadable():
+    img, words = panel()
+    d = ImageDraw.Draw(img)
+    d.rectangle((166, 43, 250, 70), fill=(35, 35, 35))  # Reset outline invisible
+    words = [words[0], Word("Color", 25, 110, 24, 10, "Color")]  # no "Intensity" from OCR
+    r = locate_auto(img, (0, 0), words)
+    assert r is not None and r.reset_box is None
+    assert 110 <= r.click_point[0] <= 130

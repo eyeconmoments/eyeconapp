@@ -12,7 +12,7 @@ def selftest(out_path: str) -> int:
     try:
         from . import screen
         results["dpi"] = screen.enable_dpi_awareness()
-        from . import bridge, classify, diagnostics, lumetri_ui, ocr, panel_install, premiere_proc, stages, uiinspect  # noqa
+        from . import bridge, classify, diagnostics, job, lumetri_ui, ocr, panel_install, premiere_proc, stages, uiinspect  # noqa
         import pywinauto  # noqa: F401
         results["imports"] = "ok"
         results["jsx_bytes"] = len(__import__("app.paths", fromlist=["x"]).jsx_library())
@@ -23,6 +23,17 @@ def selftest(out_path: str) -> int:
     except Exception as e:
         ok = False
         results["error"] = f"{type(e).__name__}: {e}"
+    try:  # the window can be built and drawn
+        import tkinter as tk
+        from .gui import App
+        root = tk.Tk()
+        App(root, "selftest", auto_refresh=False)
+        root.update()
+        root.destroy()
+        results["gui"] = "ok"
+    except Exception as e:
+        ok = False
+        results["gui"] = f"{type(e).__name__}: {e}"
     try:  # OCR may be missing on build servers; report, don't fail
         from PIL import Image, ImageDraw, ImageFont
         from . import ocr

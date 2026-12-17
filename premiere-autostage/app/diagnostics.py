@@ -244,8 +244,7 @@ class Diagnostics:
             self.log(f"Window {i+1}: OCR read {len(words)} words in {time.time()-t0:.1f} s")
             for x in words:
                 low = x.line.lower()
-                if WARP_STATUS.search(x.line) or (x.text.lower() == "input" and "lut" in low) \
-                        or x.text.lower().startswith("intensit"):
+                if WARP_STATUS.search(x.line) or (x.text.lower() == "input" and "lut" in low):
                     mon = screen.monitor_for(*x.center, self.monitors)
                     self.log(f"   '{x.text}' at {x.center} (monitor {mon.index if mon else '?'}) in line '{x.line[:60]}'")
             if found:
@@ -257,11 +256,14 @@ class Diagnostics:
                 where = f"monitor {mon.index}, {mon.scale*100:.0f}% scaling" if mon else "monitor ?"
                 self.log(f"   Auto button found in {time.time()-t0:.1f} s at {found.box} -> would click "
                          f"{found.click_point} ({where})")
-                self.log(f"   Reset button at {found.reset_box}; text read inside buttons: {found.confirmed_text}")
+                self.log(f"   located by: {found.anchor}; Reset button at {found.reset_box}; "
+                         f"text read inside buttons: {found.confirmed_text}")
                 marked = img.copy()
                 d = ImageDraw.Draw(marked)
                 ox, oy = w.rect[:2]
                 for box, colour in ((found.box, (0, 255, 0)), (found.reset_box, (255, 0, 0))):
+                    if box is None:
+                        continue
                     d.rectangle((box.left - ox - 3, box.top - oy - 3, box.right - ox + 3, box.bottom - oy + 3),
                                 outline=colour, width=3)
                 marked.save(self.folder / "auto_button_found.png")
@@ -301,6 +303,12 @@ def watch_warp(log, stop: threading.Event, seconds: int = 120, interval: float =
         log("Premiere is not running.")
         return folder
     pid = procs[0].pid
+    try:
+        bridge = Bridge()
+        bridge.hello()
+    except Exception as e:
+        bridge = None
+        log(f"(Bridge not available, watching the screen and CPU only: {e})")
     log(f"Watching Warp status for up to {seconds} s. Keep the Effect Controls panel visible "
         "with the nest selected. Press Stop to end early.")
     t0 = time.time()
@@ -318,12 +326,21 @@ def watch_warp(log, stop: threading.Event, seconds: int = 120, interval: float =
             except Exception as e:
                 status.append(f"<ocr error {e}>")
         cpu = premiere_proc.cpu_percent(pid, interval=0.3)
+        probe = ""
+        if bridge:
+            try:
+                sel = bridge.call("AS.warpProbe()", timeout=10).get("selected") or []
+                probe = "; ".join(f"{x['clip']}: " + (f"counter={x.get('AnalysisStatusCounter')} "
+                                  f"result={x.get('Result')} method={x.get('Method')}" if x["warp"] else "no Warp")
+                                  for x in sel) or "nothing selected"
+            except Exception as e:
+                probe = f"<probe error {e}>"
         elapsed = time.time() - t0
-        rows.append({"t": round(elapsed, 1), "cpu": cpu, "status": status})
+        rows.append({"t": round(elapsed, 1), "cpu": cpu, "status": status, "probe": probe})
         text = " / ".join(status) or "(no Warp status text visible)"
-        if text != last or int(elapsed) % 10 == 0:
-            log(f"  {elapsed:6.1f}s  CPU {cpu if cpu is None else round(cpu)}%  {text}")
-            last = text
+        if text + probe != last or int(elapsed) % 10 == 0:
+            log(f"  {elapsed:6.1f}s  CPU {cpu if cpu is None else round(cpu)}%  [{probe}]  {text}")
+            last = text + probe
         time.sleep(max(0.0, interval - (time.time() - tick)))
     (folder / "warpwatch.json").write_text(json.dumps(rows, indent=1), encoding="utf-8")
     log(f"Warp watch finished after {time.time()-t0:.0f} s; data saved in {folder}")
