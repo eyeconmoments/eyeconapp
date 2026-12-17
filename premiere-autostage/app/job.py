@@ -94,7 +94,7 @@ class Summary:
 class Job:
     def __init__(self, bridge: Bridge, log, progress, stop: threading.Event,
                  source: StageChoice, new_name: str, do_colour: bool, do_warp: bool,
-                 max_clips: int = 0):
+                 max_clips: int = 0, pause: threading.Event | None = None, background: bool = False):
         self.bridge = bridge
         self.log = log
         self.progress = progress  # progress(step_text, done, total)
@@ -104,6 +104,8 @@ class Job:
         self.do_colour = do_colour
         self.do_warp = do_warp
         self.max_clips = max_clips   # testing: only the first N clips (0 = all)
+        self.pause = pause or threading.Event()
+        self.background = background
         self.summary = Summary()
         self.since_save = 0
 
@@ -162,16 +164,20 @@ class Job:
         total = len(targets)
         self.log(f"Colour: {total} clips to Auto, in timeline order. Please don't touch the mouse.")
         pid = premiere_proc.find_premiere()[0].pid
-        clicker = AutoClicker(pid, self.log)
+        clicker = AutoClicker(pid, self.log, background=self.background)
+        if self.background:
+            self.log("Background mode: clicking without moving the mouse (experimental).")
         windows = premiere_proc.premiere_windows([pid])
-        if windows:
+        if windows and not self.background:
             uiinspect.bring_to_front(windows[0].hwnd)
+        bg_fails = 0
         for n, c in enumerate(targets, start=1):
+            self.wait_if_paused("2. Colour", n - 1, total)
             if self.stop.is_set():
                 self.summary.stopped = True
                 self.log("Stopped by you.")
                 break
-            self.progress(f"2. Colour - {c['name'][:40]}", n - 1, total)
+            self.progress("2. Colour", n - 1, total, f"{c['tc']}  {c['name'][:50]}")
             t0 = time.time()
             try:
                 res = colour_clip(self.bridge, clicker, self.new_seq_id, c, _js)
@@ -183,6 +189,15 @@ class Job:
                 self.summary.colour_failed.append((c["name"], c["tc"], str(e)))
                 self.log(f"   FAIL  V{c['track']} {c['tc']}  {c['name']}: {e}")
                 continue
+            if self.background and n <= 3:
+                bg_fails = bg_fails + 1 if not res.ok else -99
+                if bg_fails >= 2:
+                    msg = ("Background mode doesn't seem to work on this PC (Auto clicks had no effect). "
+                           "Untick Background mode and Start again.")
+                    self.log(f"   STOPPED: {msg}")
+                    self.summary.colour_failed.append((c["name"], c["tc"], res.detail))
+                    self.summary.errors.append(msg)
+                    break
             if res.ok:
                 self.summary.coloured += 1
                 tries = f", try {res.attempts}" if res.attempts > 1 else ""
@@ -194,6 +209,17 @@ class Job:
             if self.since_save >= 10:
                 self.save(f"after {n} clips")
         self.progress("2. Colour", min(n, total) if targets else 0, total)
+
+    def wait_if_paused(self, step: str, done: int, total: int):
+        """Called between clips. Returns when resumed (or Stop is pressed)."""
+        if not self.pause.is_set():
+            return
+        self.log(f"Paused after {done} of {total}. You can use the mouse. Press Resume to carry on.")
+        self.progress(step, done, total, "paused")
+        while self.pause.is_set() and not self.stop.is_set():
+            time.sleep(0.2)
+        if not self.stop.is_set():
+            self.log("Resumed.")
 
     def save(self, why: str):
         t0 = time.time()

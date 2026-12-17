@@ -47,10 +47,12 @@ def _values_text(r: dict) -> str:
 class AutoClicker:
     """Finds and clicks the Auto button; remembers where it was."""
 
-    def __init__(self, pid: int, log):
+    def __init__(self, pid: int, log, background: bool = False):
         self.pid = pid
         self.log = log
+        self.background = background   # click by window message, capture with PrintWindow
         self.button: AutoButton | None = None
+        self.button_hwnd = None
         self.text_h = 9
         # Premiere windows open at the start (main window, floating panels). Any other
         # window that appears later is a dialog: auto-save progress, an error, etc.
@@ -81,9 +83,26 @@ class AutoClicker:
         b, th = self.button.box, self.text_h
         return (b.left - 8 * th, b.top - 16 * th, b.right + 16 * th, b.bottom + 6 * th)
 
+    def _grab_window(self, w):
+        """(image, screen origin) of one Premiere window."""
+        if not self.background:
+            return screen.capture(w.rect), w.rect[:2]
+        img, origin = screen.capture_window(w.hwnd)
+        if screen.looks_blank(img):
+            raise ColourAbort("Background mode can't see Premiere's window on this PC (the capture is blank). "
+                              "Untick Background mode and Start again.")
+        return img, origin
+
+    def _grab(self, rect):
+        """Image of a screen rectangle inside the window that holds the Auto button."""
+        if not self.background:
+            return screen.capture(rect)
+        img, (ox, oy) = screen.capture_window(self.button_hwnd)
+        return img.crop((rect[0] - ox, rect[1] - oy, rect[2] - ox, rect[3] - oy))
+
     def park_mouse(self):
         """Move the pointer off the buttons: a hovered button looks different on screen."""
-        if not self.button:
+        if not self.button or self.background:
             return
         import win32api
         b, th = self.button.box, self.text_h
@@ -95,11 +114,11 @@ class AutoClicker:
             time.sleep(0.5)
             return
         rect = self._region()
-        prev = screen.capture(rect).tobytes()
+        prev = self._grab(rect).tobytes()
         t0 = time.time()
         while time.time() - t0 < timeout:
             time.sleep(0.15)
-            cur = screen.capture(rect).tobytes()
+            cur = self._grab(rect).tobytes()
             if cur == prev:
                 return
             prev = cur
@@ -107,7 +126,7 @@ class AutoClicker:
     def _cached_still_there(self) -> bool:
         b, th = self.button.box, self.text_h
         pad = 4
-        img = screen.capture((b.left - pad, b.top - pad, b.right + pad + 1, b.bottom + pad + 1))
+        img = self._grab((b.left - pad, b.top - pad, b.right + pad + 1, b.bottom + pad + 1))
         pills = lumetri_ui.find_pills(img, th)
         return any(abs(p.left - pad) <= 2 and abs(p.w - b.w) <= 3 for p in pills)
 
@@ -116,12 +135,13 @@ class AutoClicker:
             return self.button
         windows = premiere_proc.premiere_windows([self.pid])
         if not windows:
-            raise ColourAbort("Premiere's window has disappeared.")
+            raise ColourAbort("Can't see Premiere's window - is it minimised? Restore it, then Start again.")
         for w in windows[:4]:
-            img = screen.capture(w.rect)
-            words = ocr.read_words(img, origin=w.rect[:2])
-            found = lumetri_ui.locate_auto(img, w.rect[:2], words)
+            img, origin = self._grab_window(w)
+            words = ocr.read_words(img, origin=origin)
+            found = lumetri_ui.locate_auto(img, origin, words)
             if found:
+                self.button_hwnd = w.hwnd
                 inputs = [x for x in words if x.text.lower() == "input"]
                 self.text_h = max([x.height for x in inputs] + [8])
                 if not self.button or found.box != self.button.box:
@@ -147,6 +167,9 @@ class AutoClicker:
         import win32con
         self.wait_for_dialogs()
         x, y = self.button.click_point
+        if self.background:
+            screen.post_click(self.button_hwnd, x, y)
+            return
         if not self._belongs_to_premiere(x, y):
             windows = premiere_proc.premiere_windows([self.pid])
             if windows:

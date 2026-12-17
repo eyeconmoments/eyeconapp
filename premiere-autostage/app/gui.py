@@ -19,12 +19,17 @@ class App:
         self.lines: list[str] = []
         self.worker: threading.Thread | None = None
         self.stop = threading.Event()
+        self.pause = threading.Event()        # set = paused (takes effect after the current clip)
+        self.step_started = {}                # step name -> (time, done) when it started, for time-left
+        self.base_title = ""
         self.last_folder = None
         self.choices = []
         self.project = None
         self._bridge = None
 
-        root.title(f"Premiere Autostage - {paths.APP_VERSION}")
+        self.base_title = f"Premiere Autostage - {paths.APP_VERSION}"
+        root.title(self.base_title)
+        self.job_running = False
         root.geometry("980x700")
         root.minsize(720, 480)
 
@@ -54,19 +59,33 @@ class App:
         self.max_var = tk.StringVar(value="")
         ttk.Entry(test, textvariable=self.max_var, width=6).pack(side="left", padx=4)
         ttk.Label(test, text="clips  (leave empty for all)").pack(side="left")
+        self.background = tk.BooleanVar(value=False)
+        ttk.Checkbutton(setup, variable=self.background,
+                        text="Background mode (experimental): click Auto without moving your mouse, "
+                             "so you can use other programs. Premiere must not be minimised."
+                        ).grid(row=4, column=1, sticky="w", pady=(6, 0))
         setup.columnconfigure(1, weight=1)
 
         # -- start / stop / progress --------------------------------------
         run = ttk.Frame(root, padding=(8, 4))
         run.pack(fill="x")
         self.btn_start = ttk.Button(run, text="Start", command=self.start_job)
+        self.btn_pause = ttk.Button(run, text="Pause", command=self.toggle_pause, state="disabled")
         self.btn_stop = ttk.Button(run, text="Stop", command=self.request_stop, state="disabled")
         self.btn_start.pack(side="left")
+        self.btn_pause.pack(side="left", padx=(6, 0))
         self.btn_stop.pack(side="left", padx=6)
         self.status = tk.StringVar(value="Starting...")
         ttk.Label(run, textvariable=self.status).pack(side="left", padx=10)
-        self.bar = ttk.Progressbar(root, mode="determinate")
-        self.bar.pack(fill="x", padx=8)
+
+        prog = ttk.Frame(root, padding=(8, 0))
+        prog.pack(fill="x")
+        style = ttk.Style(root)
+        style.configure("Big.Horizontal.TProgressbar", thickness=22)
+        self.bar = ttk.Progressbar(prog, mode="determinate", style="Big.Horizontal.TProgressbar")
+        self.bar.pack(fill="x")
+        self.progress_text = tk.StringVar(value="")
+        ttk.Label(prog, textvariable=self.progress_text, font=("Segoe UI", 10, "bold")).pack(anchor="w", pady=(2, 0))
 
         self.text = scrolledtext.ScrolledText(root, wrap="none", font=("Consolas", 9))
         self.text.pack(fill="both", expand=True, padx=8, pady=8)
@@ -98,10 +117,29 @@ class App:
     def ui(self, fn):
         self.q.put(fn)
 
-    def progress(self, step: str, done: int, total: int):
+    def progress(self, step: str, done: int, total: int, item: str = ""):
+        import time as _t
+        now = _t.time()
+        if step not in self.step_started or done < self.step_started[step][1]:
+            self.step_started[step] = (now, done)
+
         def apply():
-            self.status.set(f"{step}: {done} of {total}" if total > 1 else step)
+            pct = int(100 * done / total) if total else 0
             self.bar.configure(maximum=max(total, 1), value=done)
+            started, done0 = self.step_started[step]
+            elapsed = now - started
+            text = f"{step}:  {done} of {total}  ({pct}%)" if total > 1 else step
+            if total > 1:
+                text += f"   elapsed {_hms(elapsed)}"
+                if done - done0 >= 3 and done < total:
+                    left = elapsed / (done - done0) * (total - done)
+                    text += f"   about {_hms(left)} left"
+            if item:
+                text += f"   -   {item}"
+            if self.pause.is_set():
+                text = "PAUSED   " + text
+            self.progress_text.set(text)
+            self.root.title(f"{pct}% {step} - {self.base_title}" if total > 1 else self.base_title)
         self.ui(apply)
 
     def pump(self):
@@ -122,12 +160,15 @@ class App:
         for b in self.busy_buttons:
             b.configure(state="disabled" if busy else "normal")
         self.btn_stop.configure(state="normal" if busy else "disabled")
+        self.btn_pause.configure(state="normal" if busy and self.job_running else "disabled")
         self.root.after(100, self.pump)
 
     def start(self, label: str, fn, clear=True):
         if self.worker and self.worker.is_alive():
             return
         self.stop.clear()
+        self.pause.clear()
+        self.btn_pause.configure(text="Pause")
         if clear:
             self.lines.clear()
             self.text.configure(state="normal")
@@ -221,13 +262,16 @@ class App:
             messagebox.showwarning("Autostage", "'Only the first ... clips' must be a number, or empty for all.")
             return
         max_clips = int(raw or 0)
+        background = self.background.get()
         if not messagebox.askyesno(
                 "Autostage",
                 f"Copy  '{source.name}'\nto a new sequence  '{new_name}'\n\n"
                 f"then {dict(both='colour and stabilise', colour='colour', warp='stabilise')[mode]} the copy "
                 "and save the project?\n\nThe original stays untouched."
                 + (f"\n\nTEST: only the first {max_clips} clips." if max_clips else "")
-                + "\n\nDon't touch the mouse while it runs (press Stop to halt)."):
+                + ("\n\nBackground mode: you can use other programs, but don't minimise Premiere "
+                   "or close its Lumetri Color panel." if background else
+                   "\n\nDon't touch the mouse while it runs. Press Pause first if you need it.")):
             return
 
         def go():
@@ -244,8 +288,13 @@ class App:
                 return
             job = Job(self.bridge, self.log, self.progress, self.stop, source, new_name,
                       do_colour=mode in ("both", "colour"), do_warp=mode in ("both", "warp"),
-                      max_clips=max_clips)
-            summary = job.run()
+                      max_clips=max_clips, pause=self.pause, background=background)
+            self.job_running = True
+            try:
+                summary = job.run()
+            finally:
+                self.job_running = False
+                self.ui(lambda: self.root.title(self.base_title))
             for line in format_summary(summary):
                 self.log(line)
             self.ui(lambda: self.status.set("Finished." if not summary.errors else "Finished with problems - see log."))
@@ -266,7 +315,18 @@ class App:
             self.source_box.current(0)
             self.on_source()
 
+    def toggle_pause(self):
+        if self.pause.is_set():
+            self.pause.clear()
+            self.btn_pause.configure(text="Pause")
+            self.status.set("Resumed.")
+        else:
+            self.pause.set()
+            self.btn_pause.configure(text="Resume")
+            self.status.set("Pausing after the current clip... (you can use the mouse once it says Paused)")
+
     def request_stop(self):
+        self.pause.clear()
         self.stop.set()
         self.status.set("Stopping after the current clip...")
 
@@ -355,3 +415,9 @@ class App:
                 return
             self.stop.set()
         self.root.destroy()
+
+
+def _hms(seconds: float) -> str:
+    seconds = int(seconds)
+    h, m = seconds // 3600, seconds // 60 % 60
+    return f"{h}:{m:02d}:{seconds % 60:02d}" if h else f"{m}:{seconds % 60:02d}"

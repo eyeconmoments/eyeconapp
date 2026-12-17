@@ -268,6 +268,18 @@ class Diagnostics:
                                 outline=colour, width=3)
                 marked.save(self.folder / "auto_button_found.png")
         self.report["auto_button"] = found.__dict__ if found else None
+        try:  # can background mode see Premiere through other windows?
+            img, origin = screen.capture_window(self.windows[0].hwnd)
+            img.save(self.folder / "premiere_window_background_capture.png")
+            if screen.looks_blank(img):
+                self.result("WARN", "Background mode capture", "blank picture - background mode won't work on this PC")
+            else:
+                bg = lumetri_ui.locate_auto(img, origin, ocr.read_words(img, origin=origin))
+                self.result("OK" if bg else "WARN", "Background mode capture",
+                            f"works, Auto found at {bg.click_point}" if bg else
+                            "picture OK but Auto not found in it (see premiere_window_background_capture.png)")
+        except Exception as e:
+            self.result("WARN", "Background mode capture", f"{type(e).__name__}: {e}")
         self.result("OK" if found else "FAIL", "Lumetri 'Auto' button located on screen",
                     f"click point {found.click_point} (green box in auto_button_found.png)" if found else
                     "not found - open the Lumetri Color panel with Basic Correction expanded, select a clip, re-run")

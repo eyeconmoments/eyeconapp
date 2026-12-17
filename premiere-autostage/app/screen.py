@@ -77,3 +77,65 @@ def capture(rect: tuple):
     with mss.mss() as sct:
         shot = sct.grab({"left": left, "top": top, "width": right - left, "height": bottom - top})
         return Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
+
+
+def window_origin(hwnd: int) -> tuple:
+    import win32gui
+    l, t, r, b = win32gui.GetWindowRect(hwnd)
+    return l, t, r, b
+
+
+def capture_window(hwnd: int):
+    """Picture of a window even when other windows cover it (not when minimised).
+    Returns (PIL image, screen origin of the image). Uses PrintWindow with
+    PW_RENDERFULLCONTENT so GPU-drawn content is included."""
+    import win32gui
+    import win32ui
+    from PIL import Image
+    l, t, r, b = window_origin(hwnd)
+    w, h = r - l, b - t
+    hdc = win32gui.GetWindowDC(hwnd)
+    src = win32ui.CreateDCFromHandle(hdc)
+    mem = src.CreateCompatibleDC()
+    bmp = win32ui.CreateBitmap()
+    try:
+        bmp.CreateCompatibleBitmap(src, w, h)
+        mem.SelectObject(bmp)
+        ok = ctypes.windll.user32.PrintWindow(hwnd, mem.GetSafeHdc(), 2)  # PW_RENDERFULLCONTENT
+        if not ok:
+            raise OSError("PrintWindow failed")
+        img = Image.frombuffer("RGB", (w, h), bmp.GetBitmapBits(True), "raw", "BGRX", 0, 1)
+    finally:
+        win32gui.DeleteObject(bmp.GetHandle())
+        mem.DeleteDC()
+        src.DeleteDC()
+        win32gui.ReleaseDC(hwnd, hdc)
+    return img, (l, t)
+
+
+def looks_blank(img) -> bool:
+    """PrintWindow gives an all-black/flat picture when a window can't be captured this way."""
+    small = img.convert("L").resize((64, 36))
+    lo, hi = small.getextrema()
+    return hi - lo < 12
+
+
+def post_click(top_hwnd: int, x: int, y: int) -> int:
+    """Click at screen point (x, y) inside a window by sending it mouse messages,
+    without moving the real mouse. Returns the child window that got the click."""
+    import win32api
+    import win32con
+    import win32gui
+    target = top_hwnd
+    while True:  # deepest visible child under the point
+        cx, cy = win32gui.ScreenToClient(target, (x, y))
+        child = win32gui.ChildWindowFromPointEx(target, (cx, cy), 1 | 2 | 4)  # skip invisible/disabled/transparent
+        if not child or child == target:
+            break
+        target = child
+    cx, cy = win32gui.ScreenToClient(target, (x, y))
+    lparam = win32api.MAKELONG(cx & 0xFFFF, cy & 0xFFFF)
+    win32gui.PostMessage(target, win32con.WM_MOUSEMOVE, 0, lparam)
+    win32gui.PostMessage(target, win32con.WM_LBUTTONDOWN, win32con.MK_LBUTTON, lparam)
+    win32gui.PostMessage(target, win32con.WM_LBUTTONUP, 0, lparam)
+    return target
