@@ -14,6 +14,7 @@ import json
 import os
 import subprocess
 import sys
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -43,9 +44,20 @@ def cleanup_old():
 
 
 def _get(url: str, timeout: float) -> bytes:
+    """HTTPS download. Uses Windows' certificates first; if those can't verify
+    GitHub (old or locked-down PCs), falls back to the certificates bundled in the exe."""
+    import ssl
     req = urllib.request.Request(url, headers={"User-Agent": "PremiereAutostage-updater"})
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return resp.read()
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.read()
+    except urllib.error.URLError as e:
+        if not isinstance(getattr(e, "reason", None), ssl.SSLError):
+            raise
+        import certifi
+        ctx = ssl.create_default_context(cafile=certifi.where())
+        with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
+            return resp.read()
 
 
 def check() -> dict | None:

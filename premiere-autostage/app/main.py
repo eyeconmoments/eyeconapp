@@ -49,6 +49,13 @@ def selftest(out_path: str) -> int:
         import traceback
         results["ocr"] = f"unavailable: {type(e).__name__}: {e}"
         results["ocr_trace"] = traceback.format_exc()
+    try:  # the packaged exe can reach the update link over HTTPS
+        from . import updater
+        info = updater.check()
+        results["update_check"] = "ok (newer build available)" if info else "ok (up to date)"
+    except Exception as e:
+        ok = False
+        results["update_check"] = f"{type(e).__name__}: {e}"
     results["ok"] = ok
     with open(out_path, "w", encoding="utf-8") as f:
         json.dump(results, f, indent=2, default=str)

@@ -404,6 +404,7 @@ class App:
             try:
                 info = updater.check()
             except Exception as e:
+                self.log(f"(update check failed: {type(e).__name__}: {e})")
                 if not quiet:
                     self.ui(lambda m=str(e): messagebox.showwarning("Autostage", f"Couldn't check for updates: {m}"))
                 return
