@@ -4613,7 +4613,9 @@ function EyeconMoments() {
              (j.jobName?.toLowerCase() === eventName.toLowerCase() && jDate === shootDateStr);
     });
     if (duplicate) {
-      const proceed = window.confirm(`"${eventName}" is already in your job list.\n\nImport it again anyway?`);
+      const proceed = window.confirm(
+        `⚠️ DUPLICATE WARNING ⚠️\n\n"${eventName}" has already been imported into your job list.\n\nImporting it again will create a duplicate entry that you will need to delete manually.\n\nAre you absolutely sure you want to import this job a second time?`
+      );
       if (!proceed) return;
     }
     const nameLower = eventName.toLowerCase();
@@ -11239,15 +11241,28 @@ Notes: ${j.notes || 'none'}`;
                               const eventsToImport = calendarEvents.filter(e => selectedCalendarEvents.includes(e.id));
                               eventsToImport.forEach(event => {
                                 const eventDate = new Date(event.start?.dateTime || event.start?.date);
+                                const eventDateStr = eventDate.toISOString().split('T')[0];
+                                const eventName = event.summary || 'Imported Event';
+                                const existingDup = editingJobs.find(j => {
+                                  const jDate = j.shootDate instanceof Date ? j.shootDate.toISOString().split('T')[0] : (j.shootDate || '').slice(0, 10);
+                                  return (event.id && j.calendarEventId === event.id) ||
+                                         (j.jobName?.toLowerCase() === eventName.toLowerCase() && jDate === eventDateStr);
+                                });
+                                if (existingDup) {
+                                  const proceed = window.confirm(
+                                    `⚠️ DUPLICATE WARNING ⚠️\n\n"${eventName}" has already been imported into your job list.\n\nImporting it again will create a duplicate entry that you will need to delete manually.\n\nAre you absolutely sure you want to import this job a second time?`
+                                  );
+                                  if (!proceed) return;
+                                }
                                 const deadline = new Date(eventDate);
                                 deadline.setMonth(deadline.getMonth() + 3);
-                                const evtName = (event.summary || 'Imported Event').toLowerCase();
+                                const evtName = eventName.toLowerCase();
                                 const evtVideoOnly = evtName.includes('video only') || evtName.includes('video-only') || (evtName.includes('video') && !evtName.includes('photo'));
                                 const evtPhotoOnly = evtName.includes('photo only') || evtName.includes('photo-only') || (evtName.includes('photo') && !evtName.includes('video'));
 
                                 const newJob = {
                                   id: Date.now() + Math.random(),
-                                  jobName: event.summary || 'Imported Event',
+                                  jobName: eventName,
                                   customerName: event.description?.split('\n')[0] || 'TBC',
                                   eventDate: eventDate.toISOString().split('T')[0],
                                   deadline: deadline.toISOString().split('T')[0],
@@ -13822,6 +13837,17 @@ The Eyecon Moments Team
                                   }
                                 }} className="text-xs bg-white bg-opacity-20 hover:bg-opacity-30 px-2 py-1 rounded">
                                   🗃️ Archive
+                                </button>
+                              )}
+                              {currentUser.isAdmin && (
+                                <button onClick={async () => {
+                                  if (window.confirm(`⚠️ DELETE "${job.jobName}"?\n\nThis will permanently remove this job record from the entire app — it cannot be undone.\n\nOnly delete a duplicate. Are you sure?`)) {
+                                    await db.from('jobs').delete().eq('id', job.id);
+                                    setEditingJobs(prev => prev.filter(j => j.id !== job.id));
+                                    setArchivedJobIds(prev => prev.filter(id => id !== job.id));
+                                  }
+                                }} className="text-xs bg-red-600 bg-opacity-80 hover:bg-opacity-100 text-white px-2 py-1 rounded">
+                                  🗑️ Delete
                                 </button>
                               )}
                             </div>
