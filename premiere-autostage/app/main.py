@@ -56,6 +56,25 @@ def selftest(out_path: str) -> int:
     except Exception as e:
         ok = False
         results["update_check"] = f"{type(e).__name__}: {e}"
+    try:  # each download route on its own
+        import os
+        import ssl
+        import subprocess
+        import urllib.request
+        import certifi
+        from . import updater
+        results["certifi_bundled"] = os.path.exists(certifi.where())
+        ctx = ssl.create_default_context(cafile=certifi.where())
+        urllib.request.urlopen(updater.BASE + "version.json", timeout=20, context=ctx).read()
+        results["route_bundled_certs"] = "ok"
+        curl = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "curl.exe")
+        out = subprocess.run([curl, "-sSfL", updater.BASE + "version.json"], capture_output=True, timeout=30)
+        results["route_curl"] = "ok" if out.returncode == 0 and b"build" in out.stdout else out.stderr.decode()[:200]
+        if results["route_curl"] != "ok" or not results["certifi_bundled"]:
+            ok = False
+    except Exception as e:
+        ok = False
+        results["download_routes"] = f"{type(e).__name__}: {e}"
     results["ok"] = ok
     with open(out_path, "w", encoding="utf-8") as f:
         json.dump(results, f, indent=2, default=str)

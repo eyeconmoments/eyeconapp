@@ -49,6 +49,7 @@ jobs:
           --add-data "cep_panel;cep_panel"
           --add-data "app/jsx;app/jsx"
           --collect-all winrt
+          --collect-data certifi
           --hidden-import win32timezone
           autostage.py
 

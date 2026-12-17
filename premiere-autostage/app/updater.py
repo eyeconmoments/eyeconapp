@@ -44,20 +44,42 @@ def cleanup_old():
 
 
 def _get(url: str, timeout: float) -> bytes:
-    """HTTPS download. Uses Windows' certificates first; if those can't verify
-    GitHub (old or locked-down PCs), falls back to the certificates bundled in the exe."""
-    import ssl
+    """HTTPS download, trying three ways so it works on locked-down PCs:
+    1. Python with Windows' certificates;
+    2. Python with the certificates bundled in the exe;
+    3. Windows' own curl.exe (uses the same certificates as your browser, including
+       ones added by antivirus HTTPS scanning)."""
+    errors = []
     req = urllib.request.Request(url, headers={"User-Agent": "PremiereAutostage-updater"})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             return resp.read()
-    except urllib.error.URLError as e:
-        if not isinstance(getattr(e, "reason", None), ssl.SSLError):
-            raise
+    except Exception as e:
+        errors.append(f"python: {type(e).__name__}: {e}")
+    try:
+        import ssl
         import certifi
-        ctx = ssl.create_default_context(cafile=certifi.where())
-        with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
-            return resp.read()
+        if os.path.exists(certifi.where()):
+            ctx = ssl.create_default_context(cafile=certifi.where())
+            with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
+                return resp.read()
+        errors.append("bundled certificates: missing")
+    except Exception as e:
+        errors.append(f"bundled certificates: {type(e).__name__}: {e}")
+    curl = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "curl.exe")
+    if os.path.exists(curl):
+        try:
+            out = subprocess.run([curl, "-sSfL", "--max-time", str(int(timeout)), url],
+                                 capture_output=True, timeout=timeout + 10,
+                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            if out.returncode == 0:
+                return out.stdout
+            errors.append(f"curl: {out.stderr.decode('utf-8', 'replace').strip()[:150]}")
+        except Exception as e:
+            errors.append(f"curl: {type(e).__name__}: {e}")
+    else:
+        errors.append("curl: not on this PC")
+    raise ConnectionError("; ".join(errors))
 
 
 def check() -> dict | None:
