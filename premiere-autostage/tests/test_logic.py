@@ -88,7 +88,7 @@ def test_colour_loop_with_fakes(monkeypatch):
     import threading
     from app import job as jobmod, colour, premiere_proc, uiinspect
     monkeypatch.setattr(premiere_proc, "find_premiere", lambda: [premiere_proc.PremiereProcess(1, "x", "23.2")])
-    monkeypatch.setattr(premiere_proc, "premiere_windows", lambda pids: [])
+    monkeypatch.setattr(premiere_proc, "premiere_windows", lambda pids, min_size=150: [])
     monkeypatch.setattr(colour, "WAITS", (0.3, 0.3, 0.3))
     monkeypatch.setattr(colour.time, "sleep", lambda s: None)
     clicks = []

@@ -28,13 +28,14 @@ class ColourAbort(Exception):
 
 
 def _changed(reset: dict, now: dict) -> bool:
+    """True when Basic Correction values moved away from the reset defaults."""
     rv, nv = reset.get("values") or {}, now.get("values") or {}
     for k, v in nv.items():
         if v is None or rv.get(k) is None:
             continue
         if abs(float(v) - float(rv[k])) > 0.01:
             return True
-    return bool(now.get("analytics")) and now.get("analytics") != reset.get("analytics")
+    return False   # Auto must change the actual values (Reset would leave them at default)
 
 
 def _values_text(r: dict) -> str:
@@ -51,11 +52,42 @@ class AutoClicker:
         self.log = log
         self.button: AutoButton | None = None
         self.text_h = 9
+        # Premiere windows open at the start (main window, floating panels). Any other
+        # window that appears later is a dialog: auto-save progress, an error, etc.
+        self.baseline = {w.hwnd for w in premiere_proc.premiere_windows([pid], min_size=40)}
+
+    def wait_for_dialogs(self, timeout=90.0):
+        """Don't click while Premiere shows a new window (e.g. its 5-minute auto-save)."""
+        t0 = time.time()
+        told = False
+        while True:
+            extra = [w for w in premiere_proc.premiere_windows([self.pid], min_size=40)
+                     if w.hwnd not in self.baseline]
+            if not extra:
+                if told:
+                    self.log(f"   (Premiere's window closed after {time.time() - t0:.0f} s, carrying on)")
+                    time.sleep(0.5)
+                return
+            if not told:
+                self.log(f"   (Premiere is showing '{extra[0].title or extra[0].cls}' - waiting for it to close)")
+                told = True
+            if time.time() - t0 > timeout:
+                raise ColourAbort(f"Premiere has been showing '{extra[0].title or extra[0].cls}' for "
+                                  f"{timeout:.0f} s. Deal with it in Premiere, then Start again.")
+            time.sleep(0.5)
 
     def _region(self) -> tuple:
         """Part of the screen around the cached Auto button (the Lumetri panel's top)."""
         b, th = self.button.box, self.text_h
         return (b.left - 8 * th, b.top - 16 * th, b.right + 16 * th, b.bottom + 6 * th)
+
+    def park_mouse(self):
+        """Move the pointer off the buttons: a hovered button looks different on screen."""
+        if not self.button:
+            return
+        import win32api
+        b, th = self.button.box, self.text_h
+        win32api.SetCursorPos((b.left - 6 * th, b.bottom + 3 * th))
 
     def wait_panel_settled(self, timeout=3.0):
         """Until two screenshots 0.15 s apart are identical (the panel has redrawn)."""
@@ -113,6 +145,7 @@ class AutoClicker:
     def click(self):
         import win32api
         import win32con
+        self.wait_for_dialogs()
         x, y = self.button.click_point
         if not self._belongs_to_premiere(x, y):
             windows = premiere_proc.premiere_windows([self.pid])
@@ -125,6 +158,8 @@ class AutoClicker:
         win32api.mouse_event(win32con.MOUSEEVENTF_LEFTDOWN, 0, 0)
         time.sleep(0.05)
         win32api.mouse_event(win32con.MOUSEEVENTF_LEFTUP, 0, 0)
+        time.sleep(0.05)
+        self.park_mouse()
 
 
 @dataclass
@@ -140,6 +175,7 @@ def colour_clip(bridge, clicker: AutoClicker, seq_id: str, clip: dict, js) -> Cl
     for attempt, wait in enumerate(WAITS, start=1):
         prep = bridge.call(f"AS.prepareColour({args})", timeout=60)
         reset = prep["reset"]
+        clicker.park_mouse()
         clicker.wait_panel_settled()
         clicker.find(force=attempt > 1)
         clicker.click()

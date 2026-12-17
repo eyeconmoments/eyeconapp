@@ -14,7 +14,7 @@ def panel(scale=1.0):
     d.rounded_rectangle((s(80), s(45), s(160), s(68)), radius=s(11), outline=(150, 150, 150), width=max(1, s(1)))
     d.rounded_rectangle((s(168), s(45), s(248), s(68)), radius=s(11), outline=(150, 150, 150), width=max(1, s(1)))
     d.rectangle((s(100), s(53), s(120), s(60)), fill=(140, 140, 140))  # stand-in for the "Auto" text
-    words = [Word("Input", s(25), s(13), s(24), s(10), "Input LUT None"),
+    words = [Word("Input", s(25), s(13), s(24), s(10), "Input LUT None"), Word("LUT", s(52), s(13), s(18), s(10), "Input LUT None"),
              Word("Intensity", s(25), s(80), s(42), s(10), "Intensity")]
     return img, words
 
@@ -49,3 +49,17 @@ def test_reset_greyed_and_intensity_unreadable():
     r = locate_auto(img, (0, 0), words)
     assert r is not None and r.reset_box is None
     assert 110 <= r.click_point[0] <= 130
+
+
+def test_hovered_auto_is_filled():
+    img, words = panel()
+    ImageDraw.Draw(img).rounded_rectangle((80, 45, 160, 68), radius=11, fill=(90, 90, 90), outline=(170, 170, 170))
+    r = locate_auto(img, (0, 0), words)
+    assert r is not None and 110 <= r.click_point[0] <= 130
+
+
+def test_lone_reset_is_never_auto():
+    img, words = panel()
+    ImageDraw.Draw(img).rectangle((78, 43, 162, 70), fill=(35, 35, 35))  # Auto invisible, Reset visible
+    words = words + [Word("LUT", 52, 13, 18, 10, "Input LUT None")]
+    assert locate_auto(img, (0, 0), words) is None

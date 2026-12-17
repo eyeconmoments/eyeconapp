@@ -101,9 +101,7 @@ def find_pills(img, text_h: int) -> list[Box]:
         if not (2.0 * box.h <= box.w <= 8 * box.h):
             continue
         perimeter = 2 * (box.w + box.h)
-        if n < 0.5 * perimeter:            # must be (mostly) a closed outline
-            continue
-        if n > 0.6 * box.w * box.h:        # a filled block, not an outline
+        if n < 0.5 * perimeter:            # an outline (normal) or a filled pill (mouse hovering)
             continue
         pills.append(box)
     return sorted(pills, key=lambda b: b.left)
@@ -163,7 +161,15 @@ def locate_auto(img, origin, words, ocr_reader=None) -> AutoButton | None:
             auto, reset = (p.shift(left, top) for p in pair)
             how = "Input LUT / " + b.text + " labels, Auto + Reset buttons"
         elif pills:
-            auto, reset = pills[0].shift(left, top), None   # Reset greyed out: Auto is the leftmost
+            # Only one button visible (Reset is greyed out when values are at default).
+            # It is Auto only if it starts right after the "Input LUT" label, as Auto does;
+            # Reset sits a whole button-width further right, so it can never be taken for Auto.
+            lut = [x for x in words if _norm(x.text) == "lut" and abs(x.top - a.top) <= a.height]
+            label_right = max([x.left + x.width for x in lut] + [a.left + a.width])
+            p0 = pills[0].shift(left, top)
+            if abs(p0.left - label_right) > 0.5 * p0.w:
+                continue
+            auto, reset = p0, None
             how = "Input LUT / " + b.text + " labels, Auto button only (Reset greyed out)"
         else:
             continue
