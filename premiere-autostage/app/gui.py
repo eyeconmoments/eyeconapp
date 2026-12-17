@@ -72,6 +72,11 @@ class App:
                         text="Background mode (experimental): click Auto without moving your mouse, "
                              "so you can use other programs. Premiere must not be minimised."
                         ).grid(row=5, column=1, sticky="w", pady=(6, 0))
+        self.render_var = tk.BooleanVar(value=True)
+        ttk.Checkbutton(setup, variable=self.render_var,
+                        text="Render In to Out when finished (marks In at the start and Out at the end "
+                             "of the whole sequence first). Skipped if you press Stop."
+                        ).grid(row=6, column=1, sticky="w", pady=(6, 0))
         setup.columnconfigure(1, weight=1)
 
         # -- start / stop / progress --------------------------------------
@@ -353,7 +358,8 @@ class App:
                 return
             job = Job(self.bridge, self.log, self.progress, self.stop, source, new_name,
                       do_colour=mode in ("both", "colour"), do_warp=mode in ("both", "warp"),
-                      max_clips=max_clips, pause=self.pause, background=background, continue_from=cont)
+                      max_clips=max_clips, pause=self.pause, background=background, continue_from=cont,
+                      do_render=self.render_var.get())
             self.job_running = True
             try:
                 summary = job.run()

@@ -88,6 +88,7 @@ class Summary:
     stabilised: int = 0
     warp_failed: list = field(default_factory=list)
     saved: bool = False
+    rendered: str | None = None   # None = not asked; otherwise what happened
     stopped: bool = False
     errors: list = field(default_factory=list)
 
@@ -96,7 +97,7 @@ class Job:
     def __init__(self, bridge: Bridge, log, progress, stop: threading.Event,
                  source: StageChoice, new_name: str, do_colour: bool, do_warp: bool,
                  max_clips: int = 0, pause: threading.Event | None = None, background: bool = False,
-                 continue_from: dict | None = None):
+                 continue_from: dict | None = None, do_render: bool = False):
         self.bridge = bridge
         self.log = log
         self.progress = progress  # progress(step_text, done, total)
@@ -110,6 +111,7 @@ class Job:
         self.background = background
         # {"id", "name", "playhead"}: work on the open sequence from the playhead, no new stage
         self.continue_from = continue_from
+        self.do_render = do_render
         self.summary = Summary()
         self.since_save = 0
 
@@ -266,6 +268,25 @@ class Job:
                 self.save(f"after {n} nests")
         self.progress("3. Warp", n if not self.stop.is_set() else n - 1, total)
 
+    def render(self):
+        from .render import RenderError, render_in_to_out
+        self.progress("4. Render In to Out", 0, 1, "rendering the whole sequence")
+        self.log("Render: marking In at the start and Out at the end, then Sequence > Render In to Out...")
+        try:
+            secs = render_in_to_out(self.bridge, self.new_seq_id, _js, self.log, self.stop)
+        except RenderError as e:
+            self.summary.rendered = f"FAILED: {e}"
+            self.summary.errors.append(f"Render: {e}")
+            self.log(f"   FAIL  render: {e}")
+            return
+        if self.stop.is_set():
+            self.summary.rendered = "started, but you pressed Stop before it finished"
+        else:
+            self.summary.rendered = f"done in {secs / 60:.1f} min"
+            self.log(f"   ok    render finished in {secs / 60:.1f} min")
+        self.progress("4. Render In to Out", 1, 1)
+        self.save("after render")
+
     def wait_if_paused(self, step: str, done: int, total: int):
         """Called between clips. Returns when resumed (or Stop is pressed)."""
         if not self.pause.is_set():
@@ -302,6 +323,12 @@ class Job:
             if self.stop.is_set():
                 self.summary.stopped = True
             self.save("end of run")
+            if self.do_render:
+                if self.stop.is_set():
+                    self.summary.rendered = "skipped (you pressed Stop)"
+                    self.log("Render skipped because you pressed Stop.")
+                else:
+                    self.render()
         except (BridgeError, JsxError) as e:
             self.summary.errors.append(str(e))
             self.log(f"ERROR from Premiere: {e}")
@@ -329,6 +356,8 @@ def format_summary(s: Summary) -> list[str]:
         lines.append("Clips needing a manual check: none")
     for e in s.errors:
         lines.append(f"Problem: {e}")
+    if s.rendered is not None:
+        lines.append(f"Render In to Out: {s.rendered}")
     lines.append("Project saved." if s.saved else "Project NOT saved.")
     if s.stopped:
         lines.append("Stopped early by you.")

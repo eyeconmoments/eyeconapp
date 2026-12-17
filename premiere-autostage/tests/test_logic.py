@@ -145,3 +145,31 @@ def test_continue_from_playhead():
     got = j.list_clips()
     assert [c["name"] for c in got] == ["c2", "c3", "c4"]   # c2 (4-6 s) is under the playhead
     assert "3 of 5 clips" in logs[-1]
+
+
+def test_render_runs_after_job_and_is_skipped_on_stop(monkeypatch):
+    import threading
+    from app import job as jobmod, render
+    calls = []
+
+    def fake_render(bridge, seq_id, js, log, stop):
+        calls.append(seq_id)
+        return 90.0
+    monkeypatch.setattr(render, "render_in_to_out", fake_render)
+
+    class B:
+        def call(self, expr, timeout=0):
+            return {"saved": True}
+    src = jobmod.StageChoice(name="Stage 9 X", number=9, seq_id="s9", suggested="Stage 10 X")
+    for stopped in (False, True):
+        stop = threading.Event()
+        if stopped:
+            stop.set()
+        j = jobmod.Job(B(), lambda *a: None, lambda *a: None, stop, src, "", False, False,
+                       continue_from={"id": "s9", "name": "Stage 9 X", "playhead": 0}, do_render=True)
+        s = j.run()
+        text = "\n".join(jobmod.format_summary(s))
+        if stopped:
+            assert "skipped" in s.rendered and "Render In to Out: skipped" in text
+        else:
+            assert s.rendered.startswith("done") and calls == ["s9"]

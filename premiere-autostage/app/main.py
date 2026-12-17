@@ -12,7 +12,7 @@ def selftest(out_path: str) -> int:
     try:
         from . import screen
         results["dpi"] = screen.enable_dpi_awareness()
-        from . import bridge, classify, diagnostics, job, lumetri_ui, updater, warp, ocr, panel_install, premiere_proc, stages, uiinspect  # noqa
+        from . import bridge, classify, diagnostics, job, lumetri_ui, updater, warp, ocr, panel_install, premiere_proc, render, stages, uiinspect  # noqa
         import pywinauto  # noqa: F401
         results["imports"] = "ok"
         results["build"] = updater.current_build()

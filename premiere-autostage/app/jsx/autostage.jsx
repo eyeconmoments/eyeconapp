@@ -616,3 +616,34 @@ AS.warpState = function (seqId, t, i, name, start) {
     r.count = comps.length;
     return r;
 };
+
+/* ---------------------------------------------------------------------------
+ * Stage 4: mark In at the start and Out at the end of the sequence.
+ * ------------------------------------------------------------------------- */
+AS.markWholeSequence = function (seqId) {
+    var seq = AS.findSequenceById(seqId);
+    if (!seq) { throw new Error('Sequence not found.'); }
+    if (!app.project.activeSequence || app.project.activeSequence.sequenceID !== seqId) {
+        app.project.openSequence(seqId);
+        app.project.activeSequence = seq;
+    }
+    var endTicks = String(seq.end);
+    var endSecs = Number(endTicks) / AS.TICKS_PER_SECOND;
+    seq.setInPoint('0');
+    seq.setOutPoint(endTicks);
+    var inS = AS.safe(function () { return seq.getInPointAsTime().seconds; },
+                      AS.safe(function () { return Number(seq.getInPoint()); }, null));
+    var outS = AS.safe(function () { return seq.getOutPointAsTime().seconds; },
+                       AS.safe(function () { return Number(seq.getOutPoint()); }, null));
+    if (inS === null || Math.abs(inS) > 0.05 || outS === null || Math.abs(outS - endSecs) > 0.1) {
+        // Older builds take seconds instead of ticks.
+        seq.setInPoint(0);
+        seq.setOutPoint(endSecs);
+        inS = AS.safe(function () { return seq.getInPointAsTime().seconds; },
+                      AS.safe(function () { return Number(seq.getInPoint()); }, null));
+        outS = AS.safe(function () { return seq.getOutPointAsTime().seconds; },
+                       AS.safe(function () { return Number(seq.getOutPoint()); }, null));
+    }
+    return { name: seq.name, inSeconds: inS, outSeconds: outS, endSeconds: endSecs,
+             ok: inS !== null && Math.abs(inS) <= 0.05 && outS !== null && Math.abs(outS - endSecs) <= 0.1 };
+};
