@@ -34,7 +34,9 @@ def selftest(out_path: str) -> int:
         ImageDraw.Draw(img).text((10, 20), "Auto  Reset  Exposure", fill=(220, 220, 220), font=font)
         results["ocr"] = [w.text for w in ocr.read_words(img)]
     except Exception as e:
+        import traceback
         results["ocr"] = f"unavailable: {type(e).__name__}: {e}"
+        results["ocr_trace"] = traceback.format_exc()
     results["ok"] = ok
     with open(out_path, "w", encoding="utf-8") as f:
         json.dump(results, f, indent=2, default=str)

@@ -62,8 +62,11 @@ async def _recognize(img):
     writer = DataWriter()
     writer.write_bytes(bgra)
     buf = writer.detach_buffer()
-    bmp = SoftwareBitmap.create_copy_from_buffer(buf, BitmapPixelFormat.BGRA8, img.width, img.height,
-                                                 BitmapAlphaMode.PREMULTIPLIED)
+    try:
+        bmp = SoftwareBitmap.create_copy_from_buffer(buf, BitmapPixelFormat.BGRA8, img.width, img.height)
+    except TypeError:
+        bmp = SoftwareBitmap.create_copy_from_buffer(buf, BitmapPixelFormat.BGRA8, img.width, img.height,
+                                                     BitmapAlphaMode.PREMULTIPLIED)
     return await _get_engine().recognize_async(bmp)
 
 
