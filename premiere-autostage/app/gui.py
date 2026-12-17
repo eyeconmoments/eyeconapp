@@ -352,7 +352,9 @@ class App:
     def offer_update(self, info: dict):
         from . import updater
         if self.worker and self.worker.is_alive():
-            return  # never interrupt a run; it'll be offered next start
+            # Busy (reading the project, or a run): ask again once it's free. Never interrupts a run.
+            self.root.after(3000, lambda: self.offer_update(info))
+            return
         if not messagebox.askyesno(
                 "Autostage update",
                 f"A newer version is available (build {info.get('build')}, you have build "
