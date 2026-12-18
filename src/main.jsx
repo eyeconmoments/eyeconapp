@@ -1529,6 +1529,7 @@ function EyeconMoments() {
   const [pfPcName, setPfPcName] = useState('');
   const [pfPcStepDone, setPfPcStepDone] = useState(false);
   const [driveUploading, setDriveUploading] = useState(false);
+  const [pendingStageCompletion, setPendingStageCompletion] = useState(null); // { jobId, stageId, stageName }
   const [gearChecklists, setGearChecklists] = useState([]);
   const [activeGearCheck, setActiveGearCheck] = useState(null); // { jobName, items: [{name,checked}], notes }
   const [gearCheckView, setGearCheckView] = useState('new'); // 'new' | 'history'
@@ -2554,15 +2555,34 @@ function EyeconMoments() {
       if (stage?.assignedTo && stage.assignedTo !== currentUser?.id) {
         sendPushToEmployee(stage.assignedTo, '✅ Stage Marked Complete', `Your "${stageLabel}" stage on ${job.jobName} has been marked complete`);
       }
-      setProjectFileModal({ jobId, jobName: job.jobName, stageName: stage?.name || '', stageLabel });
-      // If this stage already has a drive file (prior session), queue goto prompt for the next stage
       const existingFile = (job.fileLocations || []).find(f => f.type === 'drive_project_file' && f.stageName === stage?.name);
       const stageIdx = job.stages.findIndex(s => s.id === stageId);
       const nextStage = job.stages[stageIdx + 1];
-      if (existingFile && nextStage) {
+      if (!existingFile) {
+        setProjectFileModal({ jobId, jobName: job.jobName, stageName: stage?.name || '', stageLabel });
+      } else if (nextStage) {
         setGotoFilePrompt({ jobId, stageName: stage?.name || '', nextStageName: nextStage.name.split(',')[0].trim() });
       }
     }
+  };
+
+  const STAGES_REQUIRING_FILE = ['Cutting, Syncing & Organising', 'Music, Nesting & Sorting'];
+
+  const handleMarkStageComplete = (jobId, stageId) => {
+    const job = editingJobs.find(j => j.id === jobId);
+    if (!job) return;
+    const stage = job.stages.find(s => s.id === stageId);
+    if (!stage) return;
+    if (STAGES_REQUIRING_FILE.includes(stage.name)) {
+      const existingFile = (job.fileLocations || []).find(f => f.type === 'drive_project_file' && f.stageName === stage.name);
+      if (!existingFile) {
+        const stageLabel = stage.name.split(',')[0].trim();
+        setPendingStageCompletion({ jobId, stageId, stageName: stage.name });
+        setProjectFileModal({ jobId, jobName: job.jobName, stageName: stage.name, stageLabel });
+        return;
+      }
+    }
+    updateJobStageStatus(jobId, stageId, 'completed');
   };
 
   const updateJobStageAssignment = async (jobId, stageId, employeeId) => {
@@ -4496,7 +4516,7 @@ function EyeconMoments() {
       const res = await fetch('/.netlify/functions/upload-drive', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ fileName: driveFileName, mimeType: file.type || 'application/octet-stream', fileBase64 }),
+        body: JSON.stringify({ fileName: driveFileName, mimeType: file.type || 'application/octet-stream', fileBase64, jobFolderName: job.jobName }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Upload failed');
@@ -7337,9 +7357,8 @@ Notes: ${j.notes || 'none'}`;
                                   {mine && (
                                     <button
                                       onClick={() => {
-                                        updateJobStageStatus(job.id, job.stages[stageIdx].id, 'completed');
+                                        handleMarkStageComplete(job.id, job.stages[stageIdx].id);
                                         setEmailNotifications(prev => [...prev, {type:'stage_complete',jobName:job.jobName,stageName,completedBy:currentUser.name,timestamp:new Date()}]);
-                                        alert('Stage "' + stageName + '" marked complete for ' + job.jobName + '!');
                                       }}
                                       className="mt-2 w-full bg-green-500 hover:bg-green-600 text-white py-1 rounded text-xs font-semibold"
                                     >✓ Mark Complete</button>
@@ -11073,7 +11092,7 @@ Notes: ${j.notes || 'none'}`;
                                 } ${isMyStage ? 'border border-yellow-400' : ''}`}>
                                   <span>{isCompleted ? '✓' : idx+1}. {stage.name.split(',')[0]}{isMyStage ? ' ⭐' : ''}</span>
                                   {isMyStage && isCurrentStage && !isCompleted && (
-                                    <button onClick={() => { updateJobStageStatus(job.id, stage.id, 'completed'); setEmailNotifications(prev => [...prev, { type: 'stage_complete', jobName: job.jobName, stageName: stage.name, completedBy: currentUser.name, timestamp: new Date() }]); }}
+                                    <button onClick={() => { handleMarkStageComplete(job.id, stage.id); setEmailNotifications(prev => [...prev, { type: 'stage_complete', jobName: job.jobName, stageName: stage.name, completedBy: currentUser.name, timestamp: new Date() }]); }}
                                       className="bg-green-500 text-white px-2 py-0.5 rounded ml-2">Done</button>
                                   )}
                                 </div>
@@ -14777,8 +14796,10 @@ The Eyecon Moments Team
         {projectFileModal && (() => {
           const _pfJob = editingJobs.find(j => j.id === projectFileModal.jobId);
           const _pfStageLabel = projectFileModal.stageLabel || '';
-          const _pfSuggestedName = _pfStageLabel
-            ? `${projectFileModal.jobName} — ${_pfStageLabel}`
+          const _pfStageAbbrev = { 'Cutting, Syncing & Organising': 'Cut', 'Music, Nesting & Sorting': 'Music' }[projectFileModal.stageName] || _pfStageLabel;
+          const _pfDateStr = new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+          const _pfSuggestedName = _pfStageAbbrev
+            ? `${projectFileModal.jobName} — ${_pfStageAbbrev} — ${currentUser?.name || ''} — ${_pfDateStr}`
             : projectFileModal.jobName;
           const _pfExisting = (_pfJob?.fileLocations || []).filter(f =>
             f.type === 'drive_project_file' &&
@@ -14786,7 +14807,13 @@ The Eyecon Moments Team
           );
           const _pfLinkTrimmed = projectDriveLinkInput.trim();
           const _pfCanSaveLink = _pfLinkTrimmed.length > 0 && (_pfLinkTrimmed.startsWith('http://') || _pfLinkTrimmed.startsWith('https://'));
-          const _pfCloseAll = () => { setProjectFileModal(null); setProjectFileSelected(null); setProjectDriveLinkInput(''); setPfPcName(''); setPfPcStepDone(false); };
+          const _pfCloseAll = () => { setProjectFileModal(null); setProjectFileSelected(null); setProjectDriveLinkInput(''); setPfPcName(''); setPfPcStepDone(false); setPendingStageCompletion(null); };
+          const _pfCompletePending = () => {
+            if (pendingStageCompletion && pendingStageCompletion.jobId === projectFileModal.jobId && pendingStageCompletion.stageName === projectFileModal.stageName) {
+              updateJobStageStatus(pendingStageCompletion.jobId, pendingStageCompletion.stageId, 'completed');
+              setPendingStageCompletion(null);
+            }
+          };
           const _pfQueueGoto = () => {
             const _pfJobNow = editingJobs.find(j => j.id === projectFileModal.jobId);
             const _pfStageIdx = (_pfJobNow?.stages || []).findIndex(s => s.name === projectFileModal.stageName);
@@ -14800,14 +14827,16 @@ The Eyecon Moments Team
                   <div className="flex items-start justify-between">
                     <div>
                       <h2 className={`text-lg font-bold ${darkMode ? 'text-white' : 'text-gray-900'}`}>
-                        🎬 {_pfStageLabel ? `${_pfStageLabel} Stage Complete!` : 'Stage Complete!'}
+                        🎬 {_pfStageLabel ? `${_pfStageLabel} — Upload Project File` : 'Upload Project File'}
                       </h2>
                       <p className={`text-sm mt-1 ${darkMode ? 'text-gray-400' : 'text-gray-500'}`}>{projectFileModal.jobName}</p>
                     </div>
-                    <button onClick={_pfCloseAll} className={`text-2xl leading-none ml-3 mt-0.5 ${darkMode ? 'text-gray-500 hover:text-white' : 'text-gray-400 hover:text-gray-600'}`}>✕</button>
+                    {!pendingStageCompletion && <button onClick={_pfCloseAll} className={`text-2xl leading-none ml-3 mt-0.5 ${darkMode ? 'text-gray-500 hover:text-white' : 'text-gray-400 hover:text-gray-600'}`}>✕</button>}
                   </div>
                   <p className={`text-sm mt-3 ${darkMode ? 'text-gray-300' : 'text-gray-700'}`}>
-                    Save the Google Drive link to the video/project file so the team can find it later.
+                    {pendingStageCompletion
+                      ? 'Upload the project file to Drive before this stage can be marked complete — this keeps a backup the whole team can access.'
+                      : 'Save the Google Drive link to the video/project file so the team can find it later.'}
                   </p>
                 </div>
                 {/* Step 1 — which PC? */}
@@ -14907,10 +14936,12 @@ The Eyecon Moments Team
                   )}
 
                   <div className="flex gap-3">
-                    <button onClick={_pfCloseAll}
-                      className={`flex-1 py-2.5 rounded-lg font-semibold text-sm ${darkMode ? 'bg-gray-700 text-gray-300 hover:bg-gray-600' : 'bg-gray-100 text-gray-600 hover:bg-gray-200'}`}>
-                      {archivePromptJob ? 'Next →' : 'Skip for now'}
-                    </button>
+                    {!pendingStageCompletion && (
+                      <button onClick={_pfCloseAll}
+                        className={`flex-1 py-2.5 rounded-lg font-semibold text-sm ${darkMode ? 'bg-gray-700 text-gray-300 hover:bg-gray-600' : 'bg-gray-100 text-gray-600 hover:bg-gray-200'}`}>
+                        {archivePromptJob ? 'Next →' : 'Skip for now'}
+                      </button>
+                    )}
                     <button
                       disabled={driveUploading || (!_pfCanSaveLink && !projectFileSelected)}
                       onClick={async () => {
@@ -14931,10 +14962,12 @@ The Eyecon Moments Team
                           const newFileLocations = [...(job.fileLocations || []), driveEntry];
                           await db.from('jobs').update({ file_locations: newFileLocations }).eq('id', job.id);
                           setEditingJobs(prev => prev.map(j => j.id === job.id ? { ...j, fileLocations: newFileLocations } : j));
+                          _pfCompletePending();
                           _pfQueueGoto();
                           _pfCloseAll();
                         } else if (projectFileSelected) {
                           await uploadToDrive(projectFileModal.jobId, projectFileSelected, _pfSuggestedName, projectFileModal.stageName);
+                          _pfCompletePending();
                           _pfQueueGoto();
                           _pfCloseAll();
                         }
@@ -15298,7 +15331,7 @@ The Eyecon Moments Team
                               } ${isMyStage && !isCompleted ? 'border border-yellow-400' : ''}`}>
                                 <span>{isCompleted ? '✓' : idx+1}. {stage.name.split(',')[0]}{isMyStage && !isCompleted ? ' ⭐' : ''}</span>
                                 {isMyStage && isCurrentStage && !isCompleted && (
-                                  <button onClick={() => { updateJobStageStatus(job.id, stage.id, 'completed'); setEmailNotifications(prev => [...prev, { type: 'stage_complete', jobName: job.jobName, stageName: stage.name, completedBy: currentUser.name, timestamp: new Date() }]); }}
+                                  <button onClick={() => { handleMarkStageComplete(job.id, stage.id); setEmailNotifications(prev => [...prev, { type: 'stage_complete', jobName: job.jobName, stageName: stage.name, completedBy: currentUser.name, timestamp: new Date() }]); }}
                                     className="bg-green-500 text-white px-2 py-0.5 rounded ml-2">Done</button>
                                 )}
                               </div>
