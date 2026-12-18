@@ -110,4 +110,25 @@ def install(info: dict, log=lambda s: None) -> None:
         os.replace(old, exe)      # put the old one back
         raise
     log("Restarting...")
-    subprocess.Popen([str(exe)], close_fds=True, creationflags=getattr(subprocess, "DETACHED_PROCESS", 0))
+    launch(exe)
+
+
+def launch(exe, args=(), clean: bool = True):
+    """Start `exe` as a separate, fresh program (the way an update restarts the tool)."""
+    subprocess.Popen([str(exe), *args], close_fds=True, env=clean_env() if clean else None,
+                     creationflags=getattr(subprocess, "DETACHED_PROCESS", 0))
+
+
+def clean_env(env=None) -> dict:
+    """Environment for starting the new exe as a fresh program.
+
+    A PyInstaller onefile exe started from another one inherits its internal
+    variables and then looks for its files in the OLD exe's temp folder, which is
+    deleted as the old one exits ("Failed to start embedded python interpreter").
+    """
+    env = dict(os.environ if env is None else env)
+    for k in list(env):
+        if k.startswith("_PYI_") or k.startswith("_MEIPASS") or k == "_PYIBoot_SPLASH":
+            del env[k]
+    env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+    return env

@@ -84,6 +84,15 @@ def selftest(out_path: str) -> int:
 def main() -> int:
     if len(sys.argv) >= 3 and sys.argv[1] == "--selftest":
         return selftest(sys.argv[2])
+    if len(sys.argv) >= 3 and sys.argv[1] in ("--relaunch-test", "--relaunch-test-raw"):
+        # Build check: start a copy of this exe the way an update does, then quit at once
+        # (deleting this exe's temp folder). The copy must still start and pass its selftest.
+        import shutil
+        from . import updater
+        copy = updater.running_exe().with_name("relaunch-copy.exe")
+        shutil.copy2(updater.running_exe(), copy)
+        updater.launch(copy, ["--selftest", sys.argv[2]], clean=sys.argv[1] == "--relaunch-test")
+        return 0
     from . import screen
     dpi = screen.enable_dpi_awareness()  # must happen before any window exists
     import tkinter as tk

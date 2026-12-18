@@ -175,3 +175,10 @@ def test_render_runs_after_job_and_is_skipped_on_stop(monkeypatch):
             assert "skipped" in s.rendered and "Render In to Out: skipped" in text
         else:
             assert s.rendered.startswith("done") and calls == ["s9"]
+
+
+def test_update_relaunch_does_not_inherit_pyinstaller_state():
+    from app.updater import clean_env
+    env = clean_env({"PATH": "x", "_MEIPASS2": "C:/t/_MEI1", "_PYI_ARCHIVE_FILE": "a",
+                     "_PYI_PARENT_PROCESS_LEVEL": "1", "_PYI_APPLICATION_HOME_DIR": "C:/t/_MEI1"})
+    assert env == {"PATH": "x", "PYINSTALLER_RESET_ENVIRONMENT": "1"}

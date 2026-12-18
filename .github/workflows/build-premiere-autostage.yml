@@ -62,6 +62,25 @@ jobs:
           if (-not ($r.ocr -contains 'Auto')) { throw "Windows OCR did not read the test word 'Auto'" }
           if ($r.gui -ne 'ok') { throw "window failed to open: $($r.gui)" }
 
+      - name: Self-test a restart after update (new exe started by the old one)
+        timeout-minutes: 8
+        run: |
+          function Relaunch($mode, $out) {
+            Remove-Item $out -ErrorAction SilentlyContinue
+            $p = Start-Process -FilePath dist\PremiereAutostage.exe -ArgumentList $mode, $out -PassThru
+            $p.WaitForExit(60000) | Out-Null
+            for ($i = 0; $i -lt 90 -and -not (Test-Path $out); $i++) { Start-Sleep 1 }
+            Start-Sleep 2
+            if (Test-Path $out) { return (Get-Content $out -Raw | ConvertFrom-Json) } else { return $null }
+          }
+          $raw = Relaunch '--relaunch-test-raw' "$PWD\relaunch-raw.json"
+          "Without the fix (for information): $(if ($raw) { 'started, gui=' + $raw.gui } else { 'did not start' })"
+          Get-Process relaunch-copy -ErrorAction SilentlyContinue | Stop-Process -Force
+          $r = Relaunch '--relaunch-test' "$PWD\relaunch.json"
+          if (-not $r) { throw "the restarted exe never started (the update-restart bug)" }
+          if ($r.gui -ne 'ok' -or $r.imports -ne 'ok') { throw "restarted exe broken: $($r | ConvertTo-Json)" }
+          "Restart after update: OK"
+
       - name: Package
         run: |
           New-Item -ItemType Directory -Force out | Out-Null
