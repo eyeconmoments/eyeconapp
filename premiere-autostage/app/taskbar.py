@@ -74,7 +74,10 @@ def _taskbar_list():
                       (["in"], ctypes.c_int, "flags")),
         ]
 
-    comtypes.CoInitialize()
+    try:
+        comtypes.CoInitialize()
+    except OSError:
+        pass   # already initialised on this thread (other mode, e.g. by winrt/pywinauto): that's fine
     tb = comtypes.client.CreateObject(GUID("{56FDF344-FD6D-11d0-958A-006097C9A090}"), interface=ITaskbarList3)
     tb.HrInit()
     return tb

@@ -66,7 +66,7 @@ jobs:
           if (-not ($r.ocr -contains 'Auto')) { throw "Windows OCR did not read the test word 'Auto'" }
           if ($r.gui -ne 'ok') { throw "window failed to open: $($r.gui)" }
           if ($r.shortcut -ne 'ok') { throw "shortcut: $($r.shortcut)" }
-          if ($r.taskbar -ne 'ok') { Write-Warning "taskbar progress unavailable on the build server: $($r.taskbar)" }
+          if ($r.taskbar -ne 'ok') { throw "taskbar: $($r.taskbar)" }
           if (-not $r.icon_bundled) { throw "icon not bundled" }
 
       - name: Self-test a restart after update (new exe started by the old one)
