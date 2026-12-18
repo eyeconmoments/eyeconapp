@@ -26,7 +26,7 @@ class ProjectInfo:
     premiere_version: str
 
 
-def preflight(bridge: Bridge) -> ProjectInfo:
+def preflight(bridge: Bridge, log=None) -> ProjectInfo:
     """Premiere 2023 open, bridge panel answering, a saved project loaded."""
     procs = premiere_proc.find_premiere()
     if not procs:
@@ -37,10 +37,18 @@ def preflight(bridge: Bridge) -> ProjectInfo:
     major = int(version.split(".")[0]) if version.split(".")[0].isdigit() else 0
     if major and major < 23:
         raise PreflightError(f"This is Premiere Pro {version}. The tool needs Premiere Pro 2023 (23.x) or newer.")
-    try:
-        state = bridge.call("AS.projectState()", timeout=30)
-    except BridgeError as e:
-        raise PreflightError(str(e))
+    state, waited = None, 0
+    while state is None:
+        try:
+            state = bridge.call("AS.projectState()", timeout=30)
+        except BridgeError as e:
+            why = premiere_proc.why_no_answer(bridge)
+            if why.startswith("Premiere is busy") and waited < 120:   # wait up to ~2 min for a busy Premiere
+                if log:
+                    log(f"   Premiere is busy, waiting for it... ({waited + 30} s)")
+                waited += 30
+                continue
+            raise PreflightError(why if why else str(e))
     if not state.get("path"):
         raise PreflightError("No project is open in Premiere. Open your project (and save it at least once).")
     return ProjectInfo(state["path"], state.get("name") or "", state.get("sequences") or [],
@@ -621,6 +629,9 @@ class Job:
         except (BridgeError, JsxError) as e:
             self.summary.errors.append(str(e))
             self.log(f"ERROR from Premiere: {e}")
+            if isinstance(e, BridgeError):
+                self.log("   " + premiere_proc.why_no_answer(self.bridge))
+                self.log("   Everything up to the last save is kept; 'Resume where it stopped' carries on from there.")
         return self.summary
 
 

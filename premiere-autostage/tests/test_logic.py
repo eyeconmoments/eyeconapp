@@ -182,3 +182,24 @@ def test_update_relaunch_does_not_inherit_pyinstaller_state():
     env = clean_env({"PATH": "x", "_MEIPASS2": "C:/t/_MEI1", "_PYI_ARCHIVE_FILE": "a",
                      "_PYI_PARENT_PROCESS_LEVEL": "1", "_PYI_APPLICATION_HOME_DIR": "C:/t/_MEI1"})
     assert env == {"PATH": "x", "PYINSTALLER_RESET_ENVIRONMENT": "1"}
+
+
+def test_why_no_answer_tells_crash_from_closed_panel_from_busy(monkeypatch):
+    from app import premiere_proc as pp
+
+    class B:
+        def __init__(self, panel):
+            self.panel = panel
+
+        def hello(self):
+            if not self.panel:
+                raise OSError("refused")
+            return {}
+    monkeypatch.setattr(pp, "find_premiere", lambda: [])
+    assert "closed (crashed?)" in pp.why_no_answer(B(True))
+    monkeypatch.setattr(pp, "find_premiere", lambda: [pp.PremiereProcess(1, "x", "23.2")])
+    monkeypatch.setattr(pp, "is_hung", lambda pid: True)
+    assert "Not Responding" in pp.why_no_answer(B(True))
+    monkeypatch.setattr(pp, "is_hung", lambda pid: False)
+    assert "panel isn't running" in pp.why_no_answer(B(False))
+    assert pp.why_no_answer(B(True)).startswith("Premiere is busy")

@@ -372,7 +372,7 @@ class App:
             self.log(f"Run started {datetime.now():%Y-%m-%d %H:%M:%S}  ({paths.APP_VERSION})")
             from .job import PreflightError, preflight
             try:
-                preflight(self.bridge)
+                preflight(self.bridge, self.log)
             except PreflightError as e:
                 self.log(f"WARNING: {e}")
                 self.ui(lambda m=str(e): messagebox.showwarning("Autostage", m))
@@ -461,7 +461,7 @@ class App:
             self.log(f"{label} {datetime.now():%Y-%m-%d %H:%M:%S}  ({paths.APP_VERSION})")
             from .job import PreflightError, preflight
             try:
-                preflight(self.bridge)
+                preflight(self.bridge, self.log)
             except PreflightError as e:
                 self.log(f"WARNING: {e}")
                 self.ui(lambda m=str(e): messagebox.showwarning("Autostage", m))

@@ -89,3 +89,32 @@ def cpu_percent(pid: int, interval: float = 0.5) -> float | None:
         return psutil.Process(pid).cpu_percent(interval=interval) / (psutil.cpu_count() or 1)
     except psutil.Error:
         return None
+
+
+def is_hung(pid: int) -> bool:
+    """True if Premiere's main window is 'Not Responding' (frozen or crashing)."""
+    try:
+        import ctypes
+        wins = premiere_windows([pid])
+        return bool(wins) and bool(ctypes.windll.user32.IsHungAppWindow(wins[0].hwnd))
+    except Exception:
+        return False
+
+
+def why_no_answer(bridge) -> str:
+    """Explain a Premiere that didn't answer: crashed, frozen, panel closed, or just busy."""
+    procs = find_premiere()
+    if not procs:
+        return ("Premiere has closed (crashed?). Reopen your project, open Window > Extensions > "
+                "Autostage Bridge, wait for 'Ready', then press 'Resume where it stopped'.")
+    if is_hung(procs[0].pid):
+        return ("Premiere is 'Not Responding' (frozen or crashed). If it doesn't recover in a minute, "
+                "close it, reopen your project, open Window > Extensions > Autostage Bridge, wait for "
+                "'Ready', then press 'Resume where it stopped'.")
+    try:
+        bridge.hello()
+    except Exception:
+        return ("The Autostage Bridge panel isn't running. In Premiere open Window > Extensions > "
+                "Autostage Bridge and wait for 'Ready'. (Dock it in your workspace so it opens every time.)")
+    return ("Premiere is busy and didn't answer (a dialog open, saving, rendering or loading?). "
+            "Close any dialog in Premiere. If it keeps happening, close and reopen the Autostage Bridge panel.")
