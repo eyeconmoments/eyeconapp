@@ -192,3 +192,19 @@ def test_final_sweep_keeps_failures_for_hand_check(fake_premiere, monkeypatch):
     fake_colour(monkeypatch, b, fail={"V3 clip 0"})
     s = make_job(b).final_sweep(lambda m: True)
     assert [f[0] for f in s.colour_failed] == ["V3 clip 0"]
+
+
+def test_check_colour_lists_only_clips_without_lumetri(fake_premiere, monkeypatch):
+    clips = media(3, 1) + media(2, 3) + [dict(track=2, index=0, name="Title 01", start=0.0, end=2.0,
+                                              piName="Title 01", mediaPath="", components=[])]
+    clips[1]["components"] = ["AE.ADBE Lumetri"]            # has Lumetri (maybe not on Auto): not listed
+    for c in clips:
+        c.setdefault("hasLumetri", c["name"] == clips[1]["name"])
+    b = Bridge(clips)
+    b.uncoloured = {"V1 clip 0", "V1 clip 2", "V3 clip 0", "V3 clip 1"}
+    calls = fake_colour(monkeypatch, b)
+    asked = []
+    s = make_job(b).check_colour(lambda m: asked.append(m) or True)
+    assert "4 clips have no Lumetri Color (on V1, V3)" in asked[0]
+    assert calls == ["V1 clip 0", "V3 clip 0", "V3 clip 1", "V1 clip 2"]   # timeline order, no title
+    assert s.sweep.startswith("re-coloured 4 of 4")

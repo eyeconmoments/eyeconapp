@@ -493,6 +493,36 @@ class Job:
             return self.summary
         return self._fix(colour=[], nests=todo, why="end of Warp check")
 
+    def check_colour(self, ask) -> Summary | None:
+        """List the clips on the open sequence that have no Lumetri Color at all (titles,
+        graphics etc. are left out), then, if `ask(message)` says yes, Auto them."""
+        from . import classify
+        info = self._open_active("colour check")
+        if not info:
+            return None
+        self.log(f"Checking every clip of '{info['name']}' for Lumetri Color...")
+        self.progress("Checking colour", 0, 1, "reading the timeline")
+        clips = self.list_clips()
+        scope = [c for c in clips if c["action"] in (classify.COLOUR, classify.COLOUR_WARP)]
+        bad = [c for c in scope if not c.get("hasLumetri")]
+        self.progress("Checking colour", 1, 1)
+        tracks = sorted({c["track"] for c in bad})
+        self.log(f"   {len(scope)} clips to colour: {len(scope) - len(bad)} have Lumetri, "
+                 f"{len(bad)} have NO Lumetri" + (f" (on {', '.join(f'V{t}' for t in tracks)})" if bad else "") + ".")
+        for c in bad:
+            self.log(f"   NO LUMETRI  V{c['track']} {c['tc']}  {c['name']}")
+        if not bad:
+            self.summary.sweep = f"all {len(scope)} clips have Lumetri"
+            self.log("Every clip has Lumetri. Nothing to do.")
+            return self.summary
+        if not ask(f"On '{info['name']}':\n\n{len(bad)} clips have no Lumetri Color"
+                   + (f" (on {', '.join(f'V{t}' for t in tracks)})" if tracks else "") +
+                   f".\n\nAdd Lumetri and press Auto on these {len(bad)} clips now, then save?"
+                   "\n\nThe list is in the log."):
+            self.log("Left as it is.")
+            return self.summary
+        return self._fix(colour=bad, nests=[], why="end of colour check")
+
     def final_sweep(self, ask) -> Summary | None:
         """Check every clip on every track of the open sequence: coloured? nests analysed?
         Then, if `ask(message)` says yes, fix what isn't."""

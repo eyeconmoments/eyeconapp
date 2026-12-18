@@ -98,6 +98,8 @@ class App:
         self.btn_resume.pack(side="left", padx=(12, 0))
         self.btn_sweep = ttk.Button(run, text="Final sweep (colour + Warp)", command=self.final_sweep)
         self.btn_sweep.pack(side="left", padx=6)
+        self.btn_colour = ttk.Button(run, text="Check colour", command=self.check_colour)
+        self.btn_colour.pack(side="left", padx=(0, 6))
         self.btn_check = ttk.Button(run, text="Check Warp analysis", command=self.check_warp)
         self.btn_check.pack(side="left")
         self.status = tk.StringVar(value="Starting...")
@@ -130,7 +132,7 @@ class App:
         ttk.Button(tools, text="Install on this PC + shortcuts", command=self.install_here).pack(side="right")
 
         self.busy_buttons = (self.btn_start, self.btn_refresh, self.btn_install, self.btn_diag, self.btn_warp,
-                             self.btn_check, self.btn_sweep)
+                             self.btn_check, self.btn_sweep, self.btn_colour)
         self.resume_ok = False
         self.update_resume_button(announce=True)
         root.after(100, self.pump)
@@ -439,6 +441,15 @@ class App:
             return
         self._run_job_with(dict(sweep=True), "Final sweep")
 
+    def check_colour(self):
+        if not messagebox.askyesno(
+                "Autostage",
+                "Check colour on the sequence open in Premiere now?\n\n"
+                "It lists the clips that have no Lumetri Color at all (titles, graphics and adjustment "
+                "layers are left out), then asks you before colouring them."):
+            return
+        self._run_job_with(dict(colour_check=True), "Checking colour")
+
     def ask_from_worker(self, message: str) -> bool:
         done, answer = threading.Event(), []
 
@@ -473,6 +484,8 @@ class App:
             try:
                 if opts.get("sweep"):
                     summary = job.final_sweep(self.ask_from_worker)
+                elif opts.get("colour_check"):
+                    summary = job.check_colour(self.ask_from_worker)
                 elif opts.get("check"):
                     summary = job.check_warp(self.ask_from_worker)
                 else:
