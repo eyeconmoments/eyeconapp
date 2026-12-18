@@ -1,6 +1,6 @@
 const { createSign } = require('crypto');
 
-const FOLDER_ID = '1PhAxZj3ZuYkc1VKyjdjmJBV80p-Lynuv';
+const ROOT_FOLDER_ID = '1PhAxZj3ZuYkc1VKyjdjmJBV80p-Lynuv';
 
 async function getServiceAccountToken() {
   const sa = JSON.parse(process.env.GOOGLE_SERVICE_ACCOUNT_JSON);
@@ -27,6 +27,27 @@ async function getServiceAccountToken() {
   return data.access_token;
 }
 
+// Find an existing folder by name under parentId, or create it.
+async function getOrCreateFolder(token, name, parentId) {
+  const safeName = name.replace(/[/\\?%*:|"<>]/g, '-').slice(0, 200);
+  const q = `name='${safeName.replace(/'/g, "\\'")}' and '${parentId}' in parents and mimeType='application/vnd.google-apps.folder' and trashed=false`;
+  const searchRes = await fetch(
+    `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&fields=files(id)`,
+    { headers: { Authorization: `Bearer ${token}` } }
+  );
+  const searchData = await searchRes.json();
+  if (searchData.files && searchData.files.length > 0) return searchData.files[0].id;
+
+  const createRes = await fetch('https://www.googleapis.com/drive/v3/files', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: safeName, mimeType: 'application/vnd.google-apps.folder', parents: [parentId] }),
+  });
+  const folder = await createRes.json();
+  if (!folder.id) throw new Error('Could not create subfolder: ' + JSON.stringify(folder));
+  return folder.id;
+}
+
 exports.handler = async (event) => {
   const headers = {
     'Access-Control-Allow-Origin': '*',
@@ -38,13 +59,18 @@ exports.handler = async (event) => {
   if (event.httpMethod !== 'POST') return { statusCode: 405, headers, body: '{"error":"Method not allowed"}' };
 
   try {
-    const { fileName, mimeType, fileBase64 } = JSON.parse(event.body || '{}');
+    const { fileName, mimeType, fileBase64, jobFolderName } = JSON.parse(event.body || '{}');
     if (!fileName || !fileBase64) return { statusCode: 400, headers, body: '{"error":"Missing fileName or fileBase64"}' };
 
     const token = await getServiceAccountToken();
-    const fileBytes = Buffer.from(fileBase64, 'base64');
 
-    const meta = JSON.stringify({ name: fileName, parents: [FOLDER_ID] });
+    // If a job name is provided, place the file in a per-job subfolder.
+    const targetFolderId = jobFolderName
+      ? await getOrCreateFolder(token, jobFolderName, ROOT_FOLDER_ID)
+      : ROOT_FOLDER_ID;
+
+    const fileBytes = Buffer.from(fileBase64, 'base64');
+    const meta = JSON.stringify({ name: fileName, parents: [targetFolderId] });
     const boundary = 'eyecon_boundary_xyz123';
     const preamble = Buffer.from(
       `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${meta}\r\n` +

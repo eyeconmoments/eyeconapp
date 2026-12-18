@@ -4492,7 +4492,7 @@ function EyeconMoments() {
       const res = await fetch('/.netlify/functions/upload-drive', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ fileName: driveFileName, mimeType: file.type || 'application/octet-stream', fileBase64 }),
+        body: JSON.stringify({ fileName: driveFileName, mimeType: file.type || 'application/octet-stream', fileBase64, jobFolderName: job.jobName }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Upload failed');
