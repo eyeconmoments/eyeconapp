@@ -67,7 +67,10 @@ jobs:
         run: |
           function Relaunch($mode, $out) {
             Remove-Item $out -ErrorAction SilentlyContinue
-            $p = Start-Process -FilePath dist\PremiereAutostage.exe -ArgumentList $mode, $out -PassThru
+            $dir = "$PWD\rt$($mode.Length)"
+            New-Item -ItemType Directory -Force $dir | Out-Null
+            Copy-Item dist\PremiereAutostage.exe $dir\
+            $p = Start-Process -FilePath $dir\PremiereAutostage.exe -ArgumentList $mode, $out -PassThru
             $p.WaitForExit(60000) | Out-Null
             for ($i = 0; $i -lt 90 -and -not (Test-Path $out); $i++) { Start-Sleep 1 }
             Start-Sleep 2
@@ -75,7 +78,7 @@ jobs:
           }
           $raw = Relaunch '--relaunch-test-raw' "$PWD\relaunch-raw.json"
           "Without the fix (for information): $(if ($raw) { 'started, gui=' + $raw.gui } else { 'did not start' })"
-          Get-Process relaunch-copy -ErrorAction SilentlyContinue | Stop-Process -Force
+          Get-Process PremiereAutostage -ErrorAction SilentlyContinue | Stop-Process -Force
           $r = Relaunch '--relaunch-test' "$PWD\relaunch.json"
           if (-not $r) { throw "the restarted exe never started (the update-restart bug)" }
           if ($r.gui -ne 'ok' -or $r.imports -ne 'ok') { throw "restarted exe broken: $($r | ConvertTo-Json)" }

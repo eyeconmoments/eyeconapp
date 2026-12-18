@@ -87,11 +87,18 @@ def main() -> int:
     if len(sys.argv) >= 3 and sys.argv[1] in ("--relaunch-test", "--relaunch-test-raw"):
         # Build check: start a copy of this exe the way an update does, then quit at once
         # (deleting this exe's temp folder). The copy must still start and pass its selftest.
+        # Exactly like updater.install: rename this exe out of the way, put the "new" one at the
+        # same path, start it.
+        import os
         import shutil
         from . import updater
-        copy = updater.running_exe().with_name("relaunch-copy.exe")
-        shutil.copy2(updater.running_exe(), copy)
-        updater.launch(copy, ["--selftest", sys.argv[2]], clean=sys.argv[1] == "--relaunch-test")
+        exe = updater.running_exe()
+        old = exe.with_name(exe.stem + ".old.exe")
+        if old.exists():
+            old.unlink()
+        os.replace(exe, old)
+        shutil.copy2(old, exe)
+        updater.launch(exe, ["--selftest", sys.argv[2]], clean=sys.argv[1] == "--relaunch-test")
         return 0
     from . import screen
     dpi = screen.enable_dpi_awareness()  # must happen before any window exists
