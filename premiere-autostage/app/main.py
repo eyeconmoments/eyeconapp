@@ -28,8 +28,15 @@ def selftest(out_path: str) -> int:
         import tkinter as tk
         from .gui import App
         root = tk.Tk()
-        App(root, "selftest", auto_refresh=False)
+        app = App(root, "selftest", auto_refresh=False)
         root.update()
+        from . import taskbar
+        app.init_taskbar()
+        results["taskbar"] = "ok" if app.taskbar and app.taskbar.ok else getattr(app.taskbar, "error", "none")
+        if app.taskbar:
+            app.taskbar.progress(3, 10)
+            app.taskbar.clear()
+        results["icon_bundled"] = taskbar.icon_file().exists()
         root.destroy()
         results["gui"] = "ok"
     except Exception as e:
@@ -75,6 +82,17 @@ def selftest(out_path: str) -> int:
     except Exception as e:
         ok = False
         results["download_routes"] = f"{type(e).__name__}: {e}"
+    try:  # shortcuts (with the taskbar identity) can be made
+        import tempfile
+        from pathlib import Path
+        from . import install
+        d = Path(tempfile.mkdtemp())
+        lnk = d / "test.lnk"
+        install.make_shortcut(lnk, Path(sys.executable))
+        results["shortcut"] = "ok" if lnk.exists() else "not created"
+        results["shortcut_places"] = [str(p) for p in install.shortcut_places()]
+    except Exception as e:
+        results["shortcut"] = f"{type(e).__name__}: {e}"
     results["ok"] = ok
     with open(out_path, "w", encoding="utf-8") as f:
         json.dump(results, f, indent=2, default=str)
@@ -100,8 +118,9 @@ def main() -> int:
         shutil.copy2(old, exe)
         updater.launch(exe, ["--selftest", sys.argv[2]], clean=sys.argv[1] == "--relaunch-test")
         return 0
-    from . import screen
+    from . import screen, taskbar
     dpi = screen.enable_dpi_awareness()  # must happen before any window exists
+    taskbar.set_app_id()
     import tkinter as tk
     from .gui import App
     root = tk.Tk()

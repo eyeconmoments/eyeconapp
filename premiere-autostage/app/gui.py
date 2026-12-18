@@ -29,6 +29,12 @@ class App:
 
         self.base_title = f"Premiere Autostage - {paths.APP_VERSION}"
         root.title(self.base_title)
+        self.taskbar = None
+        try:   # our own icon on the window, its dialogs and the taskbar button
+            from .taskbar import icon_file
+            root.iconbitmap(default=str(icon_file()))
+        except Exception:
+            pass
         self.job_running = False
         root.geometry("980x700")
         root.minsize(720, 480)
@@ -121,16 +127,19 @@ class App:
         ttk.Button(tools, text="Open report folder", command=self.open_folder).pack(side="right")
         ttk.Button(tools, text="Check for updates", command=lambda: self.check_updates(quiet=False)).pack(side="right", padx=(0, 6))
         ttk.Button(tools, text="Copy log", command=self.copy_log).pack(side="right", padx=6)
+        ttk.Button(tools, text="Install on this PC + shortcuts", command=self.install_here).pack(side="right")
 
         self.busy_buttons = (self.btn_start, self.btn_refresh, self.btn_install, self.btn_diag, self.btn_warp,
                              self.btn_check, self.btn_sweep)
         self.resume_ok = False
         self.update_resume_button(announce=True)
         root.after(100, self.pump)
+        root.after(400, self.init_taskbar)
         root.protocol("WM_DELETE_WINDOW", self.on_close)
         if auto_refresh:
             root.after(300, self.refresh)
             root.after(1500, self.check_updates)
+            root.after(2500, self.offer_install)
 
     # -- thread plumbing (worker threads never touch tk directly) -----------
     def log(self, line: str):
@@ -161,6 +170,8 @@ class App:
             if self.pause.is_set():
                 text = "PAUSED   " + text
             self.progress_text.set(text)
+            if self.taskbar:
+                self.taskbar.progress(done, total, paused=self.pause.is_set())
             self.root.title(f"{pct}% {step} - {self.base_title}" if total > 1 else self.base_title)
         self.ui(apply)
 
@@ -379,6 +390,7 @@ class App:
             for line in format_summary(summary):
                 self.log(line)
             self.ui(lambda: self.status.set("Finished." if not summary.errors else "Finished with problems - see log."))
+            self.ui(lambda: self.job_finished(bool(summary.errors or summary.colour_failed or summary.warp_failed)))
             self.ui(self.refresh_quietly)
             self.ui(self.update_resume_button)
 
@@ -474,6 +486,8 @@ class App:
                 for line in format_summary(summary):
                     self.log(line)
             self.ui(lambda: self.status.set(f"{label}: finished."))
+            self.ui(lambda: self.job_finished(bool(summary and (summary.errors or summary.colour_failed
+                                                                 or summary.warp_failed))))
             self.ui(self.update_resume_button)
 
         self.start(label, go)
@@ -587,6 +601,87 @@ class App:
     def open_folder(self):
         folder = self.last_folder or paths.output_root()
         os.startfile(str(folder))  # noqa: S606 - opens Explorer
+
+    # -- taskbar / install -------------------------------------------------------
+    def init_taskbar(self):
+        from .taskbar import TaskbarButton
+        try:
+            self.taskbar = TaskbarButton(self.root)
+        except Exception:
+            self.taskbar = None
+
+    def job_finished(self, problem: bool):
+        """Clear the taskbar progress (red if something needs a look) and flash the button."""
+        if self.taskbar:
+            self.taskbar.clear(problem=problem)
+            self.taskbar.flash()
+
+    def _settings(self) -> dict:
+        import json
+        try:
+            return json.loads((paths.appdata() / paths.APP_NAME / "settings.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+
+    def _save_setting(self, key, value):
+        import json
+        st = self._settings()
+        st[key] = value
+        f = paths.appdata() / paths.APP_NAME / "settings.json"
+        try:
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text(json.dumps(st, indent=1), encoding="utf-8")
+        except OSError:
+            pass
+
+    def offer_install(self):
+        from . import install
+        if install.is_installed_copy() or self._settings().get("install_prompt") == "never":
+            return
+        if self.worker and self.worker.is_alive():
+            self.root.after(3000, self.offer_install)
+            return
+        ans = messagebox.askyesnocancel(
+            "Premiere Autostage",
+            "Install the tool on this PC?\n\n"
+            "It copies itself to a permanent folder and adds a Start menu and desktop shortcut, "
+            "so you can pin it to the taskbar and stop running it from Downloads. "
+            "Updates then replace it in place, so the pin keeps working.\n\n"
+            "Yes = install now     No = not now     Cancel = don't ask again")
+        if ans is None:
+            self._save_setting("install_prompt", "never")
+        elif ans:
+            self.install_here(confirm=False)
+
+    def install_here(self, confirm: bool = True):
+        import sys
+        from . import install, updater
+        if not getattr(sys, "frozen", False):
+            messagebox.showinfo("Autostage", "Only the .exe can be installed.")
+            return
+        if self.worker and self.worker.is_alive():
+            messagebox.showinfo("Autostage", "Wait until the current job has finished.")
+            return
+        here = install.is_installed_copy()
+        if confirm and not messagebox.askyesno(
+                "Autostage",
+                ("Remake the Start menu and desktop shortcuts?" if here else
+                 f"Copy the tool to\n{install.installed_exe()}\nand add Start menu and desktop shortcuts?")):
+            return
+        try:
+            exe = install.install(self.log)
+        except Exception as e:
+            messagebox.showwarning("Autostage", f"Install failed: {e}")
+            return
+        pin = ("To pin it: right-click its button on the taskbar while it's open and choose "
+               "'Pin to taskbar' (or right-click 'Premiere Autostage' in the Start menu > Pin to taskbar).")
+        if here:
+            messagebox.showinfo("Autostage", "Shortcuts made.\n\n" + pin)
+            return
+        messagebox.showinfo("Autostage", "Installed. The installed copy opens now and this one closes.\n\n"
+                            + pin + "\n\nYou can delete the copy in your Downloads folder.")
+        updater.launch(exe)
+        self.root.destroy()
 
     def on_close(self):
         if self.worker and self.worker.is_alive():
