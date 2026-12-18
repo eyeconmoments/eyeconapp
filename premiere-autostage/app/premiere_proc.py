@@ -105,16 +105,16 @@ def why_no_answer(bridge) -> str:
     """Explain a Premiere that didn't answer: crashed, frozen, panel closed, or just busy."""
     procs = find_premiere()
     if not procs:
-        return ("Premiere has closed (crashed?). Reopen your project, open Window > Extensions > "
+        return ("Premiere has closed (crashed?). Reopen your project, open Window > Extensions (Legacy on newer Premiere) > "
                 "Autostage Bridge, wait for 'Ready', then press 'Resume where it stopped'.")
     if is_hung(procs[0].pid):
         return ("Premiere is 'Not Responding' (frozen or crashed). If it doesn't recover in a minute, "
-                "close it, reopen your project, open Window > Extensions > Autostage Bridge, wait for "
+                "close it, reopen your project, open Window > Extensions (Legacy on newer Premiere) > Autostage Bridge, wait for "
                 "'Ready', then press 'Resume where it stopped'.")
     try:
         bridge.hello()
     except Exception:
-        return ("The Autostage Bridge panel isn't running. In Premiere open Window > Extensions > "
+        return ("The Autostage Bridge panel isn't running. In Premiere open Window > Extensions (Legacy on newer Premiere) > "
                 "Autostage Bridge and wait for 'Ready'. (Dock it in your workspace so it opens every time.)")
     return ("Premiere is busy and didn't answer (a dialog open, saving, rendering or loading?). "
             "Close any dialog in Premiere. If it keeps happening, close and reopen the Autostage Bridge panel.")

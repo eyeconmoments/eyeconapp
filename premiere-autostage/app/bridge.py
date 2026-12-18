@@ -29,7 +29,7 @@ class Bridge:
         if not f.exists():
             raise BridgeError(
                 "The Autostage Bridge panel has never started. In Premiere open "
-                "Window > Extensions > Autostage Bridge (install it first if it isn't listed).")
+                "Window > Extensions (Legacy on newer Premiere) > Autostage Bridge (install it first if it isn't listed).")
         try:
             self.info = json.loads(f.read_text(encoding="utf-8"))
         except (OSError, ValueError) as e:
@@ -50,7 +50,7 @@ class Bridge:
         except (urllib.error.URLError, ConnectionError, TimeoutError, OSError) as e:
             raise BridgeError(
                 "Can't reach the Autostage Bridge panel. Is Premiere open with "
-                f"Window > Extensions > Autostage Bridge showing 'Ready'? ({e})")
+                f"Window > Extensions (Legacy on newer Premiere) > Autostage Bridge showing 'Ready'? ({e})")
 
     def hello(self) -> dict:
         return json.loads(self._request("GET", "/hello", None, 5))

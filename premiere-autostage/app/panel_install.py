@@ -7,7 +7,7 @@ from pathlib import Path
 from . import paths
 
 EXT_ID = "com.eyecon.autostage.bridge"
-CSXS_VERSIONS = ("9", "10", "11", "12", "13")  # 2023 uses CSXS.11, 2024/2025 use 12; others harmless
+CSXS_VERSIONS = ("9", "10", "11", "12", "13", "14", "15")  # 2023 uses CSXS.11, 2024+ use 12+; extra keys are harmless
 
 
 def install_dir() -> Path:
@@ -54,5 +54,5 @@ def install() -> list[str]:
         with winreg.CreateKey(winreg.HKEY_CURRENT_USER, rf"Software\Adobe\CSXS.{v}") as k:
             winreg.SetValueEx(k, "PlayerDebugMode", 0, winreg.REG_SZ, "1")
     log.append("Allowed unsigned panels for your Windows user (PlayerDebugMode=1, CSXS 9-12)")
-    log.append("Now restart Premiere, then open Window > Extensions > Autostage Bridge.")
+    log.append("Now restart Premiere, then open Window > Extensions (Legacy on newer Premiere) > Autostage Bridge.")
     return log
