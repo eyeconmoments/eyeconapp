@@ -114,6 +114,8 @@ def test_colour_loop_with_fakes(monkeypatch):
             if expr.startswith("AS.saveProject"):
                 state["saves"] = state.get("saves", 0) + 1
                 return {"saved": True}
+            if expr.startswith("AS.targetAllVideo"):
+                return {"targeted": ["V1", "V2"]}
             raise AssertionError(expr)
     logs = []
     j = jobmod.Job(FakeBridge(), logs.append, lambda *a: None, threading.Event(),

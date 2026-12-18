@@ -88,6 +88,7 @@ class Summary:
     stabilised: int = 0
     warp_failed: list = field(default_factory=list)
     saved: bool = False
+    sweep: str | None = None      # final colour sweep result
     rendered: str | None = None   # None = not asked; otherwise what happened
     stopped: bool = False
     errors: list = field(default_factory=list)
@@ -115,7 +116,9 @@ class Job:
         self.do_render = do_render
         self.resume = resume          # a resume.load() state: pick up after a crash
         self.seq_name = None
-        self.only = None              # check-warp runs: only these (start, track) nests
+        self.only_colour = None       # sweep/check runs: only these (start, track) clips
+        self.only_warp = None
+        self.unlocked = []            # tracks this run unlocked (locked again at the end)
         self.live = {"phase": self._first_phase(), "after": None}
         self.summary = Summary()
         self.since_save = 0
@@ -169,18 +172,25 @@ class Job:
             c["tc"] = timecode(c["start"] - zero, fps)
         return clips
 
-    def colour(self, clips):
+    def colour(self, clips, sweeping: bool = False) -> list:
+        """Auto on each clip. `sweeping`: redoing clips the final sweep found uncoloured."""
         from . import classify, uiinspect
         from .colour import AutoClicker, ColourAbort, colour_clip
+        step = "2b. Final sweep" if sweeping else "2. Colour"
         targets = [c for c in clips if c["action"] in (classify.COLOUR, classify.COLOUR_WARP)]
-        for c in clips:
-            if c["action"] == classify.SKIP:
-                self.log(f"   skip  V{c['track']} {c['tc']}  {c['name']}  ({c['reason']})")
-        if self.max_clips:
-            targets = targets[:self.max_clips]
-            self.log(f"TEST MODE: colouring only the first {len(targets)} clips.")
+        if not sweeping:
+            for c in clips:
+                if c["action"] == classify.SKIP:
+                    self.log(f"   skip  V{c['track']} {c['tc']}  {c['name']}  ({c['reason']})")
+            if self.max_clips:
+                targets = targets[:self.max_clips]
+                self.log(f"TEST MODE: colouring only the first {len(targets)} clips.")
         total = len(targets)
-        self.log(f"Colour: {total} clips to Auto, in timeline order. Please don't touch the mouse.")
+        if not total:
+            return targets
+        self.log(f"{'Final sweep: re-colouring' if sweeping else 'Colour:'} {total} clips, in timeline order. "
+                 "Please don't touch the mouse.")
+        self.prepare_tracks()
         pid = premiere_proc.find_premiere()[0].pid
         clicker = AutoClicker(pid, self.log, background=self.background)
         if self.background:
@@ -190,12 +200,12 @@ class Job:
             uiinspect.bring_to_front(windows[0].hwnd)
         bg_fails = 0
         for n, c in enumerate(targets, start=1):
-            self.wait_if_paused("2. Colour", n - 1, total)
+            self.wait_if_paused(step, n - 1, total)
             if self.stop.is_set():
                 self.summary.stopped = True
                 self.log("Stopped by you.")
                 break
-            self.progress("2. Colour", n - 1, total, f"{c['tc']}  {c['name'][:50]}")
+            self.progress(step, n - 1, total, f"{c['tc']}  {c['name'][:50]}")
             t0 = time.time()
             try:
                 res = colour_clip(self.bridge, clicker, self.new_seq_id, c, _js)
@@ -206,7 +216,8 @@ class Job:
             except JsxError as e:
                 self.summary.colour_failed.append((c["name"], c["tc"], str(e)))
                 self.log(f"   FAIL  V{c['track']} {c['tc']}  {c['name']}: {e}")
-                self._done_clip(c)
+                if not sweeping:
+                    self._done_clip(c)
                 continue
             if self.background and n <= 3:
                 bg_fails = bg_fails + 1 if not res.ok else -99
@@ -224,11 +235,88 @@ class Job:
             else:
                 self.summary.colour_failed.append((c["name"], c["tc"], res.detail))
                 self.log(f"   CHECK V{c['track']} {c['tc']}  {c['name']}: {res.detail}")
-            self._done_clip(c)
+            if not sweeping:
+                self._done_clip(c)
             self.since_save += 1
             if self.since_save >= 10:
                 self.save(f"after {n} clips")
-        self.progress("2. Colour", min(n, total) if targets else 0, total)
+        self.progress(step, min(n, total), total)
+        return targets
+
+    def prepare_tracks(self):
+        """Target every video track (V1, V2, V3...) so Lumetri works on the clip we select,
+        whichever track it is on, and unlock locked tracks (locked again at the end)."""
+        r = self.bridge.call(f"AS.targetAllVideo({_js(self.new_seq_id)})", timeout=60) or {}
+        msg = f"   Video tracks targeted: {', '.join(r.get('targeted') or []) or 'none'}"
+        if r.get("failed"):
+            msg += f"; could NOT target {', '.join(r['failed'])}"
+        self.log(msg)
+        for t in r.get("unlocked") or []:
+            if t not in self.unlocked:
+                self.unlocked.append(t)
+                self.log(f"   {t} was locked: unlocked it for now (locked again at the end).")
+        if r.get("stillLocked"):
+            self.log(f"   WARNING: {', '.join(r['stillLocked'])} is locked and couldn't be unlocked - "
+                     "its clips can't be coloured. Unlock it in Premiere.")
+
+    def relock(self):
+        if self.unlocked:
+            import json
+            self.bridge.call(f"AS.relock({_js(self.new_seq_id)}, {json.dumps(self.unlocked)})", timeout=60)
+            self.log(f"   Locked {', '.join(self.unlocked)} again.")
+            self.unlocked = []
+
+    def uncoloured(self, scope: list) -> list:
+        """The clips in `scope` that have no Lumetri, or Lumetri still at its defaults."""
+        report = self.bridge.call(f"AS.colourReport({_js(self.new_seq_id)})", timeout=900) or []
+        by_key = {(r["track"], round(r["start"], 3)): r for r in report}
+        bad = []
+        for c in scope:
+            r = by_key.get((c["track"], round(c["start"], 3)))
+            if not r or not r.get("coloured"):
+                c["why"] = "no Lumetri" if not (r and r.get("hasLumetri")) else "Lumetri not on Auto"
+                bad.append(c)
+        return bad
+
+    def _reconcile(self, redone: list, still: list):
+        """The hand-check list is what is still wrong now: drop redone clips that are fine,
+        and list each one still uncoloured exactly once."""
+        key = lambda c: (c["name"], c["tc"])  # noqa: E731
+        redone_keys, still_keys = {key(c) for c in redone}, {key(c) for c in still}
+        kept, seen = [], set()
+        for f in self.summary.colour_failed:
+            k = (f[0], f[1])
+            if (k not in redone_keys or k in still_keys) and k not in seen:
+                kept.append(f)
+                seen.add(k)
+        for c in still:
+            if key(c) not in seen:
+                kept.append((c["name"], c["tc"], f"still not coloured after the sweep ({c['why']})"))
+                seen.add(key(c))
+        self.summary.colour_failed = kept
+
+    def sweep_colour(self, scope: list):
+        """Final sweep: read back every clip, redo any that aren't coloured, check again."""
+        from . import classify
+        scope = [c for c in scope if c["action"] in (classify.COLOUR, classify.COLOUR_WARP)]
+        if not scope or self.stop.is_set():
+            return
+        self.progress("2b. Final sweep", 0, 1, "checking every clip on every track")
+        self.log(f"Final sweep: checking all {len(scope)} clips on every track are coloured...")
+        bad = self.uncoloured(scope)
+        if not bad:
+            self.summary.sweep = f"all {len(scope)} clips coloured"
+            self.log(f"   All {len(scope)} clips are coloured.")
+            return
+        for c in bad:
+            self.log(f"   NOT COLOURED  V{c['track']} {c['tc']}  {c['name']}  ({c['why']})")
+        self.colour(bad, sweeping=True)
+        still = self.uncoloured(bad)
+        fixed = len(bad) - len(still)
+        self._reconcile(bad, still)
+        self.summary.sweep = (f"{len(bad)} of {len(scope)} clips weren't coloured; fixed {fixed}"
+                              + (f", {len(still)} still need a hand check" if still else ""))
+        self.log(f"   Final sweep: {self.summary.sweep}.")
 
     def warp(self, clips):
         from . import classify, uiinspect
@@ -315,28 +403,22 @@ class Job:
         self.do_colour = bool(st.get("do_colour"))
         self.do_warp = bool(st.get("do_warp"))
         self.do_render = bool(st.get("do_render"))
-        self.only = st.get("only")
+        self.only_colour = st.get("only_colour")
+        self.only_warp = st.get("only_warp", st.get("only"))
         self.live = {"phase": st["phase"], "after": st.get("after"),
                      "after_tc": st.get("after_tc"), "after_name": st.get("after_name")}
         self.log(f"   opened '{info['name']}'. Carrying on with {PHASE_TEXT[st['phase']]}"
                  + (f" after {st.get('after_tc')}." if st.get("after") else " from the start of it."))
         return True
 
-    def check_warp(self, ask) -> Summary | None:
-        """Find nests on the open sequence whose Warp isn't analysed (or that have no Warp),
-        then, if `ask(message)` says yes, redo them one at a time."""
+    def warp_findings(self, clips: list) -> tuple[list, str]:
+        """Nests whose Warp isn't analysed, is missing, doubled or not on Position.
+        Returns (nests to redo, one-paragraph description)."""
         from . import classify
         from .warp import DONE_COUNTER, WARP_POSITION, num
-        info = self.bridge.call("AS.activeInfo()", timeout=20)
-        if not info:
-            self.log("No sequence is open in Premiere's timeline.")
-            return None
-        self.new_seq_id, self.seq_name = info["id"], info["name"]
-        self.summary.new_sequence = info["name"] + " (Warp check)"
-        self.log(f"Checking Warp on every nest of '{info['name']}'...")
-        self.progress("Checking Warp", 0, 1, "reading the timeline")
-        clips = self.list_clips()
         nests = [c for c in clips if c["action"] == classify.COLOUR_WARP]
+        if not nests:
+            return [], "no nests"
         report = self.bridge.call(f"AS.warpReport({_js(self.new_seq_id)})", timeout=600) or []
         by_key = {(w["track"], round(w["start"], 3)): w for w in report}
         no_warp, not_done, doubled, wrong_method, counters = [], [], [], [], {}
@@ -359,37 +441,101 @@ class Job:
         self.log(f"   {len(nests)} nests: {ok} analysed OK, {len(not_done)} with Warp NOT analysed, "
                  f"{len(no_warp)} with no Warp, {len(doubled)} with Warp twice, "
                  f"{len(wrong_method)} not on Method: Position.")
-        self.log("   (Warp status numbers seen: " + ", ".join(
-            f"{k}: {v}" for k, v in sorted(counters.items(), key=lambda kv: str(kv[0]))) +
-            f"  -  {DONE_COUNTER} means finished)")
+        if counters:
+            self.log("   (Warp status numbers seen: " + ", ".join(
+                f"{k}: {v}" for k, v in sorted(counters.items(), key=lambda kv: str(kv[0]))) +
+                f"  -  {DONE_COUNTER} means finished)")
         for label, group in (("NOT ANALYSED", not_done), ("NO WARP", no_warp),
                              ("WARP TWICE", doubled), ("NOT POSITION", wrong_method)):
             for c in group:
                 extra = f"  (status {c['warp'].get('counter')})" if c.get("warp") else ""
                 self.log(f"   {label:12} V{c['track']} {c['tc']}  {c['name']}{extra}")
         todo = sorted(not_done + no_warp + doubled + wrong_method, key=lambda c: (c["start"], c["track"]))
+        text = (f"{len(not_done)} nests have Warp but it isn't analysed\n"
+                f"{len(no_warp)} nests have no Warp at all\n"
+                f"{len(doubled) + len(wrong_method)} have Warp twice or not on Position")
+        return todo, text
+
+    def _open_active(self, what: str):
+        info = self.bridge.call("AS.activeInfo()", timeout=20)
+        if not info:
+            self.log("No sequence is open in Premiere's timeline.")
+            return None
+        self.new_seq_id, self.seq_name = info["id"], info["name"]
+        self.summary.new_sequence = f"{info['name']} ({what})"
+        return info
+
+    def check_warp(self, ask) -> Summary | None:
+        """Find nests on the open sequence whose Warp isn't analysed (or that have no Warp),
+        then, if `ask(message)` says yes, redo them one at a time."""
+        info = self._open_active("Warp check")
+        if not info:
+            return None
+        self.log(f"Checking Warp on every nest of '{info['name']}'...")
+        self.progress("Checking Warp", 0, 1, "reading the timeline")
+        todo, text = self.warp_findings(self.list_clips())
         self.progress("Checking Warp", 1, 1)
         if not todo:
             self.log("All nests are stabilised and analysed. Nothing to do.")
             return self.summary
-        if not ask(f"On '{info['name']}':\n\n"
-                   f"{len(not_done)} nests have Warp but it isn't analysed\n"
-                   f"{len(no_warp)} nests have no Warp at all\n"
-                   f"{len(doubled) + len(wrong_method)} have Warp twice or not on Position\n\n"
+        if not ask(f"On '{info['name']}':\n\n{text}\n\n"
                    f"Redo Warp on these {len(todo)} nests now, one at a time (fresh Warp, Method: Position), "
                    "and save?\n\nThe list is in the log."):
             self.log("Left as it is.")
             return self.summary
-        self.do_colour, self.do_warp, self.do_render = False, True, False
-        self.only = [[c["start"], c["track"]] for c in todo]
-        self.live = {"phase": "warp", "after": None}
+        return self._fix(colour=[], nests=todo, why="end of Warp check")
+
+    def final_sweep(self, ask) -> Summary | None:
+        """Check every clip on every track of the open sequence: coloured? nests analysed?
+        Then, if `ask(message)` says yes, fix what isn't."""
+        from . import classify
+        info = self._open_active("final sweep")
+        if not info:
+            return None
+        self.log(f"Final sweep of '{info['name']}': checking colour on every clip of every track, "
+                 "and Warp on every nest...")
+        self.progress("Final sweep", 0, 1, "reading the timeline")
+        clips = self.list_clips()
+        scope = [c for c in clips if c["action"] in (classify.COLOUR, classify.COLOUR_WARP)]
+        bad = self.uncoloured(scope)
+        self.log(f"   Colour: {len(scope) - len(bad)} of {len(scope)} clips coloured, {len(bad)} not.")
+        for c in bad:
+            self.log(f"   NOT COLOURED  V{c['track']} {c['tc']}  {c['name']}  ({c['why']})")
+        todo, text = self.warp_findings(clips)
+        self.progress("Final sweep", 1, 1)
+        if not bad and not todo:
+            self.summary.sweep = f"all {len(scope)} clips coloured, all nests analysed"
+            self.log("Everything is coloured and every nest is stabilised and analysed. Nothing to do.")
+            return self.summary
+        if not ask(f"On '{info['name']}':\n\n"
+                   f"{len(bad)} clips aren't coloured\n{text}\n\n"
+                   f"Fix them now (Auto on {len(bad)} clips, then Warp on {len(todo)} nests, one at a time) "
+                   "and save?\n\nThe list is in the log."):
+            self.log("Left as it is.")
+            return self.summary
+        return self._fix(colour=bad, nests=todo, why="end of final sweep")
+
+    def _fix(self, colour: list, nests: list, why: str) -> Summary:
+        """Redo just these clips / nests (resumable after a crash)."""
+        self.do_colour, self.do_warp, self.do_render = bool(colour), bool(nests), False
+        self.only_colour = [[c["start"], c["track"]] for c in colour]
+        self.only_warp = [[c["start"], c["track"]] for c in nests]
+        self.live = {"phase": self._first_phase(), "after": None}
         self._write_state()
-        self.warp(todo)
+        if colour:
+            self.colour(colour, sweeping=True)
+            still = self.uncoloured(colour) if not self.stop.is_set() else []
+            self.summary.sweep = (f"re-coloured {len(colour) - len(still)} of {len(colour)} clips"
+                                  + (f", {len(still)} still need a hand check" if still else ""))
+            self._reconcile(colour, still)
+        if nests and not self.stop.is_set():
+            self.warp(nests)
+        self.relock()
         if self.stop.is_set():
             self.summary.stopped = True
         else:
             self.live = {"phase": "done", "after": None}
-        self.save("end of Warp check")
+        self.save(why)
         return self.summary
 
     def wait_if_paused(self, step: str, done: int, total: int):
@@ -425,7 +571,7 @@ class Job:
         from . import resume
         st = dict(self.live, seq_id=self.new_seq_id, seq_name=self.seq_name,
                   do_colour=self.do_colour, do_warp=self.do_warp, do_render=self.do_render,
-                  background=self.background, only=self.only)
+                  background=self.background, only_colour=self.only_colour, only_warp=self.only_warp)
         resume.write(st)
 
     # -- run -------------------------------------------------------------
@@ -450,13 +596,17 @@ class Job:
             phase = self.live["phase"]
             need = (self.do_colour and phase == "colour") or (self.do_warp and phase in ("colour", "warp"))
             clips = self.list_clips() if need else []
-            if self.only is not None:
-                keep = {(round(a, 3), int(b)) for a, b in self.only}
-                clips = [c for c in clips if (round(c["start"], 3), c["track"]) in keep]
+            colour_clips, warp_clips = _only(clips, self.only_colour), _only(clips, self.only_warp)
             if self.do_colour and phase == "colour" and not self.stop.is_set():
-                self.colour(after_filter(clips, after))
+                if self.only_colour is not None:       # resuming a sweep: just redo those clips
+                    self.colour(after_filter(colour_clips, after), sweeping=True)
+                else:
+                    done = self.colour(after_filter(colour_clips, after))
+                    # final sweep: the whole scope (all clips, or just the test clips)
+                    self.sweep_colour(done if self.max_clips else colour_clips)
             if self.do_warp and phase in ("colour", "warp") and not self.stop.is_set():
-                self.warp(after_filter(clips, after) if phase == "warp" else clips)
+                self.warp(after_filter(warp_clips, after) if phase == "warp" else warp_clips)
+            self.relock()
             if self.stop.is_set():
                 self.summary.stopped = True
             else:
@@ -472,6 +622,13 @@ class Job:
             self.summary.errors.append(str(e))
             self.log(f"ERROR from Premiere: {e}")
         return self.summary
+
+
+def _only(clips: list, keys) -> list:
+    if keys is None:
+        return clips
+    keep = {(round(float(a), 3), int(b)) for a, b in keys}
+    return [c for c in clips if (round(c["start"], 3), c["track"]) in keep]
 
 
 def _js(s: str) -> str:
@@ -495,6 +652,8 @@ def format_summary(s: Summary) -> list[str]:
         lines.append("Clips needing a manual check: none")
     for e in s.errors:
         lines.append(f"Problem: {e}")
+    if s.sweep:
+        lines.append(f"Final sweep:      {s.sweep}")
     if s.rendered is not None:
         lines.append(f"Render In to Out: {s.rendered}")
     lines.append("Project saved." if s.saved else "Project NOT saved.")

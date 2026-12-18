@@ -30,6 +30,7 @@ def fake_premiere(monkeypatch):
 class Bridge:
     def __init__(self, clips, report=None):
         self.clips, self.report, self.saves = clips, report or [], 0
+        self.uncoloured = set()
 
     def call(self, expr, timeout=0):
         if expr.startswith("AS.listClips"):
@@ -43,6 +44,17 @@ class Bridge:
             return {"id": "S9", "name": "Stage 9 X", "playhead": 0}
         if expr.startswith("AS.warpReport"):
             return self.report
+        if expr.startswith("AS.targetAllVideo"):
+            self.targeted = True
+            return {"targeted": ["V1", "V2", "V3"], "unlocked": ["V3"]}
+        if expr.startswith("AS.relock"):
+            self.relocked = expr
+            return True
+        if expr.startswith("AS.colourReport"):
+            self.reports = getattr(self, "reports", 0) + 1
+            return [dict(track=c["track"], index=c["index"], name=c["name"], start=c["start"],
+                         hasLumetri=c["name"] not in self.uncoloured, coloured=c["name"] not in self.uncoloured)
+                    for c in self.clips]
         raise AssertionError(expr)
 
 
@@ -121,3 +133,62 @@ def test_check_warp_finds_unanalysed_and_missing(fake_premiere):
     j = make_job(Bridge(clips, report))
     j.check_warp(lambda m: False)
     assert done == []
+
+
+def fake_colour(monkeypatch, bridge, fail=(), lost_once=()):
+    """lost_once: clips whose first Auto 'works' but isn't there when read back (like V3 untargeted)."""
+    from app import colour
+    calls = []
+
+    def go(b, clicker, seq_id, clip, js):
+        calls.append(clip["name"])
+        ok = clip["name"] not in fail
+        if ok:
+            bridge.uncoloured.discard(clip["name"])
+        if clip["name"] in lost_once and calls.count(clip["name"]) == 1:
+            bridge.uncoloured.add(clip["name"])
+        return type("R", (), {"ok": ok, "attempts": 1, "detail": "ok" if ok else "no change"})()
+    monkeypatch.setattr(colour, "colour_clip", go)
+    monkeypatch.setattr(colour, "AutoClicker", lambda *a, **k: None)
+    return calls
+
+
+def media(n, track=1):
+    return [dict(track=track, index=i, name=f"V{track} clip {i}", start=float(i * 2), end=float(i * 2 + 2),
+                 piName="x", mediaPath="D:/x.mov", components=[]) for i in range(n)]
+
+
+def test_run_ends_colour_with_a_sweep_that_redoes_missed_clips(fake_premiere, monkeypatch):
+    b = Bridge(media(4, 1) + media(3, 3))
+    calls = fake_colour(monkeypatch, b, lost_once={"V3 clip 1"})
+    j = make_job(b, do_colour=True, do_warp=False,
+                 continue_from={"id": "S9", "name": "Stage 9 X", "playhead": 0})
+    s = j.run()
+    assert b.targeted and "V3" in b.relocked
+    assert calls.count("V3 clip 1") == 2              # done again by the sweep
+    assert s.sweep.startswith("1 of 7 clips weren't coloured; fixed 1")
+    assert not s.colour_failed
+    assert "Final sweep:      1 of 7" in "\n".join(jobmod.format_summary(s))
+
+
+def test_final_sweep_button_fixes_colour_and_warp(fake_premiere, monkeypatch):
+    _, warped = fake_premiere
+    clips = media(3, 1) + [dict(track=2, index=0, name="Nested Sequence 0", start=1.0, end=3.0,
+                                piName="n", isSequence=True, mediaPath="", components=[])]
+    b = Bridge(clips, report=[dict(track=2, index=0, name="Nested Sequence 0", start=1.0, count=1, counter=104,
+                                   method=0)])
+    b.uncoloured = {"V1 clip 2"}
+    calls = fake_colour(monkeypatch, b)
+    asked = []
+    s = make_job(b).final_sweep(lambda m: asked.append(m) or True)
+    assert "1 clips aren't coloured" in asked[0] and "1 nests have Warp but it isn't analysed" in asked[0]
+    assert calls == ["V1 clip 2"] and warped == ["Nested Sequence 0"]
+    assert s.sweep.startswith("re-coloured 1 of 1") and not resume.resumable(resume.load())
+
+
+def test_final_sweep_keeps_failures_for_hand_check(fake_premiere, monkeypatch):
+    b = Bridge(media(2, 3))
+    b.uncoloured = {"V3 clip 0"}
+    fake_colour(monkeypatch, b, fail={"V3 clip 0"})
+    s = make_job(b).final_sweep(lambda m: True)
+    assert [f[0] for f in s.colour_failed] == ["V3 clip 0"]

@@ -450,6 +450,8 @@ AS.prepareColour = function (seqId, t, i, name, start) {
     var comps = AS.lumetriComponents(ti);
     if (comps.length === 0) { throw new Error('Lumetri Color was added but does not show on the clip.'); }
     r.lumetriCount = comps.length;
+    // Lumetri edits the selected clip only if its track is targeted (V3 untargeted = Auto lands elsewhere).
+    AS.safe(function () { seq.videoTracks[t - 1].setTargeted(true, true); }, null);
     var sel = seq.getSelection();
     for (var s = 0; s < sel.length; s++) { AS.safe(function () { sel[s].setSelected(false, false); }, null); }
     ti.setSelected(true, true);
@@ -684,6 +686,67 @@ AS.warpReport = function (seqId) {
             out.push({ track: t + 1, index: c, name: ti.name, start: ti.start.seconds,
                        count: comps.length, counter: w.AnalysisStatusCounter,
                        method: w.Method, result: w.Result });
+        }
+    }
+    return out;
+};
+
+/* ---------------------------------------------------------------------------
+ * Colour: target every video track; final sweep report.
+ * ------------------------------------------------------------------------- */
+/* Target every video track (V1, V2, V3...) and unlock locked ones. Returns what it did. */
+AS.targetAllVideo = function (seqId) {
+    var seq = AS.findSequenceById(seqId);
+    if (!seq) { throw new Error('Sequence not found.'); }
+    var r = { tracks: seq.videoTracks.numTracks, targeted: [], failed: [], unlocked: [], stillLocked: [] };
+    for (var t = 0; t < seq.videoTracks.numTracks; t++) {
+        var tr = seq.videoTracks[t];
+        var ok = AS.safe(function () { tr.setTargeted(true, true); return tr.isTargeted(); }, false);
+        (ok ? r.targeted : r.failed).push('V' + (t + 1));
+        if (AS.safe(function () { return tr.isLocked(); }, false)) {
+            AS.safe(function () { tr.setLocked(false); }, null);
+            (AS.safe(function () { return tr.isLocked(); }, true) ? r.stillLocked : r.unlocked).push('V' + (t + 1));
+        }
+    }
+    return r;
+};
+
+AS.relock = function (seqId, names) {
+    var seq = AS.findSequenceById(seqId);
+    for (var k = 0; k < names.length; k++) {
+        var t = Number(String(names[k]).replace('V', '')) - 1;
+        AS.safe(function () { seq.videoTracks[t].setLocked(true); }, null);
+    }
+    return true;
+};
+
+AS.isDefaultBasic = function (values) {
+    for (var n in AS.BASIC_DEFAULTS) {
+        if (AS.BASIC_DEFAULTS.hasOwnProperty(n) && values.hasOwnProperty(n) && values[n] !== null &&
+                Math.abs(values[n] - AS.BASIC_DEFAULTS[n]) > 0.01) { return false; }
+    }
+    return true;
+};
+
+/* For every clip on every video track: has it got Lumetri, and has Auto been applied? */
+AS.colourReport = function (seqId) {
+    var seq = AS.findSequenceById(seqId);
+    if (!seq) { throw new Error('Sequence not found.'); }
+    var out = [];
+    for (var t = 0; t < seq.videoTracks.numTracks; t++) {
+        var track = seq.videoTracks[t];
+        for (var c = 0; c < track.clips.numItems; c++) {
+            var ti = track.clips[c];
+            var comps = AS.lumetriComponents(ti);
+            var e = { track: t + 1, index: c, name: ti.name, start: ti.start.seconds,
+                      hasLumetri: comps.length > 0, autoPressed: false, changed: false };
+            if (comps.length) {
+                var l = AS.readLumetri(comps[0]);
+                e.changed = !AS.isDefaultBasic(l.values);
+                e.autoPressed = /mAutoTonePressed"?\s*:\s*true/.test(String(l.analytics || ''));
+            }
+            e.coloured = e.hasLumetri && (e.changed || e.autoPressed);
+            out.push(e);
         }
     }
     return out;

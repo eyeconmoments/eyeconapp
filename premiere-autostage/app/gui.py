@@ -90,8 +90,10 @@ class App:
         self.btn_stop.pack(side="left", padx=6)
         self.btn_resume = ttk.Button(run, text="Resume where it stopped", command=self.resume_job, state="disabled")
         self.btn_resume.pack(side="left", padx=(12, 0))
+        self.btn_sweep = ttk.Button(run, text="Final sweep (colour + Warp)", command=self.final_sweep)
+        self.btn_sweep.pack(side="left", padx=6)
         self.btn_check = ttk.Button(run, text="Check Warp analysis", command=self.check_warp)
-        self.btn_check.pack(side="left", padx=6)
+        self.btn_check.pack(side="left")
         self.status = tk.StringVar(value="Starting...")
         ttk.Label(run, textvariable=self.status).pack(side="left", padx=10)
 
@@ -121,7 +123,7 @@ class App:
         ttk.Button(tools, text="Copy log", command=self.copy_log).pack(side="right", padx=6)
 
         self.busy_buttons = (self.btn_start, self.btn_refresh, self.btn_install, self.btn_diag, self.btn_warp,
-                             self.btn_check)
+                             self.btn_check, self.btn_sweep)
         self.resume_ok = False
         self.update_resume_button(announce=True)
         root.after(100, self.pump)
@@ -416,6 +418,15 @@ class App:
             return
         self._run_job_with(dict(check=True), "Checking Warp")
 
+    def final_sweep(self):
+        if not messagebox.askyesno(
+                "Autostage",
+                "Final sweep of the sequence open in Premiere now?\n\n"
+                "It checks every clip on every track (V1, V2, V3...) has Auto colour, and every nest "
+                "has an analysed Warp. It lists what's missing in the log, then asks you before fixing it."):
+            return
+        self._run_job_with(dict(sweep=True), "Final sweep")
+
     def ask_from_worker(self, message: str) -> bool:
         done, answer = threading.Event(), []
 
@@ -448,12 +459,18 @@ class App:
                       background=opts.get("background", self.background.get()), resume=opts.get("resume"))
             self.job_running = True
             try:
-                summary = job.check_warp(self.ask_from_worker) if opts.get("check") else job.run()
+                if opts.get("sweep"):
+                    summary = job.final_sweep(self.ask_from_worker)
+                elif opts.get("check"):
+                    summary = job.check_warp(self.ask_from_worker)
+                else:
+                    summary = job.run()
             finally:
                 self.job_running = False
                 self.ui(lambda: self.root.title(self.base_title))
             if summary is not None and (summary.stabilised or summary.warp_failed or summary.coloured
-                                        or summary.errors or summary.rendered or opts.get("resume")):
+                                        or summary.errors or summary.rendered or summary.sweep
+                                        or opts.get("resume")):
                 for line in format_summary(summary):
                     self.log(line)
             self.ui(lambda: self.status.set(f"{label}: finished."))
