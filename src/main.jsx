@@ -24535,7 +24535,7 @@ Eyecon Moments
         <div className="px-4 py-4 max-w-2xl mx-auto">
           <div className="flex items-center justify-between mb-4">
             <h2 className={`text-lg font-bold ${darkMode ? 'text-white' : 'text-gray-900'}`}>📝 Student Work Logs</h2>
-            <button onClick={() => { setBuildReportStudentId(studentLogFilterId || ''); setBuildReportEmail(''); setBuildReportBlurb(''); setShowBuildReport(true); }}
+            <button onClick={() => { setBuildReportStudentId(studentLogFilterId || ''); setBuildReportEmail((() => { try { return localStorage.getItem('eyecon_report_email') || ''; } catch(_) { return ''; } })()); setBuildReportBlurb(''); setShowBuildReport(true); }}
               className="px-3 py-1.5 rounded-lg text-sm font-semibold text-white bg-indigo-600 hover:bg-indigo-700">
               Build Report
             </button>
@@ -24690,6 +24690,7 @@ Eyecon Moments
               '— Eyecon Moments',
             ].filter(line => line !== undefined && !(line === '' && !buildReportBlurb.trim() && allLogs.length === 0)).join('\n');
 
+            try { localStorage.setItem('eyecon_report_email', buildReportEmail.trim()); } catch(_) {}
             openGmail(buildReportEmail.trim(), `Work Experience Report — ${student.name}`, body);
           };
           return (
