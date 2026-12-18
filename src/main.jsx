@@ -1702,6 +1702,10 @@ function EyeconMoments() {
   const [studentLogFilterId, setStudentLogFilterId] = useState('');
   const [studentLogFilterFrom, setStudentLogFilterFrom] = useState('');
   const [studentLogFilterTo, setStudentLogFilterTo] = useState('');
+  const [showBuildReport, setShowBuildReport] = useState(false);
+  const [buildReportStudentId, setBuildReportStudentId] = useState('');
+  const [buildReportEmail, setBuildReportEmail] = useState('');
+  const [buildReportBlurb, setBuildReportBlurb] = useState('');
   const [shareTokens, setShareTokens] = useState([]);
   const [shareTokensLoaded, setShareTokensLoaded] = useState(false);
   const logActivity = (action, jobName = '', details = '') => {
@@ -24529,7 +24533,13 @@ Eyecon Moments
       <div className={`min-h-screen ${darkMode ? 'bg-gray-900' : 'bg-gray-50'}`}>
         {NavBar()}
         <div className="px-4 py-4 max-w-2xl mx-auto">
-          <h2 className={`text-lg font-bold mb-4 ${darkMode ? 'text-white' : 'text-gray-900'}`}>📝 Student Work Logs</h2>
+          <div className="flex items-center justify-between mb-4">
+            <h2 className={`text-lg font-bold ${darkMode ? 'text-white' : 'text-gray-900'}`}>📝 Student Work Logs</h2>
+            <button onClick={() => { setBuildReportStudentId(studentLogFilterId || ''); setBuildReportEmail((() => { try { return localStorage.getItem('eyecon_report_email') || 'Shamim.Razaq@blackburn.ac.uk'; } catch(_) { return 'Shamim.Razaq@blackburn.ac.uk'; } })());setBuildReportBlurb(''); setShowBuildReport(true); }}
+              className="px-3 py-1.5 rounded-lg text-sm font-semibold text-white bg-indigo-600 hover:bg-indigo-700">
+              Build Report
+            </button>
+          </div>
 
           {/* Filters */}
           <div className={`p-3 rounded-xl mb-4 flex flex-col gap-2 ${darkMode ? 'bg-gray-800' : 'bg-white border border-gray-200'}`}>
@@ -24641,6 +24651,94 @@ Eyecon Moments
             );
           })()}
         </div>
+
+        {/* Build Report modal */}
+        {showBuildReport && (() => {
+          const students = employees.filter(e => e.role === 'student');
+          const TARGET_HOURS = 30;
+          const handleSend = () => {
+            const studentId = buildReportStudentId ? Number(buildReportStudentId) : null;
+            const student = students.find(s => s.id === studentId);
+            if (!student) return;
+            const loggedHours = timeEntries
+              .filter(e => e.employeeId === student.id && e.hoursWorked)
+              .reduce((acc, e) => acc + e.hoursWorked, 0);
+            const roundedHours = Math.round(loggedHours * 10) / 10;
+
+            // Build daily log entries
+            const wlogItems = studentWorkLogs
+              .filter(l => l.employeeId === student.id)
+              .map(l => ({ date: l.workDate, text: l.workDescription, sortKey: l.workDate + (l.createdAt || '') }));
+            const clockItems = timeEntries
+              .filter(e => e.employeeId === student.id && e.clockOut && e.progressNote)
+              .map(e => ({ date: e.clockIn.toISOString().split('T')[0], text: e.progressNote, sortKey: e.clockIn.toISOString() }));
+            const allLogs = [...wlogItems, ...clockItems].sort((a, b) => a.date.localeCompare(b.date));
+
+            const logsText = allLogs.length
+              ? allLogs.map(l => `${l.date}: ${l.text}`).join('\n')
+              : '(No daily logs recorded)';
+
+            const body = [
+              `Work Experience Report — ${student.name}`,
+              '',
+              buildReportBlurb.trim() ? `Overview:\n${buildReportBlurb.trim()}` : '',
+              `Hours completed: ${roundedHours} / ${TARGET_HOURS} hours`,
+              '',
+              'Daily log:',
+              logsText,
+              '',
+              '— Eyecon Moments',
+            ].filter(line => line !== undefined && !(line === '' && !buildReportBlurb.trim() && allLogs.length === 0)).join('\n');
+
+            try { localStorage.setItem('eyecon_report_email', buildReportEmail.trim()); } catch(_) {}
+            openGmail(buildReportEmail.trim(), `Work Experience Report — ${student.name}`, body);
+          };
+          return (
+            <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50">
+              <div className={`w-full max-w-md rounded-2xl shadow-xl p-6 ${darkMode ? 'bg-gray-800' : 'bg-white'}`}>
+                <h3 className={`text-base font-bold mb-4 ${darkMode ? 'text-white' : 'text-gray-900'}`}>📋 Build Report</h3>
+                <div className="space-y-3">
+                  <div>
+                    <label className={`block text-xs font-medium mb-1 ${darkMode ? 'text-gray-300' : 'text-gray-700'}`}>Student</label>
+                    <select value={buildReportStudentId} onChange={e => setBuildReportStudentId(e.target.value)}
+                      className={`w-full px-3 py-2 rounded-lg border text-sm ${darkMode ? 'bg-gray-700 border-gray-600 text-white' : 'bg-white border-gray-300 text-gray-900'}`}>
+                      <option value="">Select student…</option>
+                      {students.map(s => <option key={s.id} value={String(s.id)}>{s.name}</option>)}
+                    </select>
+                  </div>
+                  {buildReportStudentId && (() => {
+                    const sid = Number(buildReportStudentId);
+                    const hrs = Math.round(timeEntries.filter(e => e.employeeId === sid && e.hoursWorked).reduce((a, e) => a + e.hoursWorked, 0) * 10) / 10;
+                    return <p className={`text-xs ${darkMode ? 'text-indigo-300' : 'text-indigo-600'}`}>Hours logged: {hrs} / {TARGET_HOURS}</p>;
+                  })()}
+                  <div>
+                    <label className={`block text-xs font-medium mb-1 ${darkMode ? 'text-gray-300' : 'text-gray-700'}`}>Recipient email</label>
+                    <input type="email" value={buildReportEmail} onChange={e => setBuildReportEmail(e.target.value)}
+                      placeholder="e.g. shomim.razak@college.ac.uk"
+                      className={`w-full px-3 py-2 rounded-lg border text-sm ${darkMode ? 'bg-gray-700 border-gray-600 text-white' : 'bg-white border-gray-300 text-gray-900'}`} />
+                  </div>
+                  <div>
+                    <label className={`block text-xs font-medium mb-1 ${darkMode ? 'text-gray-300' : 'text-gray-700'}`}>How did they do? (optional blurb)</label>
+                    <textarea value={buildReportBlurb} onChange={e => setBuildReportBlurb(e.target.value)}
+                      rows={4} placeholder="e.g. Showed great initiative and worked well with the team…"
+                      className={`w-full px-3 py-2 rounded-lg border text-sm resize-none ${darkMode ? 'bg-gray-700 border-gray-600 text-white' : 'bg-white border-gray-300 text-gray-900'}`} />
+                  </div>
+                </div>
+                <div className="flex gap-3 mt-5">
+                  <button onClick={handleSend}
+                    disabled={!buildReportStudentId || !buildReportEmail.trim()}
+                    className="flex-1 py-2 rounded-lg text-sm font-semibold text-white bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 disabled:cursor-not-allowed">
+                    Open in Gmail
+                  </button>
+                  <button onClick={() => setShowBuildReport(false)}
+                    className={`px-4 py-2 rounded-lg text-sm font-semibold ${darkMode ? 'bg-gray-700 text-gray-200 hover:bg-gray-600' : 'bg-gray-100 text-gray-700 hover:bg-gray-200'}`}>
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
       </div>
     );
   }
