@@ -9,7 +9,7 @@ from pathlib import Path
 APP_NAME = "PremiereAutostage"
 from .build_info import BUILD as _BUILD
 
-APP_VERSION = f"0.5.0 build {_BUILD} (Stage 4 test: render)"
+APP_VERSION = f"0.6.0 build {_BUILD} (resume + Warp check)"
 
 
 def resource_dir() -> Path:

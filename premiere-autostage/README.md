@@ -17,6 +17,7 @@ A Windows tool that runs next to Adobe Premiere Pro 2023 (v23) or newer and, on 
 | 2 | Lumetri Auto on every clip, with read-back check and retries | tested |
 | 3 | Warp Stabilizer on nests, one at a time; finished = Warp's AnalysisStatusCounter reaches 408 (104 analysing, 305 stabilising) with no Analyzing text and CPU settled | tested on 5 nests |
 | 4 | Render In to Out at the end: In at the start, Out at the end of the whole sequence (set by script and read back), then Sequence > Render In to Out from the menu; waits for Premiere's rendering window to close, then saves. Tick box, on by default; skipped if you press Stop | ready to test |
+| 5 | **Resume where it stopped**: every save also records how far the run got (`%APPDATA%\PremiereAutostage\last_run.json`). After a crash, reopen the project and press Resume; it carries on from the last save (a few clips may be redone), through colour, Warp and render. Also works after Stop. **Check Warp analysis**: on the sequence open now, lists nests whose Warp isn't analysed (status not 408), nests with no Warp, Warp twice or not on Position, then asks before redoing them one at a time | ready to test |
 | 4 | Saving, Stop button, colour/warp/both option, summary | |
 
 ---

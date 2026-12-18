@@ -37,6 +37,7 @@ ERROR_RE = re.compile(r"dimensions to match|stabili[sz]ation failed|analysis fai
 MIN_SECONDS = 8
 CPU_MARGIN = 10.0        # percentage points above the pre-Warp baseline that still counts as idle
 QUIET_SAMPLES = 5        # ~1 s each
+WARP_POSITION = 0        # Method: Position
 DONE_COUNTER = 408       # AnalysisStatusCounter when analysis + stabilising are finished
 
 
@@ -148,3 +149,11 @@ def clean_up_failed(bridge, args: str, log):
             log("      removed the failed Warp Stabilizer, clip is clean")
     except Exception as e:
         log(f"      could not remove the failed Warp ({e}) - please delete it by hand")
+
+
+def num(v):
+    """A Warp property value as a number (it can arrive as 408, 408.0 or "408"), or None."""
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return None

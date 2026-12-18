@@ -97,7 +97,8 @@ class Job:
     def __init__(self, bridge: Bridge, log, progress, stop: threading.Event,
                  source: StageChoice, new_name: str, do_colour: bool, do_warp: bool,
                  max_clips: int = 0, pause: threading.Event | None = None, background: bool = False,
-                 continue_from: dict | None = None, do_render: bool = False):
+                 continue_from: dict | None = None, do_render: bool = False,
+                 resume: dict | None = None):
         self.bridge = bridge
         self.log = log
         self.progress = progress  # progress(step_text, done, total)
@@ -112,6 +113,10 @@ class Job:
         # {"id", "name", "playhead"}: work on the open sequence from the playhead, no new stage
         self.continue_from = continue_from
         self.do_render = do_render
+        self.resume = resume          # a resume.load() state: pick up after a crash
+        self.seq_name = None
+        self.only = None              # check-warp runs: only these (start, track) nests
+        self.live = {"phase": self._first_phase(), "after": None}
         self.summary = Summary()
         self.since_save = 0
 
@@ -143,6 +148,7 @@ class Job:
                      "and open in the timeline. The original is untouched.")
         self.summary.new_sequence = r.get("newName")
         self.new_seq_id = r.get("newId")
+        self.seq_name = r.get("newName")
         self.progress("1. Making the new stage", 1, 1)
         return not problems
 
@@ -200,6 +206,7 @@ class Job:
             except JsxError as e:
                 self.summary.colour_failed.append((c["name"], c["tc"], str(e)))
                 self.log(f"   FAIL  V{c['track']} {c['tc']}  {c['name']}: {e}")
+                self._done_clip(c)
                 continue
             if self.background and n <= 3:
                 bg_fails = bg_fails + 1 if not res.ok else -99
@@ -217,6 +224,7 @@ class Job:
             else:
                 self.summary.colour_failed.append((c["name"], c["tc"], res.detail))
                 self.log(f"   CHECK V{c['track']} {c['tc']}  {c['name']}: {res.detail}")
+            self._done_clip(c)
             self.since_save += 1
             if self.since_save >= 10:
                 self.save(f"after {n} clips")
@@ -226,6 +234,8 @@ class Job:
         from . import classify, uiinspect
         from .warp import StatusReader, clean_up_failed, stabilise_nest
         nests = [c for c in clips if c["action"] == classify.COLOUR_WARP]
+        if self.live["phase"] != "warp":
+            self.live = {"phase": "warp", "after": None}
         if self.max_clips:
             nests = nests[:self.max_clips]
             self.log(f"TEST MODE: stabilising only the first {len(nests)} nests.")
@@ -263,6 +273,7 @@ class Job:
                     self.summary.warp_failed.append((c["name"], c["tc"], res.detail))
                     self.log(f"   FAIL  {c['name']}: {res.detail}")
                     clean_up_failed(self.bridge, args, self.log)
+            self._done_clip(c)
             self.since_save += 1
             if self.since_save >= 10:
                 self.save(f"after {n} nests")
@@ -284,8 +295,102 @@ class Job:
         else:
             self.summary.rendered = f"done in {secs / 60:.1f} min"
             self.log(f"   ok    render finished in {secs / 60:.1f} min")
+            self.live = {"phase": "done", "after": None}
         self.progress("4. Render In to Out", 1, 1)
         self.save("after render")
+
+    def start_resume(self) -> bool:
+        from .resume import PHASE_TEXT, describe
+        st = self.resume
+        self.log(f"Resuming {describe(st)}")
+        info = self.bridge.call(f"AS.openSeq({_js(st['seq_id'])}, {_js(st.get('seq_name') or '')})", timeout=60)
+        if not info:
+            msg = (f"Can't find the sequence '{st.get('seq_name')}' in the open project. "
+                   "Open the project it was in and try again.")
+            self.log(f"ERROR: {msg}")
+            self.summary.errors.append(msg)
+            return False
+        self.new_seq_id, self.seq_name = info["id"], info["name"]
+        self.summary.new_sequence = info["name"] + " (resumed)"
+        self.do_colour = bool(st.get("do_colour"))
+        self.do_warp = bool(st.get("do_warp"))
+        self.do_render = bool(st.get("do_render"))
+        self.only = st.get("only")
+        self.live = {"phase": st["phase"], "after": st.get("after"),
+                     "after_tc": st.get("after_tc"), "after_name": st.get("after_name")}
+        self.log(f"   opened '{info['name']}'. Carrying on with {PHASE_TEXT[st['phase']]}"
+                 + (f" after {st.get('after_tc')}." if st.get("after") else " from the start of it."))
+        return True
+
+    def check_warp(self, ask) -> Summary | None:
+        """Find nests on the open sequence whose Warp isn't analysed (or that have no Warp),
+        then, if `ask(message)` says yes, redo them one at a time."""
+        from . import classify
+        from .warp import DONE_COUNTER, WARP_POSITION, num
+        info = self.bridge.call("AS.activeInfo()", timeout=20)
+        if not info:
+            self.log("No sequence is open in Premiere's timeline.")
+            return None
+        self.new_seq_id, self.seq_name = info["id"], info["name"]
+        self.summary.new_sequence = info["name"] + " (Warp check)"
+        self.log(f"Checking Warp on every nest of '{info['name']}'...")
+        self.progress("Checking Warp", 0, 1, "reading the timeline")
+        clips = self.list_clips()
+        nests = [c for c in clips if c["action"] == classify.COLOUR_WARP]
+        report = self.bridge.call(f"AS.warpReport({_js(self.new_seq_id)})", timeout=600) or []
+        by_key = {(w["track"], round(w["start"], 3)): w for w in report}
+        no_warp, not_done, doubled, wrong_method, counters = [], [], [], [], {}
+        for c in nests:
+            w = by_key.get((c["track"], round(c["start"], 3)))
+            if not w:
+                no_warp.append(c)
+                continue
+            k = num(w.get("counter"))
+            k = int(k) if k is not None else w.get("counter")
+            counters[k] = counters.get(k, 0) + 1
+            c["warp"] = w
+            if num(w.get("counter")) != DONE_COUNTER:
+                not_done.append(c)
+            elif (w.get("count") or 1) > 1:
+                doubled.append(c)
+            elif num(w.get("method")) is not None and num(w.get("method")) != WARP_POSITION:
+                wrong_method.append(c)
+        ok = len(nests) - len(no_warp) - len(not_done) - len(doubled) - len(wrong_method)
+        self.log(f"   {len(nests)} nests: {ok} analysed OK, {len(not_done)} with Warp NOT analysed, "
+                 f"{len(no_warp)} with no Warp, {len(doubled)} with Warp twice, "
+                 f"{len(wrong_method)} not on Method: Position.")
+        self.log("   (Warp status numbers seen: " + ", ".join(
+            f"{k}: {v}" for k, v in sorted(counters.items(), key=lambda kv: str(kv[0]))) +
+            f"  -  {DONE_COUNTER} means finished)")
+        for label, group in (("NOT ANALYSED", not_done), ("NO WARP", no_warp),
+                             ("WARP TWICE", doubled), ("NOT POSITION", wrong_method)):
+            for c in group:
+                extra = f"  (status {c['warp'].get('counter')})" if c.get("warp") else ""
+                self.log(f"   {label:12} V{c['track']} {c['tc']}  {c['name']}{extra}")
+        todo = sorted(not_done + no_warp + doubled + wrong_method, key=lambda c: (c["start"], c["track"]))
+        self.progress("Checking Warp", 1, 1)
+        if not todo:
+            self.log("All nests are stabilised and analysed. Nothing to do.")
+            return self.summary
+        if not ask(f"On '{info['name']}':\n\n"
+                   f"{len(not_done)} nests have Warp but it isn't analysed\n"
+                   f"{len(no_warp)} nests have no Warp at all\n"
+                   f"{len(doubled) + len(wrong_method)} have Warp twice or not on Position\n\n"
+                   f"Redo Warp on these {len(todo)} nests now, one at a time (fresh Warp, Method: Position), "
+                   "and save?\n\nThe list is in the log."):
+            self.log("Left as it is.")
+            return self.summary
+        self.do_colour, self.do_warp, self.do_render = False, True, False
+        self.only = [[c["start"], c["track"]] for c in todo]
+        self.live = {"phase": "warp", "after": None}
+        self._write_state()
+        self.warp(todo)
+        if self.stop.is_set():
+            self.summary.stopped = True
+        else:
+            self.live = {"phase": "done", "after": None}
+        self.save("end of Warp check")
+        return self.summary
 
     def wait_if_paused(self, step: str, done: int, total: int):
         """Called between clips. Returns when resumed (or Stop is pressed)."""
@@ -304,30 +409,64 @@ class Job:
         self.summary.saved = bool(r.get("saved"))
         self.since_save = 0
         self.log(f"Saved project ({why}) in {time.time() - t0:.1f} s")
+        self._write_state()
+
+    # -- resume bookkeeping ------------------------------------------------
+    def _first_phase(self) -> str:
+        return ("colour" if self.do_colour else "warp" if self.do_warp
+                else "render" if self.do_render else "done")
+
+    def _done_clip(self, c):
+        self.live.update(after=[c["start"], c["track"]], after_tc=c.get("tc"), after_name=c.get("name"))
+
+    def _write_state(self):
+        if not getattr(self, "new_seq_id", None):
+            return
+        from . import resume
+        st = dict(self.live, seq_id=self.new_seq_id, seq_name=self.seq_name,
+                  do_colour=self.do_colour, do_warp=self.do_warp, do_render=self.do_render,
+                  background=self.background, only=self.only)
+        resume.write(st)
 
     # -- run -------------------------------------------------------------
     def run(self) -> Summary:
+        from .resume import after_filter
         try:
-            if self.continue_from:
+            after = None
+            if self.resume:
+                if not self.start_resume():
+                    return self.summary
+                after = self.resume.get("after")
+            elif self.continue_from:
                 self.new_seq_id = self.continue_from["id"]
+                self.seq_name = self.continue_from["name"]
                 self.summary.new_sequence = self.continue_from["name"] + " (continued, no new stage made)"
                 self.log(f"Continuing on '{self.continue_from['name']}' (no new stage made).")
             elif not self.make_stage():
                 self.log("Stopping: the new stage didn't come out right, so nothing else was done.")
                 return self.summary
-            clips = self.list_clips() if (self.do_colour or self.do_warp) else []
-            if self.do_colour and not self.stop.is_set():
-                self.colour(clips)
-            if self.do_warp and not self.stop.is_set():
-                self.warp(clips)
+            else:
+                self.save("new stage made")
+            phase = self.live["phase"]
+            need = (self.do_colour and phase == "colour") or (self.do_warp and phase in ("colour", "warp"))
+            clips = self.list_clips() if need else []
+            if self.only is not None:
+                keep = {(round(a, 3), int(b)) for a, b in self.only}
+                clips = [c for c in clips if (round(c["start"], 3), c["track"]) in keep]
+            if self.do_colour and phase == "colour" and not self.stop.is_set():
+                self.colour(after_filter(clips, after))
+            if self.do_warp and phase in ("colour", "warp") and not self.stop.is_set():
+                self.warp(after_filter(clips, after) if phase == "warp" else clips)
             if self.stop.is_set():
                 self.summary.stopped = True
+            else:
+                self.live = {"phase": "render" if (self.do_render and phase != "done") else "done", "after": None}
             self.save("end of run")
             if self.do_render:
                 if self.stop.is_set():
                     self.summary.rendered = "skipped (you pressed Stop)"
                     self.log("Render skipped because you pressed Stop.")
-                else:
+                elif self.live["phase"] == "render":
                     self.render()
         except (BridgeError, JsxError) as e:
             self.summary.errors.append(str(e))

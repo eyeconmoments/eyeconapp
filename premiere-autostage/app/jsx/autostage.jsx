@@ -647,3 +647,44 @@ AS.markWholeSequence = function (seqId) {
     return { name: seq.name, inSeconds: inS, outSeconds: outS, endSeconds: endSecs,
              ok: inS !== null && Math.abs(inS) <= 0.05 && outS !== null && Math.abs(outS - endSecs) <= 0.1 };
 };
+
+/* ---------------------------------------------------------------------------
+ * Resume after a crash, and the Warp analysis check.
+ * ------------------------------------------------------------------------- */
+/* Find a sequence by id (or, failing that, by its exact name), open it, make it active. */
+AS.openSeq = function (seqId, name) {
+    var seq = AS.findSequenceById(seqId);
+    if (!seq) {
+        var hits = [];
+        for (var i = 0; i < app.project.sequences.numSequences; i++) {
+            if (app.project.sequences[i].name === name) { hits.push(app.project.sequences[i]); }
+        }
+        if (hits.length !== 1) { return null; }
+        seq = hits[0];
+    }
+    if (!app.project.activeSequence || app.project.activeSequence.sequenceID !== seq.sequenceID) {
+        app.project.openSequence(seq.sequenceID);
+        app.project.activeSequence = seq;
+    }
+    return { id: seq.sequenceID, name: seq.name };
+};
+
+/* Warp state of every clip that carries Warp Stabilizer. */
+AS.warpReport = function (seqId) {
+    var seq = AS.findSequenceById(seqId);
+    if (!seq) { throw new Error('Sequence not found.'); }
+    var out = [];
+    for (var t = 0; t < seq.videoTracks.numTracks; t++) {
+        var track = seq.videoTracks[t];
+        for (var c = 0; c < track.clips.numItems; c++) {
+            var ti = track.clips[c];
+            var comps = AS.warpComponents(ti);
+            if (comps.length === 0) { continue; }
+            var w = AS.readWarp(comps[comps.length - 1]);
+            out.push({ track: t + 1, index: c, name: ti.name, start: ti.start.seconds,
+                       count: comps.length, counter: w.AnalysisStatusCounter,
+                       method: w.Method, result: w.Result });
+        }
+    }
+    return out;
+};

@@ -88,6 +88,10 @@ class App:
         self.btn_start.pack(side="left")
         self.btn_pause.pack(side="left", padx=(6, 0))
         self.btn_stop.pack(side="left", padx=6)
+        self.btn_resume = ttk.Button(run, text="Resume where it stopped", command=self.resume_job, state="disabled")
+        self.btn_resume.pack(side="left", padx=(12, 0))
+        self.btn_check = ttk.Button(run, text="Check Warp analysis", command=self.check_warp)
+        self.btn_check.pack(side="left", padx=6)
         self.status = tk.StringVar(value="Starting...")
         ttk.Label(run, textvariable=self.status).pack(side="left", padx=10)
 
@@ -116,7 +120,10 @@ class App:
         ttk.Button(tools, text="Check for updates", command=lambda: self.check_updates(quiet=False)).pack(side="right", padx=(0, 6))
         ttk.Button(tools, text="Copy log", command=self.copy_log).pack(side="right", padx=6)
 
-        self.busy_buttons = (self.btn_start, self.btn_refresh, self.btn_install, self.btn_diag, self.btn_warp)
+        self.busy_buttons = (self.btn_start, self.btn_refresh, self.btn_install, self.btn_diag, self.btn_warp,
+                             self.btn_check)
+        self.resume_ok = False
+        self.update_resume_button(announce=True)
         root.after(100, self.pump)
         root.protocol("WM_DELETE_WINDOW", self.on_close)
         if auto_refresh:
@@ -177,6 +184,7 @@ class App:
         for b in self.busy_buttons:
             b.configure(state="disabled" if busy else "normal")
         self.btn_stop.configure(state="normal" if busy else "disabled")
+        self.btn_resume.configure(state="normal" if self.resume_ok and not busy else "disabled")
         self.btn_pause.configure(state="normal" if busy and self.job_running else "disabled")
         self.root.after(100, self.pump)
 
@@ -370,8 +378,88 @@ class App:
                 self.log(line)
             self.ui(lambda: self.status.set("Finished." if not summary.errors else "Finished with problems - see log."))
             self.ui(self.refresh_quietly)
+            self.ui(self.update_resume_button)
 
         self.start("Running", go)
+
+    # -- resume after a crash / Warp check ---------------------------------------
+    def update_resume_button(self, announce: bool = False):
+        from . import resume
+        st = resume.load()
+        ok = self.resume_ok = resume.resumable(st)
+        if ok and announce:
+            self.log("The last run didn't finish: " + resume.describe(st))
+            self.log("   If Premiere crashed: reopen the project, then press 'Resume where it stopped'.")
+
+    def resume_job(self):
+        from . import resume
+        st = resume.load()
+        if not resume.resumable(st):
+            self.update_resume_button()
+            return
+        if not messagebox.askyesno(
+                "Autostage",
+                "Carry on the last run?\n\n" + resume.describe(st).replace("  [", "\n[") +
+                "\n\nIt picks up from the project's last save, so a few clips may be done again."
+                "\nMake sure the right project is open in Premiere."
+                + ("" if st.get("background") else
+                   "\n\nDon't touch the mouse while it runs. Press Pause first if you need it.")):
+            return
+        self._run_job_with(dict(resume=st, background=bool(st.get("background"))), "Resuming")
+
+    def check_warp(self):
+        if not messagebox.askyesno(
+                "Autostage",
+                "Check every nest on the sequence open in Premiere now?\n\n"
+                "It lists the nests whose Warp Stabilizer isn't analysed (or that have no Warp), "
+                "then asks you before redoing any of them."):
+            return
+        self._run_job_with(dict(check=True), "Checking Warp")
+
+    def ask_from_worker(self, message: str) -> bool:
+        done, answer = threading.Event(), []
+
+        def q():
+            answer.append(messagebox.askyesno("Autostage", message))
+            done.set()
+        self.ui(q)
+        while not done.wait(0.2):
+            if self.stop.is_set():
+                return False
+        return bool(answer and answer[0])
+
+    def _run_job_with(self, opts: dict, label: str):
+        from .job import Job, format_summary
+
+        def go():
+            folder = paths.output_root() / "runs" / datetime.now().strftime("%Y%m%d-%H%M%S")
+            folder.mkdir(parents=True, exist_ok=True)
+            self.last_folder = folder
+            self.log(f"{label} {datetime.now():%Y-%m-%d %H:%M:%S}  ({paths.APP_VERSION})")
+            from .job import PreflightError, preflight
+            try:
+                preflight(self.bridge)
+            except PreflightError as e:
+                self.log(f"WARNING: {e}")
+                self.ui(lambda m=str(e): messagebox.showwarning("Autostage", m))
+                return
+            job = Job(self.bridge, self.log, self.progress, self.stop, None, None,
+                      do_colour=False, do_warp=False, pause=self.pause,
+                      background=opts.get("background", self.background.get()), resume=opts.get("resume"))
+            self.job_running = True
+            try:
+                summary = job.check_warp(self.ask_from_worker) if opts.get("check") else job.run()
+            finally:
+                self.job_running = False
+                self.ui(lambda: self.root.title(self.base_title))
+            if summary is not None and (summary.stabilised or summary.warp_failed or summary.coloured
+                                        or summary.errors or summary.rendered or opts.get("resume")):
+                for line in format_summary(summary):
+                    self.log(line)
+            self.ui(lambda: self.status.set(f"{label}: finished."))
+            self.ui(self.update_resume_button)
+
+        self.start(label, go)
 
     def refresh_quietly(self):
         """After a run, reload the picker without clearing the log."""
