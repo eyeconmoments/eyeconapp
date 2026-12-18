@@ -90,7 +90,7 @@ or at least on the most different two.
 ## Rules agreed
 
 - Colour: every clip gets Auto, even if it already has Lumetri (existing Lumetri is reused and
-  overwritten). Still photos and multicam clips are included. Skipped: titles, Essential
+  overwritten). Multicam clips and non-JPEG stills (PNG, TIFF...) are included; JPEG photos are skipped. Skipped: titles, Essential
   Graphics/MOGRTs, Legacy Titles, adjustment layers, colour mattes, black video. Nests get Auto as
   a clip; clips inside nests are never touched. No change after 3 tries → logged "check by hand".
 - Warp: nests only (multicam excluded); any existing Warp is removed and a fresh one applied with

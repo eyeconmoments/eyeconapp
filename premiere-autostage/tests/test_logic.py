@@ -203,3 +203,11 @@ def test_why_no_answer_tells_crash_from_closed_panel_from_busy(monkeypatch):
     monkeypatch.setattr(pp, "is_hung", lambda pid: False)
     assert "panel isn't running" in pp.why_no_answer(B(False))
     assert pp.why_no_answer(B(True)).startswith("Premiere is busy")
+
+
+def test_jpegs_are_skipped_other_stills_coloured():
+    from app.classify import COLOUR, SKIP, classify
+    for path in ("D:/Wedding/IMG_0012.JPG", "d:/x/photo.jpeg", "D:/x/a.JFIF"):
+        assert classify(dict(piName="p", mediaPath=path)) == (SKIP, "JPEG photo")
+    assert classify(dict(piName="p", mediaPath="D:/x/logo.png"))[0] == COLOUR
+    assert classify(dict(piName="p", mediaPath="D:/x/clip.mp4"))[0] == COLOUR

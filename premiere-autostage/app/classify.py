@@ -3,7 +3,8 @@
 Input is one clip dict from AS.surveySequence (jsx). Rules agreed with the user:
   - nested sequence (not multicam): Lumetri Auto + Warp Stabilizer
   - multicam clip:                 Lumetri Auto only
-  - clip with a media file (video, stills): Lumetri Auto
+  - clip with a media file (video, PNG/TIFF stills): Lumetri Auto
+  - JPEG photos (.jpg/.jpeg): skipped
   - titles, Essential Graphics/MOGRTs, Legacy Titles, adjustment layers,
     colour mattes, black video: skipped. In Premiere these have no media file
     on disk, which is how they are told apart from real footage.
@@ -13,6 +14,7 @@ from __future__ import annotations
 COLOUR = "colour"
 COLOUR_WARP = "colour+warp"
 SKIP = "skip"
+JPEG_EXTS = {"jpg", "jpeg", "jpe", "jfif"}   # the user's rule: JPEG photos are never coloured
 
 _SYNTHETIC_HINTS = [
     ("adjustment layer", "adjustment layer"),
@@ -37,6 +39,8 @@ def classify(clip: dict) -> tuple[str, str]:
     if clip.get("isSequence") is True:
         return COLOUR_WARP, "nested sequence"
     if clip.get("mediaPath"):
+        if str(clip["mediaPath"]).lower().rsplit(".", 1)[-1] in JPEG_EXTS:
+            return SKIP, "JPEG photo"
         return COLOUR, "media clip"
     blob = " ".join(str(clip.get(k) or "") for k in ("name", "piName", "columns")).lower()
     for hint, label in _SYNTHETIC_HINTS:
