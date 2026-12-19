@@ -1743,7 +1743,7 @@ function EyeconMoments() {
     try {
       const places = await loadPlacesAPI();
       const svc = new places.AutocompleteService();
-      svc.getPlacePredictions({ input: query, componentRestrictions: { country: 'gb' }, types: ['establishment'] }, (results, status) => {
+      svc.getPlacePredictions({ input: query, componentRestrictions: { country: 'gb' } }, (results, status) => {
         if (status === 'OK') {
           setVenueAuto({ active: true, dayIdx, builderKey, suggestions: results.slice(0, 5), loading: false });
         } else {
