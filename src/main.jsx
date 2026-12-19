@@ -10715,39 +10715,36 @@ Notes: ${j.notes || 'none'}`;
                       origins: [`${lat},${lng}`, officeAddress, `${lat},${lng}`],
                       destinations: [officeAddress, venueStr, venueStr],
                       travelMode: maps.TravelMode.DRIVING,
-                      drivingOptions: { departureTime: new Date(), trafficModel: maps.TrafficModel.BEST_GUESS },
                     }, (data, status) => status === 'OK' ? res(data) : rej(new Error(`Maps error: ${status}`))));
                   const homeOfficeEl = dm.rows[0]?.elements[0];
                   const officeVenueEl = dm.rows[1]?.elements[1];
                   const homeVenueEl = dm.rows[2]?.elements[2];
                   if (homeOfficeEl?.status === 'OK')
-                    updateLeg(jobId, 'homeToOffice', Math.ceil((homeOfficeEl.duration_in_traffic?.value || homeOfficeEl.duration.value) / 60));
+                    updateLeg(jobId, 'homeToOffice', Math.ceil(homeOfficeEl.duration.value / 60));
                   if (officeVenueEl?.status === 'OK')
-                    updateLeg(jobId, 'officeToVenue', Math.ceil((officeVenueEl.duration_in_traffic?.value || officeVenueEl.duration.value) / 60));
+                    updateLeg(jobId, 'officeToVenue', Math.ceil(officeVenueEl.duration.value / 60));
                   if (homeVenueEl?.status === 'OK')
-                    updateLeg(jobId, 'homeToVenue', Math.ceil((homeVenueEl.duration_in_traffic?.value || homeVenueEl.duration.value) / 60));
+                    updateLeg(jobId, 'homeToVenue', Math.ceil(homeVenueEl.duration.value / 60));
                 } else if (currentPos) {
                   const { latitude: lat, longitude: lng } = currentPos.coords;
                   const dm = await new Promise((res, rej) =>
                     svc.getDistanceMatrix({
                       origins: [`${lat},${lng}`], destinations: [officeAddress],
                       travelMode: maps.TravelMode.DRIVING,
-                      drivingOptions: { departureTime: new Date(), trafficModel: maps.TrafficModel.BEST_GUESS },
                     }, (data, status) => status === 'OK' ? res(data) : rej(new Error(`Maps error: ${status}`))));
                   const homeOfficeEl = dm.rows[0]?.elements[0];
                   if (homeOfficeEl?.status === 'OK')
-                    updateLeg(jobId, 'homeToOffice', Math.ceil((homeOfficeEl.duration_in_traffic?.value || homeOfficeEl.duration.value) / 60));
+                    updateLeg(jobId, 'homeToOffice', Math.ceil(homeOfficeEl.duration.value / 60));
                 } else if (venueStr) {
                   // No location — only calculate office → venue
                   const dm = await new Promise((res, rej) =>
                     svc.getDistanceMatrix({
                       origins: [officeAddress], destinations: [venueStr],
                       travelMode: maps.TravelMode.DRIVING,
-                      drivingOptions: { departureTime: new Date(), trafficModel: maps.TrafficModel.BEST_GUESS },
                     }, (data, status) => status === 'OK' ? res(data) : rej(new Error(`Maps error: ${status}`))));
                   const venEl = dm.rows[0]?.elements[0];
                   if (venEl?.status === 'OK')
-                    updateLeg(jobId, 'officeToVenue', Math.ceil((venEl.duration_in_traffic?.value || venEl.duration.value) / 60));
+                    updateLeg(jobId, 'officeToVenue', Math.ceil(venEl.duration.value / 60));
                 }
 
                 setRouteStatus(p => ({ ...p, [jobId]: 'done' }));
