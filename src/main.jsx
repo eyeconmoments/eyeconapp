@@ -11429,45 +11429,64 @@ Notes: ${j.notes || 'none'}`;
               if (job.shootDate) { const sd = new Date(job.shootDate); sd.setHours(0,0,0,0); if (sd >= _dashTodayMidnight) return false; }
               return true;
             });
-            
-            // Photo completion
-            const totalPhotoJobs = activeJobsList.filter(j => j.hasPhotos).length;
-            const completedPhotoJobs = activeJobsList.filter(j => j.hasPhotos && j.photoStatus === 'completed').length;
+
+            const isJobFullyDone = job => {
+              const photoDone = !job.hasPhotos || job.photoStatus === 'completed';
+              const videoDone = !job.hasVideo || (job.stages && job.stages.length > 0 && job.stages.every(s => s.status === 'completed'));
+              return photoDone && videoDone;
+            };
+
+            // Delivered jobs (fully complete) — excluded from the percentage
+            const deliveredJobs = activeJobsList.filter(isJobFullyDone);
+            const inProgressJobsList = activeJobsList.filter(j => !isJobFullyDone(j));
+
+            // Photo completion — pending jobs only
+            const totalPhotoJobs = inProgressJobsList.filter(j => j.hasPhotos).length;
+            const completedPhotoJobs = inProgressJobsList.filter(j => j.hasPhotos && j.photoStatus === 'completed').length;
             const photoCompletionRate = totalPhotoJobs > 0 ? Math.round((completedPhotoJobs / totalPhotoJobs) * 100) : 0;
-            
-            // Video completion (by stages)
+
+            // Video completion (by stages) — pending jobs only
             let totalVideoStages = 0;
             let completedVideoStages = 0;
-            activeJobsList.forEach(job => {
+            inProgressJobsList.forEach(job => {
               if (job.hasVideo && job.stages) {
                 totalVideoStages += job.stages.length;
                 completedVideoStages += job.stages.filter(s => s.status === 'completed').length;
               }
             });
             const videoCompletionRate = totalVideoStages > 0 ? Math.round((completedVideoStages / totalVideoStages) * 100) : 0;
-            
-            // Overall completion
+
+            // Overall completion — pending jobs only
             const totalTasks = totalPhotoJobs + totalVideoStages;
             const completedTasks = completedPhotoJobs + completedVideoStages;
             const overallCompletionRate = totalTasks > 0 ? Math.round((completedTasks / totalTasks) * 100) : 0;
-            
+
             return (
               <div className="bg-white rounded-lg shadow p-4">
                 <h3 className="font-bold text-gray-800 mb-3">📊 Overall Job Progress</h3>
-                
-                {/* Overall Progress */}
-                <div className="mb-4 p-3 bg-gradient-to-r from-blue-500 to-purple-600 text-white rounded-lg">
+
+                {/* Overall Progress — in-progress jobs only */}
+                <div className="mb-3 p-3 bg-gradient-to-r from-blue-500 to-purple-600 text-white rounded-lg">
                   <div className="flex justify-between items-center mb-2">
-                    <span className="text-sm opacity-90">Total Completion</span>
+                    <span className="text-sm opacity-90">In-Progress Completion</span>
                     <span className="text-2xl font-bold">{overallCompletionRate}%</span>
                   </div>
                   <div className="w-full bg-white bg-opacity-30 rounded-full h-3">
-                    <div 
+                    <div
                       className="bg-white h-3 rounded-full transition-all"
                       style={{width: `${overallCompletionRate}%`}}
                     ></div>
                   </div>
-                  <p className="text-xs opacity-90 mt-2">{completedTasks} of {totalTasks} tasks completed</p>
+                  <p className="text-xs opacity-90 mt-2">{completedTasks} of {totalTasks} tasks done · {inProgressJobsList.length} job{inProgressJobsList.length !== 1 ? 's' : ''} in progress</p>
+                </div>
+
+                {/* Delivered count */}
+                <div className="mb-3 flex items-center gap-2 px-3 py-2 bg-green-50 rounded-lg border border-green-200">
+                  <span className="text-green-600 text-lg">✅</span>
+                  <div>
+                    <span className="text-sm font-bold text-green-700">{deliveredJobs.length} job{deliveredJobs.length !== 1 ? 's' : ''} delivered</span>
+                    <p className="text-xs text-green-600">{archivedJobIds.length} archived</p>
+                  </div>
                 </div>
 
                 {/* Photo & Video Breakdown */}
@@ -11480,7 +11499,7 @@ Notes: ${j.notes || 'none'}`;
                     <div className="w-full bg-gray-200 rounded-full h-2">
                       <div className="bg-purple-500 h-2 rounded-full transition-all" style={{width: `${photoCompletionRate}%`}}></div>
                     </div>
-                    <p className="text-xs text-gray-600 mt-1">{completedPhotoJobs}/{totalPhotoJobs} jobs</p>
+                    <p className="text-xs text-gray-600 mt-1">{completedPhotoJobs}/{totalPhotoJobs} pending jobs</p>
                   </div>
                   <div>
                     <div className="flex justify-between items-center mb-1">
@@ -20546,24 +20565,31 @@ Eyecon Moments
     
     // Overall completion calculations
     const activeJobsList = pastJobs.filter(job => !archivedJobIds.includes(job.id) && !isJobOnHold(job));
-    
-    // Photo completion
-    const totalPhotoJobs = activeJobsList.filter(j => j.hasPhotos).length;
-    const completedPhotoJobs = activeJobsList.filter(j => j.hasPhotos && j.photoStatus === 'completed').length;
+    const isJobFullyDoneStats = job => {
+      const photoDone = !job.hasPhotos || job.photoStatus === 'completed';
+      const videoDone = !job.hasVideo || (job.stages && job.stages.length > 0 && job.stages.every(s => s.status === 'completed'));
+      return photoDone && videoDone;
+    };
+    const deliveredJobsStats = activeJobsList.filter(isJobFullyDoneStats);
+    const inProgressJobsListStats = activeJobsList.filter(j => !isJobFullyDoneStats(j));
+
+    // Photo completion — pending jobs only
+    const totalPhotoJobs = inProgressJobsListStats.filter(j => j.hasPhotos).length;
+    const completedPhotoJobs = inProgressJobsListStats.filter(j => j.hasPhotos && j.photoStatus === 'completed').length;
     const photoCompletionRate = totalPhotoJobs > 0 ? ((completedPhotoJobs / totalPhotoJobs) * 100).toFixed(0) : 0;
-    
-    // Video completion (by stages)
+
+    // Video completion (by stages) — pending jobs only
     let totalVideoStages = 0;
     let completedVideoStages = 0;
-    activeJobsList.forEach(job => {
+    inProgressJobsListStats.forEach(job => {
       if (job.hasVideo && job.stages) {
         totalVideoStages += job.stages.length;
         completedVideoStages += job.stages.filter(s => s.status === 'completed').length;
       }
     });
     const videoCompletionRate = totalVideoStages > 0 ? ((completedVideoStages / totalVideoStages) * 100).toFixed(0) : 0;
-    
-    // Overall completion
+
+    // Overall completion — pending jobs only
     const totalTasks = totalPhotoJobs + totalVideoStages;
     const completedTasks = completedPhotoJobs + completedVideoStages;
     const overallCompletionRate = totalTasks > 0 ? ((completedTasks / totalTasks) * 100).toFixed(0) : 0;
@@ -20782,21 +20808,30 @@ Eyecon Moments
           {/* Overall Completion Chart */}
           <div className="bg-white rounded-lg shadow p-4">
             <h3 className="font-bold mb-4">📊 Overall Completion</h3>
-            
-            {/* Overall */}
+
+            {/* Delivered count */}
+            <div className="mb-3 flex items-center gap-2 px-3 py-2 bg-green-50 rounded-lg border border-green-200">
+              <span className="text-green-600 text-lg">✅</span>
+              <div>
+                <span className="text-sm font-bold text-green-700">{deliveredJobsStats.length} job{deliveredJobsStats.length !== 1 ? 's' : ''} delivered</span>
+                <p className="text-xs text-green-600">{archivedJobIds.length} archived · {inProgressJobsListStats.length} still in progress</p>
+              </div>
+            </div>
+
+            {/* Overall — in-progress only */}
             <div className="mb-4 p-4 bg-gradient-to-r from-blue-500 to-purple-600 text-white rounded-lg">
-              <p className="text-sm opacity-90 mb-2">Total Progress</p>
+              <p className="text-sm opacity-90 mb-2">In-Progress Completion</p>
               <div className="flex items-center gap-3">
                 <div className="flex-1">
                   <div className="w-full bg-white bg-opacity-30 rounded-full h-6">
-                    <div className="bg-white h-6 rounded-full flex items-center justify-center text-xs font-bold text-blue-600" 
+                    <div className="bg-white h-6 rounded-full flex items-center justify-center text-xs font-bold text-blue-600"
                          style={{width: `${overallCompletionRate}%`}}>
                       {overallCompletionRate}%
                     </div>
                   </div>
                 </div>
               </div>
-              <p className="text-xs opacity-90 mt-2">{completedTasks} of {totalTasks} tasks completed</p>
+              <p className="text-xs opacity-90 mt-2">{completedTasks} of {totalTasks} tasks done across pending jobs</p>
             </div>
 
             {/* Photo Editing */}
@@ -20806,11 +20841,11 @@ Eyecon Moments
                 <span className="text-sm font-bold text-purple-600">{photoCompletionRate}%</span>
               </div>
               <div className="w-full bg-gray-200 rounded-full h-4">
-                <div className="bg-purple-500 h-4 rounded-full transition-all" 
+                <div className="bg-purple-500 h-4 rounded-full transition-all"
                      style={{width: `${photoCompletionRate}%`}}>
                 </div>
               </div>
-              <p className="text-xs text-gray-500 mt-1">{completedPhotoJobs} of {totalPhotoJobs} photo jobs completed</p>
+              <p className="text-xs text-gray-500 mt-1">{completedPhotoJobs} of {totalPhotoJobs} pending photo jobs done</p>
             </div>
 
             {/* Video Editing */}
@@ -20820,11 +20855,11 @@ Eyecon Moments
                 <span className="text-sm font-bold text-blue-600">{videoCompletionRate}%</span>
               </div>
               <div className="w-full bg-gray-200 rounded-full h-4">
-                <div className="bg-blue-500 h-4 rounded-full transition-all" 
+                <div className="bg-blue-500 h-4 rounded-full transition-all"
                      style={{width: `${videoCompletionRate}%`}}>
                 </div>
               </div>
-              <p className="text-xs text-gray-500 mt-1">{completedVideoStages} of {totalVideoStages} video stages completed</p>
+              <p className="text-xs text-gray-500 mt-1">{completedVideoStages} of {totalVideoStages} stages done</p>
             </div>
           </div>
 
