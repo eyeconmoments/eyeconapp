@@ -4488,6 +4488,34 @@ function EyeconMoments() {
     }
   };
 
+  const createClientDeliveryFolder = async (jobName) => {
+    let token;
+    try {
+      const existing = window.gapi?.client?.getToken?.();
+      if (existing?.access_token) {
+        token = existing.access_token;
+      } else {
+        token = await requestDriveToken();
+      }
+      const safeName = jobName.replace(/[/\\?%*:|"<>]/g, '-');
+      const createRes = await fetch('https://www.googleapis.com/drive/v3/files', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: safeName, mimeType: 'application/vnd.google-apps.folder' })
+      });
+      const folder = await createRes.json();
+      if (!folder.id) throw new Error(folder.error?.message || 'Could not create folder');
+      await fetch(`https://www.googleapis.com/drive/v3/files/${folder.id}/permissions`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ role: 'reader', type: 'anyone' })
+      });
+      return `https://drive.google.com/drive/folders/${folder.id}`;
+    } catch (e) {
+      throw new Error('Drive: ' + e.message);
+    }
+  };
+
   const sendSMS = async (to, message) => {
     try {
       const res = await fetch('/.netlify/functions/send-sms', {
@@ -16544,7 +16572,14 @@ The Eyecon Moments Team
                               value={inputVal}
                               onChange={e => setJobInput(inputKey, e.target.value)}
                               className={`w-full px-2 py-1 rounded border text-xs ${darkMode ? 'bg-gray-600 border-gray-500 text-white' : 'bg-white border-gray-300'}`} />
-                            <div className="flex gap-2">
+                            <div className="flex gap-2 flex-wrap">
+                              <button onClick={async () => {
+                                try {
+                                  const url = await createClientDeliveryFolder(job.jobName);
+                                  setJobInput(inputKey, url);
+                                  saveDlv(url, false);
+                                } catch (e) { alert('Could not create folder: ' + e.message); }
+                              }} className="flex-1 py-1 rounded text-xs font-semibold bg-emerald-600 text-white hover:bg-emerald-700">🔗 Create Link</button>
                               <button onClick={() => saveDlv(inputVal, dlv?.sent || false)} className="flex-1 py-1 rounded text-xs font-semibold bg-blue-500 text-white hover:bg-blue-600">💾 Save</button>
                               {dlv?.link && <button onClick={() => { try { navigator.clipboard.writeText(dlv.link); } catch {} alert('Link copied!'); }} className="flex-1 py-1 rounded text-xs font-semibold bg-gray-500 text-white hover:bg-gray-600">🔗 Copy</button>}
                               {dlv?.link && !dlv?.sent && <button onClick={() => saveDlv(dlv.link, true)} className="flex-1 py-1 rounded text-xs font-semibold bg-purple-500 text-white hover:bg-purple-600">Mark Sent</button>}
