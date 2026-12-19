@@ -10721,24 +10721,31 @@ Notes: ${j.notes || 'none'}`;
               });
             };
 
-            const loadGoogleMaps = () => new Promise((resolve, reject) => {
-              if (window.google?.maps?.DistanceMatrixService) { resolve(window.google.maps); return; }
-              const prev = document.getElementById('eyecon-gmaps');
-              if (prev) prev.remove();
-              const s = document.createElement('script');
-              s.id = 'eyecon-gmaps';
-              s.src = `https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(gmapsKey)}`;
-              s.async = true;
-              s.onload = () => window.google?.maps ? resolve(window.google.maps) : reject(new Error('Google Maps did not initialise'));
-              s.onerror = () => reject(new Error('API key invalid or Maps JavaScript API not enabled in Google Cloud'));
-              document.head.appendChild(s);
-            });
+            // Geocode an address to {lat, lng} using OpenStreetMap Nominatim (free, no API key)
+            const geocodeAddress = async (address) => {
+              const r = await fetch(
+                `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(address)}&format=json&limit=1`,
+                { headers: { 'User-Agent': 'EyeconApp/1.0' } }
+              );
+              const data = await r.json();
+              if (!data.length) throw new Error(`Could not find location: ${address}`);
+              return { lat: parseFloat(data[0].lat), lng: parseFloat(data[0].lon) };
+            };
+
+            // Get driving time in minutes using OSRM (free, no API key)
+            const drivingMinutes = async (fromLat, fromLng, toLat, toLng) => {
+              const r = await fetch(
+                `https://router.project-osrm.org/route/v1/driving/${fromLng},${fromLat};${toLng},${toLat}?overview=false`
+              );
+              const data = await r.json();
+              if (data.code !== 'Ok' || !data.routes?.length) throw new Error('Route not found');
+              return Math.ceil(data.routes[0].duration / 60);
+            };
 
             const calcRoutes = async (jobId, venueStr) => {
               setRouteStatus(p => ({ ...p, [jobId]: 'loading' }));
               try {
-                if (!officeAddress.trim()) throw new Error('Set your office address first');
-                if (!gmapsKey.trim()) throw new Error('Add your Google Maps API key above');
+                if (!officeAddress.trim()) throw new Error('Set your office address above first');
 
                 // Try to get current location; fall back gracefully if denied/unavailable
                 let currentPos = null;
@@ -10746,50 +10753,30 @@ Notes: ${j.notes || 'none'}`;
                   currentPos = await new Promise((res, rej) =>
                     navigator.geolocation.getCurrentPosition(res, rej, { timeout: 8000, maximumAge: 60000 }));
                 } catch (_) {
-                  // Location denied or unavailable — skip home→office leg, still calc office→venue
+                  // Location denied or unavailable — skip home legs, still calc office→venue
                 }
 
-                const maps = await loadGoogleMaps();
-                const svc = new maps.DistanceMatrixService();
+                const officeCoords = await geocodeAddress(officeAddress);
 
                 if (currentPos && venueStr) {
-                  const { latitude: lat, longitude: lng } = currentPos.coords;
-                  // Three origins: home→office, office→venue, home→venue (direct)
-                  const dm = await new Promise((res, rej) =>
-                    svc.getDistanceMatrix({
-                      origins: [`${lat},${lng}`, officeAddress, `${lat},${lng}`],
-                      destinations: [officeAddress, venueStr, venueStr],
-                      travelMode: maps.TravelMode.DRIVING,
-                    }, (data, status) => status === 'OK' ? res(data) : rej(new Error(`Maps error: ${status}`))));
-                  const homeOfficeEl = dm.rows[0]?.elements[0];
-                  const officeVenueEl = dm.rows[1]?.elements[1];
-                  const homeVenueEl = dm.rows[2]?.elements[2];
-                  if (homeOfficeEl?.status === 'OK')
-                    updateLeg(jobId, 'homeToOffice', Math.ceil(homeOfficeEl.duration.value / 60));
-                  if (officeVenueEl?.status === 'OK')
-                    updateLeg(jobId, 'officeToVenue', Math.ceil(officeVenueEl.duration.value / 60));
-                  if (homeVenueEl?.status === 'OK')
-                    updateLeg(jobId, 'homeToVenue', Math.ceil(homeVenueEl.duration.value / 60));
+                  const { latitude: homeLat, longitude: homeLng } = currentPos.coords;
+                  const venueCoords = await geocodeAddress(venueStr);
+                  const [homeOffice, officeVenue, homeVenue] = await Promise.all([
+                    drivingMinutes(homeLat, homeLng, officeCoords.lat, officeCoords.lng),
+                    drivingMinutes(officeCoords.lat, officeCoords.lng, venueCoords.lat, venueCoords.lng),
+                    drivingMinutes(homeLat, homeLng, venueCoords.lat, venueCoords.lng),
+                  ]);
+                  updateLeg(jobId, 'homeToOffice', homeOffice);
+                  updateLeg(jobId, 'officeToVenue', officeVenue);
+                  updateLeg(jobId, 'homeToVenue', homeVenue);
                 } else if (currentPos) {
-                  const { latitude: lat, longitude: lng } = currentPos.coords;
-                  const dm = await new Promise((res, rej) =>
-                    svc.getDistanceMatrix({
-                      origins: [`${lat},${lng}`], destinations: [officeAddress],
-                      travelMode: maps.TravelMode.DRIVING,
-                    }, (data, status) => status === 'OK' ? res(data) : rej(new Error(`Maps error: ${status}`))));
-                  const homeOfficeEl = dm.rows[0]?.elements[0];
-                  if (homeOfficeEl?.status === 'OK')
-                    updateLeg(jobId, 'homeToOffice', Math.ceil(homeOfficeEl.duration.value / 60));
+                  const { latitude: homeLat, longitude: homeLng } = currentPos.coords;
+                  const mins = await drivingMinutes(homeLat, homeLng, officeCoords.lat, officeCoords.lng);
+                  updateLeg(jobId, 'homeToOffice', mins);
                 } else if (venueStr) {
-                  // No location — only calculate office → venue
-                  const dm = await new Promise((res, rej) =>
-                    svc.getDistanceMatrix({
-                      origins: [officeAddress], destinations: [venueStr],
-                      travelMode: maps.TravelMode.DRIVING,
-                    }, (data, status) => status === 'OK' ? res(data) : rej(new Error(`Maps error: ${status}`))));
-                  const venEl = dm.rows[0]?.elements[0];
-                  if (venEl?.status === 'OK')
-                    updateLeg(jobId, 'officeToVenue', Math.ceil(venEl.duration.value / 60));
+                  const venueCoords = await geocodeAddress(venueStr);
+                  const mins = await drivingMinutes(officeCoords.lat, officeCoords.lng, venueCoords.lat, venueCoords.lng);
+                  updateLeg(jobId, 'officeToVenue', mins);
                 }
 
                 setRouteStatus(p => ({ ...p, [jobId]: 'done' }));
@@ -10950,23 +10937,22 @@ Notes: ${j.notes || 'none'}`;
                         </div>
 
                         {/* Live route button */}
-                        {(officeAddress || gmapsKey) && (
+                        {officeAddress && (
                           <button
                             onClick={() => calcRoutes(j.id, venueAddr)}
-                            disabled={rStatus === 'loading' || !officeAddress || !gmapsKey}
+                            disabled={rStatus === 'loading' || !officeAddress}
                             className="w-full mb-2.5 text-xs py-1.5 rounded-lg flex items-center justify-center gap-1.5 font-medium"
                             style={{
-                              background: (!officeAddress||!gmapsKey) ? 'rgba(255,255,255,0.05)' : rStatus==='done' ? 'rgba(34,197,94,0.12)' : rStatus?.startsWith('error:') ? 'rgba(239,68,68,0.1)' : 'rgba(96,165,250,0.13)',
-                              color: (!officeAddress||!gmapsKey) ? 'rgba(255,255,255,0.3)' : rStatus==='done' ? '#86efac' : rStatus?.startsWith('error:') ? '#fca5a5' : '#93c5fd',
-                              border: `1px solid ${(!officeAddress||!gmapsKey) ? 'rgba(255,255,255,0.08)' : rStatus==='done' ? 'rgba(34,197,94,0.25)' : rStatus?.startsWith('error:') ? 'rgba(239,68,68,0.25)' : 'rgba(96,165,250,0.25)'}`,
+                              background: !officeAddress ? 'rgba(255,255,255,0.05)' : rStatus==='done' ? 'rgba(34,197,94,0.12)' : rStatus?.startsWith('error:') ? 'rgba(239,68,68,0.1)' : 'rgba(96,165,250,0.13)',
+                              color: !officeAddress ? 'rgba(255,255,255,0.3)' : rStatus==='done' ? '#86efac' : rStatus?.startsWith('error:') ? '#fca5a5' : '#93c5fd',
+                              border: `1px solid ${!officeAddress ? 'rgba(255,255,255,0.08)' : rStatus==='done' ? 'rgba(34,197,94,0.25)' : rStatus?.startsWith('error:') ? 'rgba(239,68,68,0.25)' : 'rgba(96,165,250,0.25)'}`,
                               opacity: rStatus==='loading' ? 0.7 : 1,
                             }}>
                             {!officeAddress ? '⚠ Set your office address above first'
-                              : !gmapsKey ? '⚠ Add your Google Maps API key above'
-                              : rStatus==='loading' ? '⏳ Fetching live route times…'
-                              : rStatus==='done' ? '✓ Route times updated (traffic-aware) — adjust if needed'
+                              : rStatus==='loading' ? '⏳ Fetching route times…'
+                              : rStatus==='done' ? '✓ Route times updated — adjust if needed'
                               : rStatus?.startsWith('error:') ? `⚠ ${rStatus.slice(6)}`
-                              : '📍 Get live route times from my location'}
+                              : '📍 Get route times from my location'}
                           </button>
                         )}
 
