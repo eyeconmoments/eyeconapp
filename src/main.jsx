@@ -11505,15 +11505,6 @@ Notes: ${j.notes || 'none'}`;
                   <p className="text-xs opacity-90 mt-2">{completedTasks} of {totalTasks} tasks done · {inProgressJobsList.length} job{inProgressJobsList.length !== 1 ? 's' : ''} in progress</p>
                 </div>
 
-                {/* Delivered count */}
-                <div className="mb-3 flex items-center gap-2 px-3 py-2 bg-green-50 rounded-lg border border-green-200">
-                  <span className="text-green-600 text-lg">✅</span>
-                  <div>
-                    <span className="text-sm font-bold text-green-700">{deliveredJobs.length} job{deliveredJobs.length !== 1 ? 's' : ''} delivered</span>
-                    <p className="text-xs text-green-600">{archivedJobIds.length} archived</p>
-                  </div>
-                </div>
-
                 {/* Photo & Video Breakdown */}
                 <div className="grid grid-cols-2 gap-3">
                   <div>
@@ -20840,15 +20831,6 @@ Eyecon Moments
           {/* Overall Completion Chart */}
           <div className="bg-white rounded-lg shadow p-4">
             <h3 className="font-bold mb-4">📊 Overall Completion</h3>
-
-            {/* Delivered count */}
-            <div className="mb-3 flex items-center gap-2 px-3 py-2 bg-green-50 rounded-lg border border-green-200">
-              <span className="text-green-600 text-lg">✅</span>
-              <div>
-                <span className="text-sm font-bold text-green-700">{deliveredJobsStats.length} job{deliveredJobsStats.length !== 1 ? 's' : ''} delivered</span>
-                <p className="text-xs text-green-600">{archivedJobIds.length} archived · {inProgressJobsListStats.length} still in progress</p>
-              </div>
-            </div>
 
             {/* Overall — in-progress only */}
             <div className="mb-4 p-4 bg-gradient-to-r from-blue-500 to-purple-600 text-white rounded-lg">
