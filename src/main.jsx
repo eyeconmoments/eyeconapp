@@ -71,7 +71,8 @@ const rowToEmployee = (r) => ({
   emergencyPhone: r.emergency_phone || '', address: r.address || '',
   canBeAssigned: r.can_be_assigned !== false,
   personalNote: r.personal_note || '',
-  feedback: r.feedback || []
+  feedback: r.feedback || [],
+  email: r.email || ''
 });
 
 const rowToEntry = (r) => ({
@@ -1238,6 +1239,7 @@ function EyeconMoments() {
   const [loginPin, setLoginPin] = useState('');
   const [showStudentRegister, setShowStudentRegister] = useState(false);
   const [studentRegName, setStudentRegName] = useState('');
+  const [studentRegEmail, setStudentRegEmail] = useState('');
   const [studentRegPin, setStudentRegPin] = useState('');
   const [studentRegPinConfirm, setStudentRegPinConfirm] = useState('');
   const [studentRegError, setStudentRegError] = useState('');
@@ -2194,13 +2196,15 @@ function EyeconMoments() {
   const handleStudentRegister = async () => {
     setStudentRegError('');
     if (!studentRegName.trim()) { setStudentRegError('Please enter your full name.'); return; }
+    if (!studentRegEmail.trim() || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(studentRegEmail.trim())) { setStudentRegError('Please enter a valid email address.'); return; }
     if (!/^\d{4}$/.test(studentRegPin)) { setStudentRegError('PIN must be exactly 4 digits.'); return; }
     if (studentRegPin !== studentRegPinConfirm) { setStudentRegError('PINs do not match.'); return; }
     const username = studentRegName.trim().split(' ')[0] + '_' + Date.now().toString().slice(-4);
     const newEmp = {
       name: studentRegName.trim(), username, password: '', pin: studentRegPin,
       role: 'student', hourly_rate: 0, phone: '', emergency_contact: '',
-      emergency_phone: '', address: '', can_be_assigned: false
+      emergency_phone: '', address: '', can_be_assigned: false,
+      email: studentRegEmail.trim().toLowerCase()
     };
     const { data, error } = await db.from('employees').insert([newEmp]).select();
     if (error) { setStudentRegError('Could not create account: ' + error.message); return; }
@@ -2211,7 +2215,7 @@ function EyeconMoments() {
       try { sessionStorage.setItem('eyecon_saved_user', String(student.id)); } catch(_) {}
       setCurrentView('student-dashboard');
       setShowStudentRegister(false);
-      setStudentRegName(''); setStudentRegPin(''); setStudentRegPinConfirm('');
+      setStudentRegName(''); setStudentRegEmail(''); setStudentRegPin(''); setStudentRegPinConfirm('');
     }
   };
 
@@ -4972,13 +4976,18 @@ function EyeconMoments() {
             </div>
             <div className="rounded-2xl p-6 shadow-2xl" style={{background:'rgba(255,255,255,0.05)', border:'1px solid rgba(193,167,106,0.25)', backdropFilter:'blur(10px)'}}>
               <h2 className="text-white font-semibold text-lg mb-2 text-center">Create Your Account</h2>
-              <p className="text-center mb-5" style={{color:'rgba(255,255,255,0.5)', fontSize:13}}>Enter your name and choose a 4-digit PIN</p>
+              <p className="text-center mb-5" style={{color:'rgba(255,255,255,0.5)', fontSize:13}}>Enter your name, email, and choose a 4-digit PIN</p>
               <div className="space-y-3">
                 <input type="text" value={studentRegName} onChange={e => setStudentRegName(e.target.value)}
                   onKeyPress={e => e.key === 'Enter' && handleStudentRegister()}
                   className="w-full px-4 py-3 rounded-xl outline-none text-white placeholder-gray-400"
                   style={{background:'rgba(255,255,255,0.08)', border:'1px solid rgba(193,167,106,0.3)', fontSize:'16px'}}
                   placeholder="Your full name" autoFocus />
+                <input type="email" value={studentRegEmail} onChange={e => setStudentRegEmail(e.target.value)}
+                  onKeyPress={e => e.key === 'Enter' && handleStudentRegister()}
+                  className="w-full px-4 py-3 rounded-xl outline-none text-white placeholder-gray-400"
+                  style={{background:'rgba(255,255,255,0.08)', border:'1px solid rgba(193,167,106,0.3)', fontSize:'16px'}}
+                  placeholder="Your email address" />
                 <input type="password" value={studentRegPin} onChange={e => setStudentRegPin(e.target.value.replace(/\D/g,''))}
                   onKeyPress={e => e.key === 'Enter' && handleStudentRegister()} maxLength={4}
                   className="w-full px-4 py-3 rounded-xl text-center text-2xl tracking-widest outline-none text-white placeholder-gray-400"
