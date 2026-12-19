@@ -1479,6 +1479,7 @@ function EyeconMoments() {
   const [isExtractingCRM, setIsExtractingCRM] = useState(false);
   const [crmAIEditForm, setCrmAIEditForm] = useState(null);
   const [followUpInquiry, setFollowUpInquiry] = useState(null);
+  const [scheduledFollowUps, setScheduledFollowUps] = useState(() => { try { return JSON.parse(localStorage.getItem('eyecon_sched_fups') || '{}'); } catch(e) { return {}; } });
   const [looseThreads, setLooseThreads] = useState(() => {
     try {
       const saved = localStorage.getItem('eyecon_loose_threads_v2');
@@ -1508,6 +1509,9 @@ function EyeconMoments() {
   const [knownDrives, setKnownDrives] = useState(() => { try { return JSON.parse(localStorage.getItem('eyecon_known_drives') || '[]'); } catch { return []; } });
   const [spotlightJobId, setSpotlightJobId] = useState(null);
   const [parkedItineraries, setParkedItineraries] = useState(() => { try { return JSON.parse(localStorage.getItem('eyecon_parked_itins') || '[]'); } catch(e) { return []; } });
+  const [itineraryTemplates, setItineraryTemplates] = useState(() => { try { return JSON.parse(localStorage.getItem('eyecon_itin_templates') || '[]'); } catch(e) { return []; } });
+  const [showSaveTemplateModal, setShowSaveTemplateModal] = useState(false);
+  const [templateNameInput, setTemplateNameInput] = useState('');
   const [showParkedItins, setShowParkedItins] = useState(false);
   const [fileOverrideModal, setFileOverrideModal] = useState(null); // { jobId, locationIndex, drive, path, notes }
   const [pfLogModal, setPfLogModal] = useState(null); // { jobId } — project files log entry modal
@@ -5197,6 +5201,19 @@ function EyeconMoments() {
   const applyAssignment = async (jobId, type, empId) => {
     const job = editingJobs.find(j => j.id === jobId);
     if (!job) return;
+    if (empId) {
+      const emp = employees.find(e => e.id === empId);
+      const shootDate = job.shootDate ? new Date(job.shootDate).toDateString() : null;
+      if (shootDate && emp) {
+        const conflict = editingJobs.find(j =>
+          j.id !== jobId &&
+          j.shootDate &&
+          new Date(j.shootDate).toDateString() === shootDate &&
+          (j.photoAssignedTo === empId || (j.stages || []).some(s => s.assignedTo === empId))
+        );
+        if (conflict && !window.confirm(`⚠️ ${emp.name} is already assigned to "${conflict.jobName}" on this date. Assign anyway?`)) return;
+      }
+    }
     let updates = {};
     let newJob = {...job};
     if (type === 'photo') {
@@ -12357,11 +12374,13 @@ Notes: ${j.notes || 'none'}`;
           )}
           {/* Overdue follow-ups — visible to all admins */}
           {(() => {
+            const today = new Date().toISOString().split('T')[0];
             const overdueFollowUps = inquiries.filter(i => {
               if (i.status !== 'quoted' || i.followedUp) return false;
               const quotedDate = new Date(i.quotedDate || i.submittedDate);
               const days = Math.floor((currentTime - quotedDate) / (1000 * 60 * 60 * 24));
-              return days >= 7;
+              const schedDate = scheduledFollowUps[i.id];
+              return days >= 7 || (schedDate && schedDate <= today);
             });
             if (overdueFollowUps.length === 0) return null;
             return (
@@ -14397,6 +14416,28 @@ The Eyecon Moments Team
                           style={{background:'rgba(193,167,106,0.1)',color:'var(--gold)',border:'1px solid rgba(193,167,106,0.3)',cursor:'pointer',WebkitTapHighlightColor:'rgba(193,167,106,0.3)',touchAction:'manipulation'}}>
                           📸 Build from screenshot or text
                         </button>
+                        {/* Template Save/Load */}
+                        <div className="mt-3 grid grid-cols-2 gap-2">
+                          <button onClick={() => { setShowSaveTemplateModal(job.id); setTemplateNameInput(''); }}
+                            className={`py-2 rounded-lg font-semibold text-sm ${darkMode ? 'bg-gray-600 text-gray-100 hover:bg-gray-500' : 'bg-gray-200 text-gray-800 hover:bg-gray-300'}`}>
+                            💾 Save as Template
+                          </button>
+                          <select
+                            onChange={e => {
+                              const tpl = itineraryTemplates.find(t => t.name === e.target.value);
+                              if (!tpl) return;
+                              if (!window.confirm(`Apply template "${tpl.name}"? This will replace the current schedule.`)) { e.target.value = ''; return; }
+                              const updatedItinerary = { ...(job.itinerary || {}), scheduleItems: tpl.scheduleItems };
+                              db.from('jobs').update({ itinerary: updatedItinerary }).eq('id', job.id);
+                              setEditingJobs(prev => prev.map(j => j.id === job.id ? { ...j, itinerary: updatedItinerary } : j));
+                              e.target.value = '';
+                            }}
+                            defaultValue=""
+                            className={`py-2 rounded-lg text-sm font-semibold ${darkMode ? 'bg-gray-600 text-gray-100' : 'bg-gray-200 text-gray-800'}`}>
+                            <option value="">📂 Load Template</option>
+                            {itineraryTemplates.map(t => <option key={t.name} value={t.name}>{t.name}</option>)}
+                          </select>
+                        </div>
                         <button onClick={async () => {
                           if (!window.confirm(`Delete "${job.jobName}" from the itinerary builder? This cannot be undone.`)) return;
                           await db.from('jobs').delete().eq('id', job.id);
@@ -14416,6 +14457,45 @@ The Eyecon Moments Team
             )}
           </div>
         </div>
+
+        {/* Save Itinerary Template Modal */}
+        {showSaveTemplateModal && (() => {
+          const tplJob = editingJobs.find(j => j.id === showSaveTemplateModal);
+          const scheduleItems = tplJob?.itinerary?.scheduleItems || [];
+          return (
+            <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+              <div className={`w-full max-w-sm rounded-2xl shadow-2xl p-6 ${darkMode ? 'bg-gray-800 text-white' : 'bg-white text-gray-900'}`}>
+                <h3 className="text-lg font-bold mb-1">Save as Template</h3>
+                <p className={`text-sm mb-4 ${darkMode ? 'text-gray-400' : 'text-gray-500'}`}>{scheduleItems.length} schedule items will be saved.</p>
+                <input
+                  autoFocus
+                  value={templateNameInput}
+                  onChange={e => setTemplateNameInput(e.target.value)}
+                  placeholder="Template name (e.g. Full Wedding Day)"
+                  className={`w-full border rounded-lg px-3 py-2 text-sm mb-4 ${darkMode ? 'bg-gray-700 border-gray-600 text-white' : 'bg-white border-gray-300'}`}
+                />
+                <div className="flex gap-3">
+                  <button onClick={() => setShowSaveTemplateModal(false)}
+                    className={`flex-1 py-2 rounded-lg text-sm font-semibold ${darkMode ? 'bg-gray-700 text-gray-300' : 'bg-gray-100 text-gray-700'}`}>
+                    Cancel
+                  </button>
+                  <button onClick={() => {
+                    const name = templateNameInput.trim();
+                    if (!name) return;
+                    const updated = [...itineraryTemplates.filter(t => t.name !== name), { name, scheduleItems }];
+                    setItineraryTemplates(updated);
+                    localStorage.setItem('eyecon_itin_templates', JSON.stringify(updated));
+                    setShowSaveTemplateModal(false);
+                  }}
+                    disabled={!templateNameInput.trim()}
+                    className="flex-1 py-2 rounded-lg text-sm font-semibold bg-violet-600 text-white hover:bg-violet-700 disabled:opacity-50">
+                    Save
+                  </button>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
 
         {/* Itinerary Screenshot / Text Scan Modal */}
         {itinScanModal && (() => {
@@ -17808,12 +17888,14 @@ The Eyecon Moments Team
           
           {/* Follow-up needed alert */}
           {!crmSearch.trim() && (() => {
+            const _today = new Date().toISOString().split('T')[0];
             const needsFollowUp = inquiries.filter(i => {
               if (isArchivedInquiry(i)) return false;
               if (i.status !== 'quoted') return false;
               const quotedDate = new Date(i.quotedDate || i.submittedDate);
               const daysSinceQuoted = Math.floor((currentTime - quotedDate) / (1000 * 60 * 60 * 24));
-              return daysSinceQuoted >= 7 && !i.followedUp;
+              const schedDate = scheduledFollowUps[i.id];
+              return (daysSinceQuoted >= 7 && !i.followedUp) || (schedDate && schedDate <= _today);
             });
 
             if (needsFollowUp.length === 0) return null;
@@ -18598,6 +18680,34 @@ www.eyeconmoments.co.uk`;
                       <span>📞 Follow Up</span>
                       <span className="text-xs font-normal opacity-90 mt-0.5">{lastLine}</span>
                     </button>
+                  );
+                })()}
+                {/* Schedule follow-up reminder */}
+                {inquiry.status === 'quoted' && (() => {
+                  const schedDate = scheduledFollowUps[inquiry.id] || '';
+                  return (
+                    <div className={`mt-2 flex items-center gap-2 rounded-lg px-3 py-2 ${darkMode ? 'bg-gray-700' : 'bg-gray-100'}`}>
+                      <span className="text-xs shrink-0" style={{color: darkMode ? '#9ca3af' : '#6b7280'}}>📅 Remind me:</span>
+                      <input
+                        type="date"
+                        value={schedDate}
+                        min={new Date().toISOString().split('T')[0]}
+                        onChange={e => {
+                          const updated = { ...scheduledFollowUps, [inquiry.id]: e.target.value };
+                          setScheduledFollowUps(updated);
+                          localStorage.setItem('eyecon_sched_fups', JSON.stringify(updated));
+                        }}
+                        className={`flex-1 text-xs rounded px-2 py-1 border-0 bg-transparent ${darkMode ? 'text-white' : 'text-gray-800'}`}
+                      />
+                      {schedDate && (
+                        <button onClick={() => {
+                          const updated = { ...scheduledFollowUps };
+                          delete updated[inquiry.id];
+                          setScheduledFollowUps(updated);
+                          localStorage.setItem('eyecon_sched_fups', JSON.stringify(updated));
+                        }} className="text-xs text-red-400 hover:text-red-300">✕</button>
+                      )}
+                    </div>
                   );
                 })()}
                 {(inquiry.status === 'contacted' || inquiry.status === 'quoted' || inquiry.status === 'booked') && (
