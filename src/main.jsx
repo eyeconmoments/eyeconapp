@@ -1322,6 +1322,8 @@ function EyeconMoments() {
   const [showCalendarSync, setShowCalendarSync] = useState(false);
   const [gCalMonthEvents, setGCalMonthEvents] = useState([]); // Google Calendar events shown on Jobs Calendar
   const [gCalSyncing, setGCalSyncing] = useState(false);
+  const [gcalChangeLog, setGcalChangeLog] = useState(() => { try { return JSON.parse(localStorage.getItem('eyecon_gcal_log') || '[]'); } catch { return []; } });
+  const [showGcalLog, setShowGcalLog] = useState(false);
   const [importEventModal, setImportEventModal] = useState(null); // gcal event to preview/import
   const [gcalDragActive, setGcalDragActive] = useState(false); // true while dragging a gcal event card
   const [clientLinkModal, setClientLinkModal] = useState(null); // jobId for bottom-sheet modal
@@ -1463,6 +1465,10 @@ function EyeconMoments() {
   const [showBookingConfirmModal, setShowBookingConfirmModal] = useState(false);
   const [bookingConfirmInquiry, setBookingConfirmInquiry] = useState(null);
   const [bookingConfirmed, setBookingConfirmed] = useState(false); // true = show step-2 soundtrack prompt
+  const [bookingConfirmedDays, setBookingConfirmedDays] = useState([]); // shoot days for the confirmed booking
+  const [bookingConfirmedJobName, setBookingConfirmedJobName] = useState('');
+  const [bookingConfirmedJobId, setBookingConfirmedJobId] = useState('');
+  const [bookingAddedToGcal, setBookingAddedToGcal] = useState(false);
   const [quoteScanning, setQuoteScanning] = useState(false);
   const [quoteScanError, setQuoteScanError] = useState('');
   const [bookingNumDays, setBookingNumDays] = useState(1);
@@ -4845,6 +4851,93 @@ function EyeconMoments() {
   };
 
 
+  // Add a job/shoot directly to Google Calendar (create event via GAPI)
+  const addJobToGoogleCalendar = async (days, jobName, jobId) => {
+    if (!isGoogleSignedIn) { handleGoogleSignIn(); return false; }
+    try {
+      const calIds = [];
+      for (const day of days) {
+        if (!day.date) continue;
+        const start = new Date(`${day.date}T${day.startTime || '10:00'}:00`);
+        const end   = new Date(`${day.date}T${day.endTime   || '17:00'}:00`);
+        const event = {
+          summary: jobName,
+          location: day.venue || '',
+          description: `Eyecon Moments shoot · Job ID: ${jobId}`,
+          start: { dateTime: start.toISOString(), timeZone: 'Europe/London' },
+          end:   { dateTime: end.toISOString(),   timeZone: 'Europe/London' },
+          colorId: '2', // Sage green — shoot colour
+        };
+        const resp = await window.gapi.client.calendar.events.insert({ calendarId: 'primary', resource: event });
+        if (resp.result?.id) calIds.push(resp.result.id);
+      }
+      return calIds.length > 0;
+    } catch(e) {
+      console.error('addJobToGoogleCalendar error:', e);
+      return false;
+    }
+  };
+
+  // Snapshot Google Calendar events daily and log any changes
+  const checkGCalChanges = async () => {
+    if (!isGoogleSignedIn) return;
+    const SNAP_KEY = 'eyecon_gcal_snapshot';
+    const SNAP_TS_KEY = 'eyecon_gcal_snapshot_ts';
+    const lastTs = parseInt(localStorage.getItem(SNAP_TS_KEY) || '0');
+    const hoursSinceLast = (Date.now() - lastTs) / 3600000;
+    // Only run once per 23 hours
+    if (hoursSinceLast < 23) return;
+    try {
+      const twoYearsAhead = new Date();
+      twoYearsAhead.setFullYear(twoYearsAhead.getFullYear() + 2);
+      const response = await window.gapi.client.calendar.events.list({
+        calendarId: 'primary', timeMin: new Date().toISOString(),
+        timeMax: twoYearsAhead.toISOString(), showDeleted: false,
+        singleEvents: true, maxResults: 2500, orderBy: 'startTime',
+      });
+      const current = (response.result.items || []).map(e => ({
+        id: e.id,
+        summary: e.summary || '(no title)',
+        start: e.start?.dateTime || e.start?.date || '',
+        end: e.end?.dateTime || e.end?.date || '',
+        location: e.location || '',
+      }));
+      let prev = [];
+      try { prev = JSON.parse(localStorage.getItem(SNAP_KEY) || '[]'); } catch {}
+      const prevMap = Object.fromEntries(prev.map(e => [e.id, e]));
+      const currMap = Object.fromEntries(current.map(e => [e.id, e]));
+      const entries = [];
+      const ts = new Date().toISOString();
+      const dateLabel = new Date().toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+      for (const e of current) {
+        if (!prevMap[e.id]) {
+          entries.push({ id: `gcl-${Date.now()}-${e.id}`, ts, action: 'added', summary: e.summary, start: e.start, location: e.location });
+        } else {
+          const p = prevMap[e.id];
+          const changes = [];
+          if (p.summary !== e.summary) changes.push(`title: "${p.summary}" → "${e.summary}"`);
+          if (p.start !== e.start)   changes.push(`date/time changed`);
+          if (p.location !== e.location) changes.push(`location changed`);
+          if (changes.length) entries.push({ id: `gcl-${Date.now()}-${e.id}`, ts, action: 'changed', summary: e.summary, start: e.start, details: changes.join(', ') });
+        }
+      }
+      for (const e of prev) {
+        if (!currMap[e.id]) {
+          entries.push({ id: `gcl-${Date.now()}-${e.id}`, ts, action: 'removed', summary: e.summary, start: e.start });
+        }
+      }
+      if (entries.length > 0 || prev.length === 0) {
+        const newLog = [{ id: `gcl-day-${Date.now()}`, ts, type: 'daily-check', dateLabel, entries }, ...gcalChangeLog].slice(0, 365);
+        setGcalChangeLog(newLog);
+        localStorage.setItem('eyecon_gcal_log', JSON.stringify(newLog));
+      }
+      localStorage.setItem(SNAP_KEY, JSON.stringify(current));
+      localStorage.setItem(SNAP_TS_KEY, String(Date.now()));
+    } catch(e) {
+      console.error('checkGCalChanges error:', e);
+    }
+  };
+
   // Initialise gapi.client on mount so Calendar API is ready before sign-in
   useEffect(() => { initGoogleCalendar().catch(() => {}); }, []);
 
@@ -4852,6 +4945,7 @@ function EyeconMoments() {
     if (isGoogleSignedIn) {
       getUpcomingJobsFromCalendar();
       syncGCalForMonth(upcomingCalMonth, upcomingCalYear);
+      checkGCalChanges();
     }
   }, [isGoogleSignedIn]);
 
@@ -13894,6 +13988,37 @@ The Eyecon Moments Team
                                   <span className="bg-yellow-400 text-yellow-900 rounded-full px-1 font-bold" style={{fontSize:'9px'}}>{job.itinerary.sharedWith.length}</span>
                                 )}
                               </button>
+                              {/* Add to Google Calendar */}
+                              <button onClick={async (e) => {
+                                e.stopPropagation();
+                                const days = [];
+                                if (job.shootDate) {
+                                  // Build days from job notes if multi-day, otherwise single day
+                                  const noteLines = (job.notes || '').split('|');
+                                  const timeRe = /(\d{1,2}:\d{2})[\s–-]+(\d{1,2}:\d{2})/;
+                                  if (noteLines.length > 1) {
+                                    noteLines.forEach((line, i) => {
+                                      const dateMatch = line.match(/(\d{4}-\d{2}-\d{2})/);
+                                      const timeMatch = line.match(timeRe);
+                                      const venueMatch = line.match(/(?:Day \d+: [\d-]+,?\s*)(.+?)(?:,\s*\d{1,2}:\d{2}|$)/);
+                                      days.push({
+                                        date: dateMatch ? dateMatch[1] : (i === 0 ? job.shootDate : ''),
+                                        startTime: timeMatch ? timeMatch[1] : '10:00',
+                                        endTime: timeMatch ? timeMatch[2] : '17:00',
+                                        venue: venueMatch ? venueMatch[1].trim() : (job.itinerary?.venue || ''),
+                                      });
+                                    });
+                                  } else {
+                                    const timeMatch = (job.notes || '').match(timeRe);
+                                    days.push({ date: job.shootDate, startTime: timeMatch ? timeMatch[1] : '10:00', endTime: timeMatch ? timeMatch[2] : '17:00', venue: job.itinerary?.venue || '' });
+                                  }
+                                }
+                                const ok = await addJobToGoogleCalendar(days, job.jobName, job.id);
+                                if (ok) alert(`✅ "${job.jobName}" added to Google Calendar!`);
+                                else if (ok === false && isGoogleSignedIn) alert('Could not add to Google Calendar. Check your connection.');
+                              }} className="text-xs bg-white bg-opacity-20 hover:bg-opacity-30 px-2 py-1 rounded flex items-center gap-1">
+                                📅 {isGoogleSignedIn ? 'Add to Cal' : 'Connect GCal'}
+                              </button>
                               <button onClick={() => {
                                 if (liveItineraryJob !== job.id && !window.confirm(`Start live itinerary for "${job.jobName}"?\n\nThis shows the live schedule to all staff on their devices.`)) return;
                                 toggleLiveJob(job.id);
@@ -18308,6 +18433,10 @@ This booking is covered by our standard terms and conditions: www.eyeconmoments.
                         document.body.removeChild(a);
                         URL.revokeObjectURL(url);
                       }
+                      setBookingConfirmedDays(activeDays);
+                      setBookingConfirmedJobName(jobName);
+                      setBookingConfirmedJobId(jobId);
+                      setBookingAddedToGcal(false);
                       setBookingConfirmed(true); // show step-2 soundtrack prompt
                     }}
                       className="flex-1 py-2.5 rounded-lg text-sm font-semibold text-white"
@@ -18320,6 +18449,14 @@ This booking is covered by our standard terms and conditions: www.eyeconmoments.
                   {bookingConfirmed && (
                     <div className="mt-4 rounded-xl p-4 text-center space-y-3" style={{background:'rgba(167,139,250,0.1)',border:'1px solid rgba(167,139,250,0.3)'}}>
                       <p className="text-sm font-semibold" style={{color:'#c4b5fd'}}>✅ Booking confirmed!</p>
+                      {/* Add to Google Calendar */}
+                      <button onClick={async () => {
+                        const ok = await addJobToGoogleCalendar(bookingConfirmedDays, bookingConfirmedJobName, bookingConfirmedJobId);
+                        if (ok) { setBookingAddedToGcal(true); alert('✅ Added to Google Calendar!'); }
+                        else if (ok === false && isGoogleSignedIn) { alert('Could not add to Google Calendar. Check your connection and try again.'); }
+                      }} className={`block w-full py-2.5 rounded-lg text-sm font-semibold transition-colors ${bookingAddedToGcal ? 'bg-green-600 text-white' : 'bg-blue-600 text-white'}`}>
+                        {bookingAddedToGcal ? '📅 Added to Google Calendar ✓' : isGoogleSignedIn ? '📅 Add to Google Calendar' : '🔗 Connect Google Calendar'}
+                      </button>
                       {soundtrackUrl ? (() => {
                         const firstName = inq.customerName.split(' ')[0];
                         const subj = encodeURIComponent('Soundtrack Choices — Eyecon Moments');
@@ -24944,6 +25081,7 @@ Eyecon Moments
       'Location logged': '📍',
       'Job permanently deleted': '🗑️',
     };
+    const GCAL_ACTION_ICONS = { added: '📅➕', changed: '📅✏️', removed: '📅🗑️' };
     const filtered = activityLog.filter(e =>
       !logSearch || e.jobName?.toLowerCase().includes(logSearch.toLowerCase()) || e.action?.toLowerCase().includes(logSearch.toLowerCase()) || e.details?.toLowerCase().includes(logSearch.toLowerCase())
     );
@@ -24951,6 +25089,65 @@ Eyecon Moments
       <div className={`min-h-screen ${darkMode ? 'bg-gray-900' : 'bg-gray-50'}`}>
         {NavBar()}
         <div className="px-4 py-4 max-w-2xl mx-auto">
+
+          {/* Google Calendar Change Log */}
+          <div className="mb-6">
+            <div className="flex items-center justify-between mb-2">
+              <button onClick={() => setShowGcalLog(v => !v)} className={`flex items-center gap-2 text-sm font-bold ${darkMode ? 'text-white' : 'text-gray-900'}`}>
+                <span>📅 Google Calendar Change Log</span>
+                <span className={`text-xs px-2 py-0.5 rounded-full ${darkMode ? 'bg-gray-700 text-gray-300' : 'bg-gray-200 text-gray-600'}`}>{gcalChangeLog.length}</span>
+                <span className="text-xs">{showGcalLog ? '▲' : '▼'}</span>
+              </button>
+              <div className="flex items-center gap-2">
+                {isGoogleSignedIn && (
+                  <button onClick={async () => {
+                    // Force a re-check by clearing the timestamp
+                    localStorage.removeItem('eyecon_gcal_snapshot_ts');
+                    await checkGCalChanges();
+                    alert('Calendar log refreshed.');
+                  }} className={`text-xs px-2 py-1 rounded ${darkMode ? 'bg-gray-700 text-gray-300' : 'bg-gray-200 text-gray-600'}`}>Refresh</button>
+                )}
+                {gcalChangeLog.length > 0 && (
+                  <button onClick={() => { setGcalChangeLog([]); localStorage.removeItem('eyecon_gcal_log'); }} className="text-xs text-red-400 px-2 py-1 rounded">Clear</button>
+                )}
+              </div>
+            </div>
+            {showGcalLog && (
+              <div className={`rounded-xl overflow-hidden shadow ${darkMode ? 'bg-gray-800' : 'bg-white'}`}>
+                {gcalChangeLog.length === 0 ? (
+                  <div className={`text-center py-8 ${darkMode ? 'text-gray-500' : 'text-gray-400'}`}>
+                    <p className="text-sm">{isGoogleSignedIn ? 'No changes logged yet. The log updates once per day when you open the app.' : '🔗 Connect Google Calendar (Sync button on Jobs tab) to start logging changes.'}</p>
+                  </div>
+                ) : gcalChangeLog.map((day, di) => (
+                  <div key={day.id} className={di < gcalChangeLog.length - 1 ? `border-b ${darkMode ? 'border-gray-700' : 'border-gray-100'}` : ''}>
+                    <div className={`px-4 py-2 flex items-center gap-2 ${darkMode ? 'bg-gray-750' : 'bg-gray-50'}`}>
+                      <span className="text-xs font-semibold" style={{color:'var(--gold)'}}>{day.dateLabel}</span>
+                      {day.entries.length === 0
+                        ? <span className={`text-xs ${darkMode ? 'text-gray-400' : 'text-gray-500'}`}>No changes</span>
+                        : <span className={`text-xs ${darkMode ? 'text-gray-400' : 'text-gray-500'}`}>{day.entries.length} change{day.entries.length !== 1 ? 's' : ''}</span>
+                      }
+                    </div>
+                    {day.entries.map((e, ei) => {
+                      const startFmt = e.start ? (() => { try { return new Date(e.start).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' }); } catch { return e.start; } })() : '';
+                      return (
+                        <div key={e.id} className={`flex items-start gap-3 px-4 py-2.5 ${ei < day.entries.length - 1 ? `border-b ${darkMode ? 'border-gray-700' : 'border-gray-100'}` : ''}`}>
+                          <span className="text-base flex-shrink-0">{GCAL_ACTION_ICONS[e.action] || '📅'}</span>
+                          <div className="flex-1 min-w-0">
+                            <p className={`text-sm font-semibold ${darkMode ? 'text-white' : 'text-gray-900'}`}>{e.summary}</p>
+                            <p className={`text-xs ${darkMode ? 'text-gray-400' : 'text-gray-500'}`}>
+                              {e.action === 'added' ? `Added · ${startFmt}${e.location ? ' · ' + e.location : ''}` : e.action === 'removed' ? `Removed · was on ${startFmt}` : `Changed · ${e.details}`}
+                            </p>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Activity Log */}
           <div className="flex items-center justify-between mb-3">
             <h2 className={`text-lg font-bold ${darkMode ? 'text-white' : 'text-gray-900'}`}>Activity Log</h2>
             {activityLog.length > 0 && (
