@@ -1484,6 +1484,8 @@ function EyeconMoments() {
   const [crmAIExtracted, setCrmAIExtracted] = useState(null);
   const [isExtractingCRM, setIsExtractingCRM] = useState(false);
   const [crmAIEditForm, setCrmAIEditForm] = useState(null);
+  const [expandedSearchId, setExpandedSearchId] = useState(null);
+  const [isExtractingQuoteScreenshot, setIsExtractingQuoteScreenshot] = useState(false);
   const [followUpInquiry, setFollowUpInquiry] = useState(null);
   const [scheduledFollowUps, setScheduledFollowUps] = useState(() => { try { return JSON.parse(localStorage.getItem('eyecon_sched_fups') || '{}'); } catch(e) { return {}; } });
   const [looseThreads, setLooseThreads] = useState(() => {
@@ -3444,6 +3446,56 @@ function EyeconMoments() {
         setCrmAIEditForm({ name: parsed.name, phone: parsed.phone, email: parsed.email, eventDate: data.eventDate || '', eventType: data.eventType || 'wedding', notes: notesText });
       } catch (err) { alert('Could not extract details — ' + (err.message || 'try a clearer screenshot, or enter manually.')); setCrmAIImage(null); }
       setIsExtractingCRM(false);
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleQuoteScreenshotUpload = (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = async (event) => {
+      const compressed = await compressImageForAI(event.target.result);
+      setIsExtractingQuoteScreenshot(true);
+      try {
+        const base64Data = compressed.split(',')[1];
+        const apiKey = anthropicKey || localStorage.getItem('eyecon_anthropic_key') || '';
+        if (!apiKey) throw new Error('Add your Claude API key in Settings first');
+        const res = await fetch('/.netlify/functions/claude-chat', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            clientApiKey: apiKey,
+            model: 'claude-haiku-4-5-20251001',
+            max_tokens: 512,
+            messages: [{
+              role: 'user',
+              content: [
+                { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: base64Data } },
+                { type: 'text', text: 'This is a screenshot of an enquiry message (Instagram DM, WhatsApp, email, etc.). Extract the customer details. Reply ONLY with JSON: { "customerName": "", "phone": "", "email": "", "eventDate": "YYYY-MM-DD or empty", "eventType": "wedding/mehndi/engagement/party/other" }. If a field is not visible, use an empty string. For eventDate, use the current year (' + new Date().getFullYear() + ') if only a day/month is shown.' }
+              ]
+            }],
+          }),
+        });
+        const result = await res.json();
+        if (!res.ok) throw new Error(result?.error?.message || result?.error || `API error ${res.status}`);
+        const text = result.content?.[0]?.text || '';
+        const jsonMatch = text.match(/\{[\s\S]*\}/);
+        if (!jsonMatch) throw new Error('No details found in image');
+        const data = JSON.parse(jsonMatch[0]);
+        setQuoteData(prev => ({
+          ...prev,
+          clientName: data.customerName || data.name || prev.clientName,
+          clientPhone: data.phone || prev.clientPhone,
+          clientEmail: data.email || prev.clientEmail,
+          eventType: data.eventType || prev.eventType,
+          dates: data.eventDate ? prev.dates.map((d, i) => i === 0 ? { ...d, date: data.eventDate } : d) : prev.dates,
+        }));
+        alert('✅ Details filled from screenshot — please review and adjust.');
+      } catch (err) {
+        alert('Could not extract details — ' + (err.message || 'try a clearer screenshot, or fill in manually.'));
+      }
+      setIsExtractingQuoteScreenshot(false);
     };
     reader.readAsDataURL(file);
   };
@@ -18484,11 +18536,13 @@ This booking is covered by our standard terms and conditions: www.eyeconmoments.
           {/* Search results */}
           {crmSearch.trim() && (() => {
             const q = crmSearch.trim().toLowerCase();
-            const results = inquiries.filter(i =>
-              (i.customerName || '').toLowerCase().includes(q) ||
-              (i.email || '').toLowerCase().includes(q) ||
-              (i.phone || '').toLowerCase().includes(q)
-            );
+            const results = inquiries
+              .filter(i =>
+                (i.customerName || '').toLowerCase().includes(q) ||
+                (i.email || '').toLowerCase().includes(q) ||
+                (i.phone || '').toLowerCase().includes(q)
+              )
+              .sort((a, b) => new Date(b.submittedDate) - new Date(a.submittedDate));
             if (results.length === 0) return (
               <div className={`${darkMode ? 'bg-gray-800 text-gray-400' : 'bg-white text-gray-500'} rounded-lg shadow p-6 text-center text-sm`}>
                 No customers found for "{crmSearch}"
@@ -18499,6 +18553,7 @@ This booking is covered by our standard terms and conditions: www.eyeconmoments.
                 <p className={`text-xs font-semibold px-1 ${darkMode ? 'text-gray-400' : 'text-gray-500'}`}>{results.length} result{results.length !== 1 ? 's' : ''}</p>
                 {results.map(inquiry => {
                   const isBooked = inquiry.status === 'booked';
+                  const isExpanded = expandedSearchId === inquiry.id;
                   const statusColors = {
                     new: darkMode ? 'bg-blue-900 text-blue-300' : 'bg-blue-100 text-blue-700',
                     contacted: darkMode ? 'bg-yellow-900 text-yellow-300' : 'bg-yellow-100 text-yellow-700',
@@ -18507,7 +18562,10 @@ This booking is covered by our standard terms and conditions: www.eyeconmoments.
                     declined: darkMode ? 'bg-gray-700 text-gray-400' : 'bg-gray-100 text-gray-500',
                   };
                   return (
-                    <div key={inquiry.id} className={`${darkMode ? 'bg-gray-800' : 'bg-white'} rounded-lg shadow p-4 ${isBooked ? 'border-l-4 border-green-500' : ''}`}>
+                    <div key={inquiry.id}
+                      className={`${darkMode ? 'bg-gray-800' : 'bg-white'} rounded-lg shadow p-4 ${isBooked ? 'border-l-4 border-green-500' : ''} cursor-pointer`}
+                      onClick={() => setExpandedSearchId(isExpanded ? null : inquiry.id)}
+                    >
                       <div className="flex justify-between items-start">
                         <div className="flex items-start gap-3">
                           {inquiry.contactPhoto
@@ -18526,7 +18584,31 @@ This booking is covered by our standard terms and conditions: www.eyeconmoments.
                             {inquiry.phone && <p className={`text-xs ${darkMode ? 'text-gray-500' : 'text-gray-500'}`}>{inquiry.phone}</p>}
                           </div>
                         </div>
+                        <span className={`text-xs ${darkMode ? 'text-gray-500' : 'text-gray-400'}`}>{isExpanded ? '▲' : '▼'}</span>
                       </div>
+                      {isExpanded && (
+                        <div className={`mt-3 pt-3 border-t ${darkMode ? 'border-gray-700' : 'border-gray-100'} space-y-2 text-sm`} onClick={e => e.stopPropagation()}>
+                          {inquiry.budget && <p className={darkMode ? 'text-gray-300' : 'text-gray-700'}>💰 Budget: {inquiry.budget}</p>}
+                          {inquiry.details && inquiry.details !== 'Added via Instagram screenshot' && (
+                            <p className={`italic ${darkMode ? 'text-gray-400' : 'text-gray-600'}`}>{inquiry.details}</p>
+                          )}
+                          {inquiry.notes && <p className={darkMode ? 'text-gray-300' : 'text-gray-700'}>📝 {inquiry.notes}</p>}
+                          <div className="flex gap-2 flex-wrap pt-1">
+                            <button
+                              onClick={() => {
+                                const snap = inquiry.quoteSnapshot || (() => { try { const s = localStorage.getItem(`quote_snap_${inquiry.id}`); return s ? JSON.parse(s) : null; } catch { return null; } })();
+                                setQuoteData(snap ? { ...snap } : { clientName: inquiry.customerName, clientEmail: inquiry.email||'', clientPhone: inquiry.phone||'', eventType: inquiry.eventType||'wedding', numDays: 1, dates: [{ date: inquiry.eventDate ? new Date(inquiry.eventDate).toISOString().split('T')[0] : '', startTime:'10:00', endTime:'22:00', location:'', postcode:'', distance:0, photo:true, video:true, numPhotographers:1, videoType:'dual' }], wantPhoto:true, wantVideo:true, numPhotographers:1, numVideographers:1, notes: inquiry.notes||'', discount:0 });
+                                setCrmQuoteInquiry(inquiry); setShowCRMQuoteModal(true);
+                              }}
+                              className="text-xs px-3 py-1.5 bg-indigo-600 text-white rounded-lg font-semibold hover:bg-indigo-700"
+                            >📄 Quote</button>
+                            <button
+                              onClick={() => deleteInquiry(inquiry.id)}
+                              className="text-xs px-3 py-1.5 bg-red-500 text-white rounded-lg font-semibold hover:bg-red-600"
+                            >🗑️ Delete</button>
+                          </div>
+                        </div>
+                      )}
                     </div>
                   );
                 })}
@@ -23107,10 +23189,16 @@ Eyecon Moments
           <div className={`${darkMode ? 'bg-gray-800' : 'bg-white'} rounded-lg shadow p-4`}>
             <div className="flex justify-between items-center mb-4">
               <h2 className={`text-xl font-bold ${darkMode ? 'text-white' : 'text-gray-800'}`}>💰 {quoteType} Quote Calculator</h2>
-              <button onClick={() => { if (window.confirm('Clear current quote and start fresh?')) { const blank = { clientName:'',clientEmail:'',clientPhone:'',eventType:'wedding',numDays:1,dates:[{date:'',startTime:'10:00',endTime:'22:00',location:'',postcode:'',distance:0,photo:true,video:true,numPhotographers:1,videoType:'dual'}],wantPhoto:true,wantVideo:true,numPhotographers:1,numVideographers:1,videoType:'dual',location:'',postcode:'',distance:0,travelFee:0,notes:'',discount:0,adminPriceAdjustment:0,priceOverride:0,teamNotes:'' }; setQuoteData(blank); localStorage.removeItem('eyecon_quote_draft'); } }}
-                className={`text-xs px-3 py-1 rounded-lg ${darkMode ? 'bg-gray-600 text-gray-300 hover:bg-gray-500' : 'bg-gray-100 text-gray-600 hover:bg-gray-200'}`}>
-                🗑 New Quote
-              </button>
+              <div className="flex items-center gap-2">
+                <label className={`flex items-center gap-1.5 text-xs px-3 py-1 rounded-lg cursor-pointer font-semibold ${isExtractingQuoteScreenshot ? 'opacity-60 pointer-events-none' : ''} bg-purple-600 text-white hover:bg-purple-700`} title="Upload a WhatsApp/Instagram screenshot to auto-fill client details">
+                  {isExtractingQuoteScreenshot ? '⏳ Reading…' : '📸 Fill from Screenshot'}
+                  <input type="file" accept="image/*" className="hidden" onChange={handleQuoteScreenshotUpload} disabled={isExtractingQuoteScreenshot} />
+                </label>
+                <button onClick={() => { if (window.confirm('Clear current quote and start fresh?')) { const blank = { clientName:'',clientEmail:'',clientPhone:'',eventType:'wedding',numDays:1,dates:[{date:'',startTime:'10:00',endTime:'22:00',location:'',postcode:'',distance:0,photo:true,video:true,numPhotographers:1,videoType:'dual'}],wantPhoto:true,wantVideo:true,numPhotographers:1,numVideographers:1,videoType:'dual',location:'',postcode:'',distance:0,travelFee:0,notes:'',discount:0,adminPriceAdjustment:0,priceOverride:0,teamNotes:'' }; setQuoteData(blank); localStorage.removeItem('eyecon_quote_draft'); } }}
+                  className={`text-xs px-3 py-1 rounded-lg ${darkMode ? 'bg-gray-600 text-gray-300 hover:bg-gray-500' : 'bg-gray-100 text-gray-600 hover:bg-gray-200'}`}>
+                  🗑 New Quote
+                </button>
+              </div>
             </div>
 
             {/* Client Details */}
