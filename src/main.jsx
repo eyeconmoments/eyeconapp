@@ -2342,17 +2342,22 @@ function EyeconMoments() {
   };
 
   const openMail = (mailtoHref) => {
-    if (/Android|iPhone|iPad|iPod/i.test(navigator.userAgent)) {
+    const withoutScheme = mailtoHref.slice('mailto:'.length);
+    const qIdx = withoutScheme.indexOf('?');
+    const rawTo = qIdx === -1 ? withoutScheme : withoutScheme.slice(0, qIdx);
+    const qs = qIdx === -1 ? '' : withoutScheme.slice(qIdx + 1);
+    const params = new URLSearchParams(qs);
+    const to = decodeURIComponent(rawTo);
+    const su = params.get('subject') || '';
+    const body = params.get('body') || '';
+
+    if (/iPhone|iPad|iPod/i.test(navigator.userAgent)) {
+      // Try Gmail app (googlegmail:// scheme); fall back to mailto: if not installed
+      window.location.href = `googlegmail:///co?to=${encodeURIComponent(to)}&subject=${encodeURIComponent(su)}&body=${encodeURIComponent(body)}`;
+      setTimeout(() => { if (!document.hidden) window.location.href = mailtoHref; }, 600);
+    } else if (/Android/i.test(navigator.userAgent)) {
       window.location.href = mailtoHref;
     } else {
-      const withoutScheme = mailtoHref.slice('mailto:'.length);
-      const qIdx = withoutScheme.indexOf('?');
-      const rawTo = qIdx === -1 ? withoutScheme : withoutScheme.slice(0, qIdx);
-      const qs = qIdx === -1 ? '' : withoutScheme.slice(qIdx + 1);
-      const params = new URLSearchParams(qs);
-      const to = decodeURIComponent(rawTo);
-      const su = params.get('subject') || '';
-      const body = params.get('body') || '';
       window.open(
         `https://mail.google.com/mail/?view=cm&authuser=eyecon.moments%40gmail.com&to=${encodeURIComponent(to)}&su=${encodeURIComponent(su)}&body=${encodeURIComponent(body)}`,
         '_blank'
@@ -6362,7 +6367,7 @@ Notes: ${j.notes || 'none'}`;
                   className="flex items-center gap-3 w-full px-4 py-3.5 rounded-xl bg-gray-800 text-white text-sm font-medium hover:bg-gray-700">
                   📧 Pre-fill consultation link — {clientEmail || 'no email on file'}
                 </button>
-                <button onClick={() => { openGmail(clientEmail, decodeURIComponent(consultSubj), decodeURIComponent(consultBod)); setClientLinkModal(null); }}
+                <button onClick={() => { openMail(`mailto:${clientEmail}?subject=${consultSubj}&body=${consultBod}`); setClientLinkModal(null); }}
                   className="flex items-center gap-3 w-full px-4 py-3.5 rounded-xl bg-indigo-700 hover:bg-indigo-600 text-white text-sm font-medium">
                   📅 Ask when suits for consultation
                 </button>
