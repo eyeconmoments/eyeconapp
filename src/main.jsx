@@ -6362,7 +6362,7 @@ Notes: ${j.notes || 'none'}`;
                   className="flex items-center gap-3 w-full px-4 py-3.5 rounded-xl bg-gray-800 text-white text-sm font-medium hover:bg-gray-700">
                   📧 Pre-fill consultation link — {clientEmail || 'no email on file'}
                 </button>
-                <button onClick={() => { openGmail(clientEmail, decodeURIComponent(consultSubj), decodeURIComponent(consultBod)); setClientLinkModal(null); }}
+                <button onClick={() => { openMail(`mailto:${clientEmail}?subject=${consultSubj}&body=${consultBod}`); setClientLinkModal(null); }}
                   className="flex items-center gap-3 w-full px-4 py-3.5 rounded-xl bg-indigo-700 hover:bg-indigo-600 text-white text-sm font-medium">
                   📅 Ask when suits for consultation
                 </button>
