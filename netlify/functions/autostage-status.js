@@ -4,7 +4,11 @@
 //   POST  requires  Authorization: Bearer <AUTOSTAGE_WRITE_TOKEN>  (Netlify env var).
 //         The token is stored only in the user's local settings.json and in Netlify env vars —
 //         it is never in the public app download.
-//   GET   is open — the admin-only restriction is enforced on the frontend.
+//   GET   is open — the app does not use Supabase Auth or server-side sessions, so there
+//         is no JWT to verify server-side.  The admin-only restriction is enforced on the
+//         frontend, and the Windows app strips client names from the sequence name before
+//         pushing (stores "Stage 6" not "Stage 6 CLIENT NAME"), so the endpoint never
+//         exposes identifying data.
 //
 // One-time Supabase setup — run once in your Supabase SQL editor:
 //

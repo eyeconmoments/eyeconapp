@@ -6,11 +6,20 @@ settings.json.  The token is never in the app binary or public download.
 from __future__ import annotations
 
 import json
+import re
 import threading
 import time
 import urllib.request
 
 _MIN_INTERVAL = 10  # seconds between pushes
+
+
+def _stage_label(name: str) -> str:
+    """Return just the 'Stage N' part of the sequence name, dropping any client
+    suffix (e.g. 'Stage 6 SAM MUSIC' → 'Stage 6').  The GET endpoint has no
+    server-side user auth, so the stored name must not carry client names."""
+    m = re.match(r'(Stage\s+\d+)', name or '', re.IGNORECASE)
+    return m.group(1) if m else "Autostage run"
 
 
 class StatusPusher:
@@ -19,7 +28,7 @@ class StatusPusher:
         self._token = token
         self._lock = threading.Lock()
         self._state: dict = {
-            "seq_name": seq_name,
+            "seq_name": _stage_label(seq_name),
             "phase": "",
             "done": 0,
             "total": 0,
