@@ -1,0 +1,128 @@
+name: Build Premiere Autostage (Windows .exe)
+
+on:
+  push:
+    branches: [ "claude/sleepy-ramanujan-dxd2gh", "main" ]
+    paths:
+      - "premiere-autostage/**"
+      - ".github/workflows/build-premiere-autostage.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write   # to publish the .exe to the fixed "autostage-latest" release
+
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: premiere-autostage
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller pytest
+
+      - name: Unit tests
+        run: python -m pytest -q tests
+
+      - name: Self-test from source
+        run: |
+          python autostage.py --selftest selftest-src.json
+          Get-Content selftest-src.json
+
+      - name: Stamp build number
+        run: |
+          "# Written by the build.`nBUILD = $env:GITHUB_RUN_NUMBER`nCOMMIT = `"$env:GITHUB_SHA`"" | Set-Content -Encoding utf8NoBOM app/build_info.py
+          Get-Content app/build_info.py
+
+      - name: Build .exe
+        run: >
+          pyinstaller --noconfirm --clean --onefile --windowed
+          --name PremiereAutostage
+          --add-data "cep_panel;cep_panel"
+          --add-data "app/jsx;app/jsx"
+          --collect-all winrt
+          --collect-data certifi
+          --icon assets/autostage.ico
+          --add-data "assets;assets"
+          --hidden-import win32com.propsys
+          --hidden-import win32com.shell
+          --hidden-import win32timezone
+          autostage.py
+
+      - name: Self-test the packaged .exe
+        run: |
+          $p = Start-Process -FilePath dist\PremiereAutostage.exe -ArgumentList '--selftest', "$PWD\selftest-exe.json" -Wait -PassThru
+          Get-Content selftest-exe.json
+          if ($p.ExitCode -ne 0) { throw "selftest failed with exit code $($p.ExitCode)" }
+          $r = Get-Content selftest-exe.json | ConvertFrom-Json
+          if (-not ($r.ocr -contains 'Auto')) { throw "Windows OCR did not read the test word 'Auto'" }
+          if ($r.gui -ne 'ok') { throw "window failed to open: $($r.gui)" }
+          if ($r.shortcut -ne 'ok') { throw "shortcut: $($r.shortcut)" }
+          if ($r.taskbar -ne 'ok') { throw "taskbar: $($r.taskbar)" }
+          if (-not $r.icon_bundled) { throw "icon not bundled" }
+
+      - name: Self-test a restart after update (new exe started by the old one)
+        timeout-minutes: 8
+        run: |
+          function Relaunch($mode, $out) {
+            Remove-Item $out -ErrorAction SilentlyContinue
+            $dir = "$PWD\rt$($mode.Length)"
+            New-Item -ItemType Directory -Force $dir | Out-Null
+            Copy-Item dist\PremiereAutostage.exe $dir\
+            $p = Start-Process -FilePath $dir\PremiereAutostage.exe -ArgumentList $mode, $out -PassThru
+            $p.WaitForExit(60000) | Out-Null
+            for ($i = 0; $i -lt 90 -and -not (Test-Path $out); $i++) { Start-Sleep 1 }
+            Start-Sleep 2
+            if (Test-Path $out) { return (Get-Content $out -Raw | ConvertFrom-Json) } else { return $null }
+          }
+          $raw = Relaunch '--relaunch-test-raw' "$PWD\relaunch-raw.json"
+          "Without the fix (for information): $(if ($raw) { 'started, gui=' + $raw.gui } else { 'did not start' })"
+          Get-Process PremiereAutostage -ErrorAction SilentlyContinue | Stop-Process -Force
+          $r = Relaunch '--relaunch-test' "$PWD\relaunch.json"
+          if (-not $r) { throw "the restarted exe never started (the update-restart bug)" }
+          if ($r.gui -ne 'ok' -or $r.imports -ne 'ok') { throw "restarted exe broken: $($r | ConvertTo-Json)" }
+          "Restart after update: OK"
+
+      - name: Package
+        run: |
+          New-Item -ItemType Directory -Force out | Out-Null
+          Copy-Item dist\PremiereAutostage.exe out\
+          Copy-Item README.md out\
+          Copy-Item selftest-exe.json out\
+          $hash = (Get-FileHash out\PremiereAutostage.exe -Algorithm SHA256).Hash.ToLower()
+          $notes = (git log -1 --format=%s)
+          @{ build = [int]$env:GITHUB_RUN_NUMBER; sha256 = $hash; commit = $env:GITHUB_SHA; notes = $notes } |
+            ConvertTo-Json | Set-Content -Encoding utf8NoBOM out\version.json
+          Get-Content out\version.json
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PremiereAutostage-windows
+          path: premiere-autostage/out/
+          retention-days: 30
+
+      - name: Publish to the fixed download link (autostage-latest)
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view autostage-latest *> $null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create autostage-latest --prerelease --target $env:GITHUB_SHA `
+              --title "Premiere Autostage - latest build" `
+              --notes "Download PremiereAutostage.exe. The tool updates itself from here."
+            if ($LASTEXITCODE -ne 0) { throw "could not create release" }
+          }
+          # exe first, then version.json, so the tool never sees a version it can't download yet
+          gh release upload autostage-latest out\PremiereAutostage.exe --clobber
+          if ($LASTEXITCODE -ne 0) { throw "upload exe failed" }
+          gh release upload autostage-latest out\version.json --clobber
+          if ($LASTEXITCODE -ne 0) { throw "upload version.json failed" }
