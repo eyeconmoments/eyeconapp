@@ -93,11 +93,11 @@ def test_stop_is_resumable_and_colour_phase_resumes_then_warps(fake_premiere, mo
     from app import colour
     calls = []
 
-    def fake_colour(bridge, clicker, seq_id, clip, js):
+    def fake_colour(bridge, clicker, seq_id, clip, js, fail_tracker=None):
         calls.append(clip["name"])
         if len(calls) == 4:
             stop.set()
-        return type("R", (), {"ok": True, "attempts": 1, "detail": "ok"})()
+        return type("R", (), {"ok": True, "attempts": 1, "detail": "ok", "elapsed": 0.0})()
     monkeypatch.setattr(colour, "colour_clip", fake_colour)
     monkeypatch.setattr(colour, "AutoClicker", lambda *a, **k: None)
     stop = threading.Event()
@@ -140,14 +140,14 @@ def fake_colour(monkeypatch, bridge, fail=(), lost_once=()):
     from app import colour
     calls = []
 
-    def go(b, clicker, seq_id, clip, js):
+    def go(b, clicker, seq_id, clip, js, fail_tracker=None):
         calls.append(clip["name"])
         ok = clip["name"] not in fail
         if ok:
             bridge.uncoloured.discard(clip["name"])
         if clip["name"] in lost_once and calls.count(clip["name"]) == 1:
             bridge.uncoloured.add(clip["name"])
-        return type("R", (), {"ok": ok, "attempts": 1, "detail": "ok" if ok else "no change"})()
+        return type("R", (), {"ok": ok, "attempts": 1, "detail": "ok" if ok else "no change", "elapsed": 0.0})()
     monkeypatch.setattr(colour, "colour_clip", go)
     monkeypatch.setattr(colour, "AutoClicker", lambda *a, **k: None)
     return calls

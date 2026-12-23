@@ -413,7 +413,7 @@ AS.resetBasic = function (comp) {
     }
 };
 
-AS.addLumetriQE = function (t, ti) {
+AS.addLumetriQE = function (t, i, ti) {
     app.enableQE();
     var effect = qe.project.getVideoEffectByName('Lumetri Color');
     if (!effect) { throw new Error('QE could not find the "Lumetri Color" effect. Is Lumetri Color installed?'); }
@@ -421,31 +421,40 @@ AS.addLumetriQE = function (t, ti) {
     if (!qseq) { throw new Error('QE has no active sequence. Make sure the sequence is open in Premiere\'s timeline.'); }
     var qtrack = qseq.getVideoTrackAt(t - 1);
     if (!qtrack) { throw new Error('QE could not find video track V' + t + '.'); }
-    var numItems = AS.safe(function () { return qtrack.numItems; }, 0);
-    /* Use a generous tolerance (1 s) so nests and clips near cuts always match. */
-    var tolerance = 1.0;
     var found = null;
     var debugItems = [];
-    for (var k = 0; k < numItems; k++) {
-        var it = qtrack.getItemAt(k);
-        var type = AS.safe(function () { return it.type; }, '');
-        if (type === 'Empty') { continue; }
-        var itName = AS.safe(function () { return it.name; }, '');
-        var secs = AS.safe(function () { return Number(it.start.secs); }, null);
-        debugItems.push(itName + '@' + (secs !== null ? secs.toFixed(3) : '?'));
-        if (secs !== null && Math.abs(secs - ti.start.seconds) < tolerance && itName === ti.name) {
-            found = it;
-            break;
+    /* Pass 1: direct index — same clip position in both APIs. Fastest and most reliable. */
+    var byIndex = AS.safe(function () { return qtrack.getItemAt(i); }, null);
+    if (byIndex && AS.safe(function () { return byIndex.type; }, '') !== 'Empty') {
+        var indexName = AS.safe(function () { return byIndex.name; }, '');
+        debugItems.push(indexName + '@idx' + i);
+        if (indexName === ti.name) {
+            found = byIndex;
         }
     }
+    /* Pass 2: scan by name + 1 s time tolerance (handles index shifts from edits). */
     if (!found) {
-        /* Fallback: match by start time only (name might differ for nests). */
-        for (var k2 = 0; k2 < numItems; k2++) {
+        var numItems = AS.safe(function () { return qtrack.numItems; }, 0);
+        for (var k = 0; k < numItems; k++) {
+            var it = qtrack.getItemAt(k);
+            if (AS.safe(function () { return it.type; }, '') === 'Empty') { continue; }
+            var itName = AS.safe(function () { return it.name; }, '');
+            var secs = AS.safe(function () { return Number(it.start.secs); }, null);
+            debugItems.push(itName + '@' + (secs !== null ? secs.toFixed(3) : '?'));
+            if (secs !== null && Math.abs(secs - ti.start.seconds) < 1.0 && itName === ti.name) {
+                found = it;
+                break;
+            }
+        }
+    }
+    /* Pass 3: time-only fallback for nests whose QE name differs. */
+    if (!found) {
+        var numItems2 = AS.safe(function () { return qtrack.numItems; }, 0);
+        for (var k2 = 0; k2 < numItems2; k2++) {
             var it2 = qtrack.getItemAt(k2);
-            var type2 = AS.safe(function () { return it2.type; }, '');
-            if (type2 === 'Empty') { continue; }
+            if (AS.safe(function () { return it2.type; }, '') === 'Empty') { continue; }
             var secs2 = AS.safe(function () { return Number(it2.start.secs); }, null);
-            if (secs2 !== null && Math.abs(secs2 - ti.start.seconds) < tolerance) {
+            if (secs2 !== null && Math.abs(secs2 - ti.start.seconds) < 1.0) {
                 found = it2;
                 break;
             }
@@ -453,7 +462,7 @@ AS.addLumetriQE = function (t, ti) {
     }
     if (!found) {
         throw new Error('QE could not find clip "' + ti.name + '" on V' + t +
-            ' (start=' + ti.start.seconds.toFixed(3) + 's). ' +
+            ' (index=' + i + ', start=' + ti.start.seconds.toFixed(3) + 's). ' +
             'QE items on V' + t + ': [' + debugItems.join(', ') + ']. ' +
             'This can happen if the sequence was not properly activated or if the clip is a graphic/title.');
     }
@@ -474,7 +483,7 @@ AS.prepareColour = function (seqId, t, i, name, start) {
     var r = { added: false };
     if (AS.lumetriComponents(ti).length === 0) {
         /* addLumetriQE now throws with a descriptive message on failure. */
-        AS.addLumetriQE(t, ti);
+        AS.addLumetriQE(t, i, ti);
         ti = AS.getClip(seq, t, i, name, start);
         r.added = true;
         var verifyComps = AS.lumetriComponents(ti);
