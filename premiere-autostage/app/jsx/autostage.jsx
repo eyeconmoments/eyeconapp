@@ -425,18 +425,17 @@ AS.addLumetriQE = function (t, i, ti) {
     var debugItems = [];
     /* Pass 1: direct index — same clip position in both APIs.
        QE includes Empty gaps; scripting API does not, so the raw index can differ.
-       Guard with both name AND start-time (5 s) so a gap offset or same-name clip
-       does not produce a false match. */
+       Guard with both name AND start-time (0.5 s) to reject same-name neighbours. */
     var byIndex = AS.safe(function () { return qtrack.getItemAt(i); }, null);
     if (byIndex && AS.safe(function () { return byIndex.type; }, '') !== 'Empty') {
         var indexName = AS.safe(function () { return byIndex.name; }, '');
         var indexSecs = AS.safe(function () { return Number(byIndex.start.secs); }, null);
         debugItems.push(indexName + '@idx' + i + '(' + (indexSecs !== null ? indexSecs.toFixed(3) : '?') + 's)');
-        if (indexName === ti.name && indexSecs !== null && Math.abs(indexSecs - ti.start.seconds) < 5.0) {
+        if (indexName === ti.name && indexSecs !== null && Math.abs(indexSecs - ti.start.seconds) < 0.5) {
             found = byIndex;
         }
     }
-    /* Pass 2: scan by name + 1 s time tolerance (handles index shifts from edits). */
+    /* Pass 2: scan by name + 0.5 s time tolerance (handles index shifts from edits). */
     if (!found) {
         var numItems = AS.safe(function () { return qtrack.numItems; }, 0);
         for (var k = 0; k < numItems; k++) {
@@ -445,23 +444,31 @@ AS.addLumetriQE = function (t, i, ti) {
             var itName = AS.safe(function () { return it.name; }, '');
             var secs = AS.safe(function () { return Number(it.start.secs); }, null);
             debugItems.push(itName + '@' + (secs !== null ? secs.toFixed(3) : '?'));
-            if (secs !== null && Math.abs(secs - ti.start.seconds) < 1.0 && itName === ti.name) {
+            if (secs !== null && Math.abs(secs - ti.start.seconds) < 0.5 && itName === ti.name) {
                 found = it;
                 break;
             }
         }
     }
-    /* Pass 3: time-only fallback for nests whose QE name differs. */
+    /* Pass 3: time-only fallback for nests whose QE name differs.
+       Abort if two or more items are within 0.5 s — ambiguous, cannot safely add. */
     if (!found) {
         var numItems2 = AS.safe(function () { return qtrack.numItems; }, 0);
+        var p3candidates = [];
         for (var k2 = 0; k2 < numItems2; k2++) {
             var it2 = qtrack.getItemAt(k2);
             if (AS.safe(function () { return it2.type; }, '') === 'Empty') { continue; }
             var secs2 = AS.safe(function () { return Number(it2.start.secs); }, null);
-            if (secs2 !== null && Math.abs(secs2 - ti.start.seconds) < 1.0) {
-                found = it2;
-                break;
+            if (secs2 !== null && Math.abs(secs2 - ti.start.seconds) < 0.5) {
+                p3candidates.push(it2);
             }
+        }
+        if (p3candidates.length === 1) {
+            found = p3candidates[0];
+        } else if (p3candidates.length > 1) {
+            throw new Error('QE match is ambiguous for clip "' + ti.name + '" at ' +
+                ti.start.seconds.toFixed(3) + 's on V' + t + ': ' + p3candidates.length +
+                ' items within 0.5 s. Will not add effect to avoid hitting the wrong clip.');
         }
     }
     if (!found) {
@@ -488,13 +495,30 @@ AS.prepareColour = function (seqId, t, i, name, start) {
     if (AS.lumetriComponents(ti).length === 0) {
         /* addLumetriQE now throws with a descriptive message on failure. */
         AS.addLumetriQE(t, i, ti);
-        ti = AS.getClip(seq, t, i, name, start);
         r.added = true;
+        /* Brief pause: Premiere can take a moment to reflect the add in the scripting DOM. */
+        $.sleep(300);
+        ti = AS.getClip(seq, t, i, name, start);
         var verifyComps = AS.lumetriComponents(ti);
         if (verifyComps.length === 0) {
-            throw new Error('Lumetri Color was added (QE reported success) but it does not appear ' +
-                'in the clip\'s effect list. The clip may be a graphic, adjustment layer, or title ' +
-                'that does not accept video effects. Check the clip type in the Premiere timeline.');
+            /* Scan ±2 neighbours on the same track to detect a wrong-clip add. */
+            var track0 = seq.videoTracks[t - 1];
+            var neighborNote = '';
+            for (var nc = Math.max(0, i - 2); nc <= Math.min(track0.clips.numItems - 1, i + 2); nc++) {
+                if (nc === i) { continue; }
+                var nbr = track0.clips[nc];
+                var nbrComps = AS.lumetriComponents(nbr);
+                if (nbrComps.length > 0) {
+                    neighborNote = ' Lumetri appears on the neighbouring clip "' + nbr.name +
+                        '" at ' + nbr.start.seconds.toFixed(3) + 's instead — ' +
+                        'removing it now and stopping the run.';
+                    AS.safe(function () { nbrComps[nbrComps.length - 1].remove(); }, null);
+                    break;
+                }
+            }
+            throw new Error('Lumetri Color was not found on "' + name + '" (V' + t +
+                ', start=' + start.toFixed(3) + 's) after QE reported success.' + neighborNote +
+                ' Check that the clip is a real video clip and not a gap or graphic element.');
         }
     }
     var comps = AS.lumetriComponents(ti);
