@@ -118,13 +118,34 @@ class App:
         self.text.pack(fill="both", expand=True, padx=8, pady=8)
         self.text.configure(state="disabled")
 
+        # -- skip settings -----------------------------------------------
+        skip_frame = ttk.LabelFrame(root, text="Skip (don't colour)", padding=8)
+        skip_frame.pack(fill="x", padx=8, pady=(0, 4))
+        ttk.Label(skip_frame, text="Filename keywords:").grid(row=0, column=0, sticky="w")
+        self.skip_kw_var = tk.StringVar()
+        ttk.Entry(skip_frame, textvariable=self.skip_kw_var, width=60).grid(
+            row=0, column=1, sticky="we", padx=6)
+        ttk.Label(skip_frame, text="comma-separated, e.g. logo,title,lyrics", foreground="#888").grid(
+            row=0, column=2, sticky="w")
+        ttk.Label(skip_frame, text="Label colour:").grid(row=1, column=0, sticky="w", pady=(4, 0))
+        self.skip_label_var = tk.StringVar(value="")
+        from .classify import PREMIERE_LABEL_NAMES
+        label_choices = ["(none)"] + [v for k, v in sorted(PREMIERE_LABEL_NAMES.items()) if k]
+        self.skip_label_box = ttk.Combobox(skip_frame, textvariable=self.skip_label_var,
+                                           values=label_choices, state="readonly", width=18)
+        self.skip_label_box.grid(row=1, column=1, sticky="w", padx=6, pady=(4, 0))
+        skip_frame.columnconfigure(1, weight=1)
+        self._load_skip_settings()
+
         # -- tools ---------------------------------------------------------
         tools = ttk.Frame(root, padding=(8, 0, 8, 8))
         tools.pack(fill="x")
         self.btn_install = ttk.Button(tools, text="Install Premiere panel", command=self.install_panel)
         self.btn_diag = ttk.Button(tools, text="Run diagnostics", command=self.run_diag)
         self.btn_warp = ttk.Button(tools, text="Watch Warp status (3 min)", command=self.run_warp)
-        for b in (self.btn_install, self.btn_diag, self.btn_warp):
+        self.btn_calibrate = ttk.Button(tools, text="Calibrate Auto button", command=self.calibrate_auto)
+        self.btn_debug = ttk.Button(tools, text="Save debug report", command=self.save_debug_report)
+        for b in (self.btn_install, self.btn_diag, self.btn_warp, self.btn_calibrate, self.btn_debug):
             b.pack(side="left", padx=(0, 6))
         ttk.Button(tools, text="Open report folder", command=self.open_folder).pack(side="right")
         ttk.Button(tools, text="Check for updates", command=lambda: self.check_updates(quiet=False)).pack(side="right", padx=(0, 6))
@@ -132,7 +153,7 @@ class App:
         ttk.Button(tools, text="Install on this PC + shortcuts", command=self.install_here).pack(side="right")
 
         self.busy_buttons = (self.btn_start, self.btn_refresh, self.btn_install, self.btn_diag, self.btn_warp,
-                             self.btn_check, self.btn_sweep, self.btn_colour)
+                             self.btn_check, self.btn_sweep, self.btn_colour, self.btn_calibrate)
         self.resume_ok = False
         self.update_resume_button(announce=True)
         root.after(100, self.pump)
@@ -366,12 +387,18 @@ class App:
 
     def _run_job(self, mode, max_clips, background, source, new_name, cont):
         from .job import Job, format_summary
+        skip_kws, skip_label_code = self._current_skip_settings()
 
         def go():
             folder = paths.output_root() / "runs" / datetime.now().strftime("%Y%m%d-%H%M%S")
             folder.mkdir(parents=True, exist_ok=True)
             self.last_folder = folder
             self.log(f"Run started {datetime.now():%Y-%m-%d %H:%M:%S}  ({paths.APP_VERSION})")
+            if skip_kws:
+                self.log(f"Skip keywords: {', '.join(skip_kws)}")
+            if skip_label_code is not None:
+                from .classify import PREMIERE_LABEL_NAMES
+                self.log(f"Skip label colour: {PREMIERE_LABEL_NAMES.get(skip_label_code, skip_label_code)}")
             from .job import PreflightError, preflight
             try:
                 preflight(self.bridge, self.log)
@@ -382,7 +409,8 @@ class App:
             job = Job(self.bridge, self.log, self.progress, self.stop, source, new_name,
                       do_colour=mode in ("both", "colour"), do_warp=mode in ("both", "warp"),
                       max_clips=max_clips, pause=self.pause, background=background, continue_from=cont,
-                      do_render=self.render_var.get())
+                      do_render=self.render_var.get(),
+                      skip_keywords=skip_kws, skip_label_code=skip_label_code)
             self.job_running = True
             try:
                 summary = job.run()
@@ -464,6 +492,7 @@ class App:
 
     def _run_job_with(self, opts: dict, label: str):
         from .job import Job, format_summary
+        skip_kws, skip_label_code = self._current_skip_settings()
 
         def go():
             folder = paths.output_root() / "runs" / datetime.now().strftime("%Y%m%d-%H%M%S")
@@ -479,7 +508,8 @@ class App:
                 return
             job = Job(self.bridge, self.log, self.progress, self.stop, None, None,
                       do_colour=False, do_warp=False, pause=self.pause,
-                      background=opts.get("background", self.background.get()), resume=opts.get("resume"))
+                      background=opts.get("background", self.background.get()), resume=opts.get("resume"),
+                      skip_keywords=skip_kws, skip_label_code=skip_label_code)
             self.job_running = True
             try:
                 if opts.get("sweep"):
@@ -610,6 +640,99 @@ class App:
         self.root.clipboard_clear()
         self.root.clipboard_append("\n".join(self.lines))
         self.status.set("Log copied - paste it into the chat.")
+
+    # -- skip settings -------------------------------------------------------
+    def _load_skip_settings(self):
+        from . import settings
+        s = settings.load()
+        self.skip_kw_var.set(s.get("skip_keywords", ""))
+        label = s.get("skip_label_colour", "")
+        self.skip_label_var.set(label if label else "(none)")
+
+    def _save_skip_settings(self):
+        from . import settings
+        kw = self.skip_kw_var.get().strip()
+        label = self.skip_label_var.get()
+        if label == "(none)":
+            label = ""
+        settings.save({"skip_keywords": kw, "skip_label_colour": label})
+
+    def _current_skip_settings(self) -> tuple[list[str], int | None]:
+        from .classify import parse_skip_keywords, label_code_for
+        self._save_skip_settings()
+        kws = parse_skip_keywords(self.skip_kw_var.get())
+        label = self.skip_label_var.get()
+        if label == "(none)":
+            label = ""
+        code = label_code_for(label)
+        return kws, code
+
+    # -- calibration ---------------------------------------------------------
+    def calibrate_auto(self):
+        """Watch for a mouse click on the Auto button, record its position."""
+        if not messagebox.askyesno(
+                "Calibrate Auto button",
+                "This records where the Auto button is on your screen.\n\n"
+                "Steps:\n"
+                "1. Click OK here.\n"
+                "2. Move your mouse to the Lumetri Color panel in Premiere "
+                "and click the Auto button once.\n"
+                "3. The tool saves the position.\n\n"
+                "After calibrating, the tool will find the button faster "
+                "and use it as a fallback if the automatic search fails.\n\n"
+                "Ready to start?"):
+            return
+
+        def go():
+            import time
+            try:
+                import win32api
+            except ImportError:
+                self.log("Calibration requires pywin32 (not available).")
+                return
+
+            self.log("Calibration: waiting for you to click the Auto button in Premiere...")
+            self.log("   Click the Auto button now...")
+            # Sample mouse buttons until a left-click is detected.
+            last_state = win32api.GetKeyState(0x01)
+            t0 = time.time()
+            while time.time() - t0 < 30:
+                state = win32api.GetKeyState(0x01)
+                if state != last_state and state < 0:   # newly pressed
+                    x, y = win32api.GetCursorPos()
+                    # Capture a small patch around the click point as the reference image
+                    from . import screen, calibration
+                    pad = 20
+                    rect = (x - pad, y - pad, x + pad + 1, y + pad + 1)
+                    try:
+                        patch = screen.capture(rect)
+                        calibration.save_calib(x, y, patch)
+                        self.log(f"   Calibration saved: Auto button at screen ({x}, {y}). "
+                                 "The tool will use this position as the first search step.")
+                    except Exception as e:
+                        self.log(f"   Calibration failed to save: {e}")
+                    return
+                last_state = state
+                time.sleep(0.05)
+            self.log("   Calibration timed out (30 s). Click the Auto button faster next time.")
+
+        self.start("Calibrating", go, clear=False)
+
+    # -- debug report -------------------------------------------------------
+    def save_debug_report(self):
+        from .debug_bundle import save_bundle
+        premiere_ver = None
+        if self.project:
+            premiere_ver = getattr(self.project, "premiere_version", None)
+        try:
+            dest = save_bundle(self.lines, self.last_folder, premiere_version=premiere_ver)
+            self.status.set("Debug report saved.")
+            import os
+            os.startfile(str(dest.parent))  # noqa: S606
+            messagebox.showinfo("Debug report saved",
+                                f"Saved to:\n{dest}\n\nThe folder opened in Explorer.")
+        except Exception as e:
+            messagebox.showwarning("Autostage", f"Could not save debug report: {e}")
 
     def open_folder(self):
         folder = self.last_folder or paths.output_root()

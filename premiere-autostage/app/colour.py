@@ -4,13 +4,18 @@ Per clip:
   1. ExtendScript selects only this clip, parks the playhead mid-clip, adds
      Lumetri Color if missing, then resets Basic Correction to defaults.
   2. Wait until the Lumetri panel has stopped redrawing (two identical
-     screenshots in a row), then find the Auto button (cached position checked
-     against the live screen each time; full OCR search if it moved).
+     screenshots in a row), then find the Auto button. Search order:
+       a. Calibrated position (saved per monitor layout)
+       b. Cached screen position from the last successful find
+       c. Full OCR scan of every Premiere window
   3. Make sure the point to click really belongs to Premiere (not covered by
      another window), then click.
   4. Read the Lumetri values back by script until they change from the reset
      defaults (or Auto's analysis data changes). No change -> retry with a
      longer wait; after 3 tries the clip is logged "check by hand".
+  5. Fail-fast guards: a pre-flight on the very first clip aborts before
+     the full run if the basic flow can't work. During the run, 3 clips in a
+     row that fail the same way trigger a pause-and-ask.
 """
 from __future__ import annotations
 
@@ -21,6 +26,9 @@ from . import lumetri_ui, ocr, premiere_proc, screen, uiinspect
 from .lumetri_ui import AutoButton, Box
 
 WAITS = (4.0, 8.0, 15.0)   # seconds to wait for Auto's result on attempts 1, 2, 3
+
+# After this many consecutive clips fail with the same error, raise ColourAbort.
+CONSECUTIVE_FAIL_LIMIT = 3
 
 
 class ColourAbort(Exception):
@@ -54,6 +62,7 @@ class AutoClicker:
         self.button: AutoButton | None = None
         self.button_hwnd = None
         self.text_h = 9
+        self._calib = None   # loaded once from calibration.py
         # Premiere windows open at the start (main window, floating panels). Any other
         # window that appears later is a dialog: auto-save progress, an error, etc.
         self.baseline = {w.hwnd for w in premiere_proc.premiere_windows([pid], min_size=40)}
@@ -130,9 +139,42 @@ class AutoClicker:
         pills = lumetri_ui.find_pills(img, th)
         return any(abs(p.left - pad) <= 2 and abs(p.w - b.w) <= 3 for p in pills)
 
+    def _load_calibration(self):
+        if self._calib is None:
+            try:
+                from . import calibration
+                self._calib = calibration.load() or False   # False = no calibration
+            except Exception:
+                self._calib = False
+
+    def _try_calibration(self) -> AutoButton | None:
+        """Check the calibrated position first (fast path, no OCR)."""
+        self._load_calibration()
+        if not self._calib:
+            return None
+        try:
+            from . import calibration
+            result = calibration.find_button_by_template(self._calib, self.pid, self.text_h)
+            if result:
+                btn, hwnd = result
+                self.button_hwnd = hwnd
+                self.button = btn
+                return btn
+        except Exception:
+            pass
+        return None
+
     def find(self, force=False) -> AutoButton:
         if self.button and not force and self._cached_still_there():
             return self.button
+
+        # 1. Try calibrated template match (skips OCR for the common case)
+        if not force:
+            cal_result = self._try_calibration()
+            if cal_result:
+                return cal_result
+
+        # 2. Full OCR scan of Premiere windows
         windows = premiere_proc.premiere_windows([self.pid])
         if not windows:
             raise ColourAbort("Can't see Premiere's window - is it minimised? Restore it, then Start again.")
@@ -147,10 +189,25 @@ class AutoClicker:
                 if not self.button or found.box != self.button.box:
                     self.log(f"   (found Auto button at {found.click_point}, via {found.anchor})")
                 self.button = found
+                # Update calibration with the freshly found position (saves a reference patch)
+                try:
+                    from . import calibration
+                    cx, cy = found.click_point
+                    b = found.box
+                    patch = img.crop((b.left - origin[0] - 2, b.top - origin[1] - 2,
+                                      b.right - origin[0] + 3, b.bottom - origin[1] + 3))
+                    calibration.save_calib(cx, cy, patch)
+                except Exception:
+                    pass
                 return found
         self.button = None
-        raise ColourAbort("Can't find the Lumetri Auto button. Open the Lumetri Color panel with "
-                          "Basic Correction expanded (and not covered by other windows), then Start again.")
+        raise ColourAbort(
+            "Can't find the Lumetri Auto button. "
+            "Make sure the Lumetri Color panel is open, docked or floating (not minimised), "
+            "with Basic Correction expanded and the Auto button visible. "
+            "If Premiere is on a second monitor with different Windows scaling, "
+            "try pressing 'Calibrate Auto button' first, then Start again."
+        )
 
     def _belongs_to_premiere(self, x, y) -> bool:
         import win32gui
@@ -190,13 +247,47 @@ class ClipResult:
     ok: bool
     attempts: int
     detail: str
+    elapsed: float = 0.0   # total seconds for this clip
 
 
-def colour_clip(bridge, clicker: AutoClicker, seq_id: str, clip: dict, js) -> ClipResult:
+class ConsecutiveFailTracker:
+    """Raises ColourAbort if the same failure reason repeats CONSECUTIVE_FAIL_LIMIT times."""
+
+    def __init__(self):
+        self._last_detail = None
+        self._count = 0
+
+    def record_fail(self, detail: str):
+        # Normalise: strip numbers so "no change after 15 s" == "no change after 8 s"
+        import re
+        key = re.sub(r"\d+\.?\d*", "#", detail.lower())
+        if key == self._last_detail:
+            self._count += 1
+        else:
+            self._last_detail = key
+            self._count = 1
+        if self._count >= CONSECUTIVE_FAIL_LIMIT:
+            raise ColourAbort(
+                f"{CONSECUTIVE_FAIL_LIMIT} clips in a row failed the same way: {detail!r}. "
+                "Stopping now. Fix the issue (see the log), then press Start to continue "
+                "or Resume to pick up where it left off."
+            )
+
+    def record_ok(self):
+        self._last_detail = None
+        self._count = 0
+
+
+def colour_clip(bridge, clicker: AutoClicker, seq_id: str, clip: dict, js,
+                fail_tracker: ConsecutiveFailTracker | None = None) -> ClipResult:
     args = f"{js(seq_id)}, {clip['track']}, {clip['index']}, {js(clip['name'])}, {clip['start']!r}"
+    t_start = time.time()
     last = ""
     for attempt, wait in enumerate(WAITS, start=1):
         prep = bridge.call(f"AS.prepareColour({args})", timeout=60)
+        if prep.get("addError"):
+            # JSX logged the real error; surface it here
+            clicker.log(f"   (Lumetri add warning: {prep['addError']})")
         reset = prep["reset"]
         clicker.park_mouse()
         clicker.wait_panel_settled()
@@ -214,8 +305,35 @@ def colour_clip(bridge, clicker: AutoClicker, seq_id: str, clip: dict, js) -> Cl
                     extra.append("added Lumetri")
                 if prep.get("lumetriCount", 1) > 1:
                     extra.append(f"{prep['lumetriCount']} Lumetri effects - used the first")
-                return ClipResult(True, attempt, _values_text(final) + (f" ({', '.join(extra)})" if extra else ""))
+                if fail_tracker:
+                    fail_tracker.record_ok()
+                detail = _values_text(final) + (f" ({', '.join(extra)})" if extra else "")
+                return ClipResult(True, attempt, detail, elapsed=time.time() - t_start)
         last = f"no change after {wait:.0f} s"
         if (prep.get("before") or {}).get("values") == reset.get("values") and not prep.get("added"):
             last += "; note: the script's reset of the values had no effect"
-    return ClipResult(False, len(WAITS), f"Auto made no change in {len(WAITS)} tries ({last})")
+    detail = f"Auto made no change in {len(WAITS)} tries ({last})"
+    if fail_tracker:
+        fail_tracker.record_fail(detail)
+    return ClipResult(False, len(WAITS), detail, elapsed=time.time() - t_start)
+
+
+def preflight_colour(bridge, clicker: AutoClicker, seq_id: str, clip: dict, js, log) -> str | None:
+    """Run the full colour flow on a single clip as a pre-flight check.
+    Returns None on success, or a plain-English error string.
+    Does NOT use the consecutive-fail tracker (it's a one-shot test)."""
+    log("Pre-flight: testing colour on the first clip...")
+    try:
+        result = colour_clip(bridge, clicker, seq_id, clip, js, fail_tracker=None)
+    except ColourAbort as e:
+        return str(e)
+    except Exception as e:
+        return f"Pre-flight error: {type(e).__name__}: {e}"
+    if result.ok:
+        log(f"Pre-flight passed in {result.elapsed:.1f} s. Starting the full run.")
+        return None
+    return (
+        f"Pre-flight failed on the first clip: {result.detail}. "
+        "Fix this before starting: make sure the Lumetri Color panel is open with "
+        "Basic Correction expanded, Premiere is not minimised, and the Auto button is visible."
+    )

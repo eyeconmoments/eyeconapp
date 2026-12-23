@@ -154,6 +154,7 @@ AS.surveySequence = function (seq, maxClips) {
                 mediaType: AS.safe(function () { return ti.mediaType; }, null),
                 isMGT: AS.safe(function () { return ti.isMGT(); }, null),
                 disabled: AS.safe(function () { return ti.disabled; }, null),
+                labelColor: AS.safe(function () { return ti.getColorLabel(); }, null),
                 components: []
             };
             var pi = AS.safe(function () { return ti.projectItem; }, null);
@@ -415,20 +416,49 @@ AS.resetBasic = function (comp) {
 AS.addLumetriQE = function (t, ti) {
     app.enableQE();
     var effect = qe.project.getVideoEffectByName('Lumetri Color');
+    if (!effect) { throw new Error('QE could not find the "Lumetri Color" effect. Is Lumetri Color installed?'); }
     var qseq = qe.project.getActiveSequence();
+    if (!qseq) { throw new Error('QE has no active sequence. Make sure the sequence is open in Premiere\'s timeline.'); }
     var qtrack = qseq.getVideoTrackAt(t - 1);
-    var halfFrame = 0.5 / 24;
-    for (var k = 0; k < qtrack.numItems; k++) {
+    if (!qtrack) { throw new Error('QE could not find video track V' + t + '.'); }
+    var numItems = AS.safe(function () { return qtrack.numItems; }, 0);
+    /* Use a generous tolerance (1 s) so nests and clips near cuts always match. */
+    var tolerance = 1.0;
+    var found = null;
+    var debugItems = [];
+    for (var k = 0; k < numItems; k++) {
         var it = qtrack.getItemAt(k);
         var type = AS.safe(function () { return it.type; }, '');
         if (type === 'Empty') { continue; }
+        var itName = AS.safe(function () { return it.name; }, '');
         var secs = AS.safe(function () { return Number(it.start.secs); }, null);
-        if (it.name === ti.name && secs !== null && Math.abs(secs - ti.start.seconds) < halfFrame) {
-            it.addVideoEffect(effect);
-            return true;
+        debugItems.push(itName + '@' + (secs !== null ? secs.toFixed(3) : '?'));
+        if (secs !== null && Math.abs(secs - ti.start.seconds) < tolerance && itName === ti.name) {
+            found = it;
+            break;
         }
     }
-    return false;
+    if (!found) {
+        /* Fallback: match by start time only (name might differ for nests). */
+        for (var k2 = 0; k2 < numItems; k2++) {
+            var it2 = qtrack.getItemAt(k2);
+            var type2 = AS.safe(function () { return it2.type; }, '');
+            if (type2 === 'Empty') { continue; }
+            var secs2 = AS.safe(function () { return Number(it2.start.secs); }, null);
+            if (secs2 !== null && Math.abs(secs2 - ti.start.seconds) < tolerance) {
+                found = it2;
+                break;
+            }
+        }
+    }
+    if (!found) {
+        throw new Error('QE could not find clip "' + ti.name + '" on V' + t +
+            ' (start=' + ti.start.seconds.toFixed(3) + 's). ' +
+            'QE items on V' + t + ': [' + debugItems.join(', ') + ']. ' +
+            'This can happen if the sequence was not properly activated or if the clip is a graphic/title.');
+    }
+    found.addVideoEffect(effect);
+    return true;
 };
 
 /* Select one clip (only), park the playhead in its middle, make sure it has
@@ -443,9 +473,16 @@ AS.prepareColour = function (seqId, t, i, name, start) {
     var ti = AS.getClip(seq, t, i, name, start);
     var r = { added: false };
     if (AS.lumetriComponents(ti).length === 0) {
-        if (!AS.addLumetriQE(t, ti)) { throw new Error('Could not add Lumetri Color (QE could not find the clip).'); }
+        /* addLumetriQE now throws with a descriptive message on failure. */
+        AS.addLumetriQE(t, ti);
         ti = AS.getClip(seq, t, i, name, start);
         r.added = true;
+        var verifyComps = AS.lumetriComponents(ti);
+        if (verifyComps.length === 0) {
+            throw new Error('Lumetri Color was added (QE reported success) but it does not appear ' +
+                'in the clip\'s effect list. The clip may be a graphic, adjustment layer, or title ' +
+                'that does not accept video effects. Check the clip type in the Premiere timeline.');
+        }
     }
     var comps = AS.lumetriComponents(ti);
     if (comps.length === 0) { throw new Error('Lumetri Color was added but does not show on the clip.'); }

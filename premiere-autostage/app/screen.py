@@ -69,14 +69,34 @@ def monitor_for(x: int, y: int, mons: list[Monitor]) -> Monitor | None:
     return None
 
 
+def monitor_layout_summary() -> list[dict]:
+    """Human-readable list of monitors (for debug reports and logging)."""
+    return [{"index": m.index, "device": m.device,
+             "rect": m.rect, "dpi": m.dpi, "scale": m.scale,
+             "primary": m.primary} for m in monitors()]
+
+
 def capture(rect: tuple):
-    """Screenshot of a screen rectangle as a PIL image (works across monitors)."""
+    """Screenshot of a screen rectangle as a PIL image (works across monitors).
+
+    With per-monitor DPI awareness (enabled in main.py), all coordinates are
+    in physical pixels, so mss receives and returns the correct dimensions.
+    Falls back to PIL ImageGrab if mss raises an unexpected error."""
     import mss
     from PIL import Image
     left, top, right, bottom = rect
-    with mss.mss() as sct:
-        shot = sct.grab({"left": left, "top": top, "width": right - left, "height": bottom - top})
-        return Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
+    width, height = right - left, bottom - top
+    if width <= 0 or height <= 0:
+        return Image.new("RGB", (1, 1))
+    try:
+        with mss.mss() as sct:
+            shot = sct.grab({"left": left, "top": top, "width": width, "height": height})
+            return Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
+    except Exception:
+        # Fall back: PIL ImageGrab works on the whole virtual screen
+        from PIL import ImageGrab
+        full = ImageGrab.grab(bbox=(left, top, right, bottom), all_screens=True)
+        return full.convert("RGB")
 
 
 def window_origin(hwnd: int) -> tuple:

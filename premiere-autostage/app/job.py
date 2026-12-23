@@ -107,7 +107,8 @@ class Job:
                  source: StageChoice, new_name: str, do_colour: bool, do_warp: bool,
                  max_clips: int = 0, pause: threading.Event | None = None, background: bool = False,
                  continue_from: dict | None = None, do_render: bool = False,
-                 resume: dict | None = None):
+                 resume: dict | None = None,
+                 skip_keywords: list | None = None, skip_label_code: int | None = None):
         self.bridge = bridge
         self.log = log
         self.progress = progress  # progress(step_text, done, total)
@@ -123,6 +124,8 @@ class Job:
         self.continue_from = continue_from
         self.do_render = do_render
         self.resume = resume          # a resume.load() state: pick up after a crash
+        self.skip_keywords = skip_keywords or []
+        self.skip_label_code = skip_label_code
         self.seq_name = None
         self.only_colour = None       # sweep/check runs: only these (start, track) clips
         self.only_warp = None
@@ -176,14 +179,15 @@ class Job:
             self.log(f"Starting from the playhead ({timecode(ph - zero, fps)}): "
                      f"{len(clips)} of {before} clips are at or after it.")
         for c in clips:
-            c["action"], c["reason"] = classify.classify(c)
+            c["action"], c["reason"] = classify.classify(
+                c, skip_keywords=self.skip_keywords, skip_label_code=self.skip_label_code)
             c["tc"] = timecode(c["start"] - zero, fps)
         return clips
 
     def colour(self, clips, sweeping: bool = False) -> list:
         """Auto on each clip. `sweeping`: redoing clips the final sweep found uncoloured."""
         from . import classify, uiinspect
-        from .colour import AutoClicker, ColourAbort, colour_clip
+        from .colour import AutoClicker, ColourAbort, ConsecutiveFailTracker, colour_clip, preflight_colour
         step = "2b. Final sweep" if sweeping else "2. Colour"
         targets = [c for c in clips if c["action"] in (classify.COLOUR, classify.COLOUR_WARP)]
         if not sweeping:
@@ -206,17 +210,38 @@ class Job:
         windows = premiere_proc.premiere_windows([pid])
         if windows and not self.background:
             uiinspect.bring_to_front(windows[0].hwnd)
+
+        # Pre-flight: test the first clip before committing to the full run.
+        # On success the first clip is already coloured; skip it in the main loop.
+        preflight_done = False
+        if not sweeping and targets:
+            pf_result = preflight_colour(self.bridge, clicker, self.new_seq_id, targets[0], _js, self.log)
+            if isinstance(pf_result, str):  # error message
+                self.log(f"   PRE-FLIGHT FAILED: {pf_result}")
+                self.summary.errors.append(pf_result)
+                return targets
+            # Pre-flight succeeded — first clip is coloured; account for it now
+            self.summary.coloured += 1
+            preflight_done = True
+            if not sweeping:
+                self._done_clip(targets[0])
+            self.since_save += 1
+
+        fail_tracker = ConsecutiveFailTracker()
         bg_fails = 0
-        for n, c in enumerate(targets, start=1):
+        elapsed_times: list[float] = []
+        n = 0
+        # Start from index 1 if the pre-flight already handled targets[0]
+        loop_targets = targets[1:] if preflight_done else targets
+        for n, c in enumerate(loop_targets, start=2 if preflight_done else 1):
             self.wait_if_paused(step, n - 1, total)
             if self.stop.is_set():
                 self.summary.stopped = True
                 self.log("Stopped by you.")
                 break
             self.progress(step, n - 1, total, f"{c['tc']}  {c['name'][:50]}")
-            t0 = time.time()
             try:
-                res = colour_clip(self.bridge, clicker, self.new_seq_id, c, _js)
+                res = colour_clip(self.bridge, clicker, self.new_seq_id, c, _js, fail_tracker)
             except ColourAbort as e:
                 self.log(f"   STOPPED at {c['tc']} {c['name']}: {e}")
                 self.summary.errors.append(str(e))
@@ -236,13 +261,24 @@ class Job:
                     self.summary.colour_failed.append((c["name"], c["tc"], res.detail))
                     self.summary.errors.append(msg)
                     break
+
+            # Per-clip timing
+            elapsed_times.append(res.elapsed)
+            avg = sum(elapsed_times) / len(elapsed_times)
+            slow_flag = ""
+            if len(elapsed_times) >= 3 and res.elapsed > 2.5 * avg:
+                slow_flag = f" [SLOW: {res.elapsed:.1f}s vs avg {avg:.1f}s]"
+                self.log(f"   (slow clip: took {res.elapsed:.1f} s, average so far is {avg:.1f} s)")
+
             if res.ok:
                 self.summary.coloured += 1
                 tries = f", try {res.attempts}" if res.attempts > 1 else ""
-                self.log(f"   ok    V{c['track']} {c['tc']}  {c['name']}  [{time.time()-t0:.1f}s{tries}] {res.detail}")
+                self.log(f"   ok    V{c['track']} {c['tc']}  {c['name']}  "
+                         f"[{res.elapsed:.1f}s{tries}]{slow_flag} {res.detail}")
             else:
                 self.summary.colour_failed.append((c["name"], c["tc"], res.detail))
-                self.log(f"   CHECK V{c['track']} {c['tc']}  {c['name']}: {res.detail}")
+                self.log(f"   CHECK V{c['track']} {c['tc']}  {c['name']}  "
+                         f"[{res.elapsed:.1f}s]{slow_flag}: {res.detail}")
             if not sweeping:
                 self._done_clip(c)
             self.since_save += 1

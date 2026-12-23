@@ -8,6 +8,8 @@ Input is one clip dict from AS.surveySequence (jsx). Rules agreed with the user:
   - titles, Essential Graphics/MOGRTs, Legacy Titles, adjustment layers,
     colour mattes, black video: skipped. In Premiere these have no media file
     on disk, which is how they are told apart from real footage.
+  - clips whose filename contains a skip keyword (user-configurable): skipped
+  - clips with a matching Premiere label colour (user-configurable): skipped
 """
 from __future__ import annotations
 
@@ -27,13 +29,65 @@ _SYNTHETIC_HINTS = [
     ("title", "title"),
 ]
 
+# Premiere label-colour integer codes (from the QE / ExtendScript API).
+# These are the default label colours; custom label names map to these codes.
+PREMIERE_LABEL_NAMES = {
+    0: "No Label",
+    1: "Violet",
+    2: "Iris",
+    3: "Caribbean",
+    4: "Lavender",
+    5: "Cerulean",
+    6: "Forest",
+    7: "Rose",
+    8: "Mango",
+    9: "Purple",
+    10: "Blue",
+    11: "Teal",
+    12: "Magenta",
+    13: "Tan",
+    14: "Green",
+    15: "Brown",
+    16: "Yellow",
+}
+# Reverse mapping name -> code (lowercase)
+_LABEL_BY_NAME = {v.lower(): k for k, v in PREMIERE_LABEL_NAMES.items()}
 
-def classify(clip: dict) -> tuple[str, str]:
-    """Returns (action, reason)."""
+
+def parse_skip_keywords(raw: str) -> list[str]:
+    """'logo, title, lyrics' -> ['logo', 'title', 'lyrics']"""
+    return [w.strip().lower() for w in raw.split(",") if w.strip()]
+
+
+def label_code_for(name: str) -> int | None:
+    """'Violet' -> 1, 'violet' -> 1, '' or unknown -> None"""
+    return _LABEL_BY_NAME.get((name or "").lower())
+
+
+def classify(clip: dict, skip_keywords: list[str] | None = None,
+             skip_label_code: int | None = None) -> tuple[str, str]:
+    """Returns (action, reason).
+
+    skip_keywords: lowercase substrings to match against the clip's filename.
+    skip_label_code: Premiere label colour integer; clips with this label are skipped.
+    """
     if clip.get("piName") is None:
         return SKIP, "no project item (unknown clip type)"
     if clip.get("isMGT") is True:
         return SKIP, "Essential Graphics / MOGRT"
+
+    # Label-colour skip (checked early so graphics can be skipped by label too)
+    if skip_label_code is not None and clip.get("labelColor") == skip_label_code:
+        label_name = PREMIERE_LABEL_NAMES.get(skip_label_code, str(skip_label_code))
+        return SKIP, f"label colour {label_name!r} (skip list)"
+
+    # Filename keyword skip
+    if skip_keywords:
+        name_lower = (clip.get("mediaPath") or clip.get("name") or "").lower()
+        for kw in skip_keywords:
+            if kw and kw in name_lower:
+                return SKIP, f"filename contains skip keyword {kw!r}"
+
     if clip.get("isMulticam") is True:
         return COLOUR, "multicam clip"
     if clip.get("isSequence") is True:
