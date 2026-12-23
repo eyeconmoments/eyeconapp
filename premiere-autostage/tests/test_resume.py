@@ -17,7 +17,7 @@ def fake_premiere(monkeypatch):
     monkeypatch.setattr(premiere_proc, "premiere_windows", lambda pids, min_size=150: [])
     done = []
 
-    def fake_stab(bridge, args, clip, pid, reader, log, trace=False):
+    def fake_stab(bridge, args, clip, pid, reader, log, trace=False, progress_fn=None):
         if clip["name"] in fake_stab.crash_on:
             raise RuntimeError("Premiere crashed")
         done.append(clip["name"])
@@ -55,6 +55,8 @@ class Bridge:
             return [dict(track=c["track"], index=c["index"], name=c["name"], start=c["start"],
                          hasLumetri=c["name"] not in self.uncoloured, coloured=c["name"] not in self.uncoloured)
                     for c in self.clips]
+        if expr.startswith("AS.setClipLabel"):
+            return {"ok": True}
         raise AssertionError(expr)
 
 
