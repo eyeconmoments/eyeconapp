@@ -669,17 +669,19 @@ class App:
 
     # -- calibration ---------------------------------------------------------
     def calibrate_auto(self):
-        """Watch for a mouse click on the Auto button, record its position."""
+        """Watch for a triple-click on the Auto button, record its position."""
         if not messagebox.askyesno(
                 "Calibrate Auto button",
                 "This records where the Auto button is on your screen.\n\n"
                 "Steps:\n"
                 "1. Click OK here.\n"
-                "2. Move your mouse to the Lumetri Color panel in Premiere "
-                "and click the Auto button once.\n"
-                "3. The tool saves the position.\n\n"
-                "After calibrating, the tool will find the button faster "
-                "and use it as a fallback if the automatic search fails.\n\n"
+                "2. Switch to Premiere and triple-click the Auto button "
+                "(three clicks in a row on the same button).\n"
+                "3. You'll hear two beeps when the position is saved.\n\n"
+                "Note: triple-clicking Auto will re-apply the correction three times on "
+                "whatever clip is selected — the final result is the same as one click.\n\n"
+                "After calibrating, the tool will use this position first and fall back "
+                "to it if the automatic search fails.\n\n"
                 "Ready to start?"):
             return
 
@@ -687,24 +689,48 @@ class App:
             import time
             try:
                 import win32api
+                import winsound
             except ImportError:
                 self.log("Calibration requires pywin32 (not available).")
                 return
 
-            self.log("Calibration: waiting for you to click the Auto button in Premiere "
+            def beep_ok():
+                try:
+                    winsound.Beep(900, 120)
+                    time.sleep(0.08)
+                    winsound.Beep(1200, 180)
+                except Exception:
+                    pass
+
+            def beep_fail():
+                try:
+                    winsound.Beep(350, 500)
+                except Exception:
+                    pass
+
+            self.log("Calibration: triple-click the Auto button in Premiere "
                      "(you have 30 seconds)...")
-            # GetAsyncKeyState reads live hardware state from any thread.
-            # Prime it now to consume any residual press from the OK dialog click.
+            # Prime: consume any residual press from the OK dialog click.
             win32api.GetAsyncKeyState(0x01)
             t0 = time.time()
+            # Track timestamps of each detected click.
+            click_times: list[float] = []
             cx = cy = None
             while time.time() - t0 < 30:
-                time.sleep(0.05)
-                if win32api.GetAsyncKeyState(0x01) & 1:   # bit 0: was pressed since last call
-                    cx, cy = win32api.GetCursorPos()
-                    break
+                time.sleep(0.02)   # 20 ms poll — fast enough to catch rapid triple-clicks
+                if win32api.GetAsyncKeyState(0x01) & 1:   # was pressed since last call
+                    now = time.time()
+                    px, py = win32api.GetCursorPos()
+                    click_times.append(now)
+                    # Discard clicks older than 1.5 s (not part of this triple-click)
+                    click_times = [t for t in click_times if now - t <= 1.5]
+                    if len(click_times) >= 3:
+                        cx, cy = px, py
+                        break
             if cx is None:
-                self.log("   Calibration timed out (30 s). Click the Auto button faster next time.")
+                self.log("   Calibration timed out (30 s). Triple-click the Auto button "
+                         "within 1.5 seconds next time.")
+                beep_fail()
                 return
             # Capture a reference patch; if that fails, save coords only (still useful).
             from . import calibration
@@ -720,10 +746,12 @@ class App:
                 has_patch = "with reference image" if patch else "coordinates only"
                 self.log(f"   Calibration saved ({has_patch}): Auto button at screen ({cx}, {cy}). "
                          "The tool will use this position as the first search step.")
+                beep_ok()
             except Exception as e:
                 import traceback
                 self.log(f"   Calibration failed to save: {e}")
                 self.log(f"   Detail: {traceback.format_exc().splitlines()[-1]}")
+                beep_fail()
 
         self.start("Calibrating", go, clear=False)
 
