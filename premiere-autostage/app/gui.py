@@ -161,6 +161,26 @@ class App:
         email_frame.columnconfigure(1, weight=1)
         self._load_email_settings()
 
+        # -- live status push ----------------------------------------------
+        status_frame = ttk.LabelFrame(root, text="Live status (optional — sends run progress to the Eyecon app)", padding=8)
+        status_frame.pack(fill="x", padx=8, pady=(0, 4))
+        ttk.Label(status_frame, text="Status URL:").grid(row=0, column=0, sticky="w")
+        self.status_push_url_var = tk.StringVar()
+        ttk.Entry(status_frame, textvariable=self.status_push_url_var, width=60).grid(
+            row=0, column=1, sticky="we", padx=6)
+        ttk.Label(status_frame,
+                  text="https://eyeconapp.netlify.app/.netlify/functions/autostage-status",
+                  foreground="#888").grid(row=0, column=2, sticky="w")
+        ttk.Label(status_frame, text="Write token:").grid(row=1, column=0, sticky="w", pady=(4, 0))
+        self.status_push_token_var = tk.StringVar()
+        ttk.Entry(status_frame, textvariable=self.status_push_token_var, show="*", width=36).grid(
+            row=1, column=1, sticky="w", padx=6, pady=(4, 0))
+        ttk.Label(status_frame,
+                  text="set AUTOSTAGE_WRITE_TOKEN in Netlify env vars — use the same value here",
+                  foreground="#888").grid(row=1, column=2, sticky="w", pady=(4, 0))
+        status_frame.columnconfigure(1, weight=1)
+        self._load_status_push_settings()
+
         # -- tools ---------------------------------------------------------
         tools = ttk.Frame(root, padding=(8, 0, 8, 8))
         tools.pack(fill="x")
@@ -571,6 +591,7 @@ class App:
         from .job import Job, format_summary
         skip_kws, skip_label_code = self._current_skip_settings()
         self._save_email_settings()
+        self._save_status_push_settings()
 
         def go():
             folder = paths.output_root() / "runs" / datetime.now().strftime("%Y%m%d-%H%M%S")
@@ -733,6 +754,20 @@ class App:
             "notify_email": self.notify_email_var.get().strip(),
             "smtp_user": self.smtp_user_var.get().strip(),
             "smtp_password": self.smtp_password_var.get(),
+        })
+
+    # -- live status push settings -------------------------------------------
+    def _load_status_push_settings(self):
+        from . import settings
+        s = settings.load()
+        self.status_push_url_var.set(s.get("status_push_url", ""))
+        self.status_push_token_var.set(s.get("status_push_token", ""))
+
+    def _save_status_push_settings(self):
+        from . import settings
+        settings.save({
+            "status_push_url": self.status_push_url_var.get().strip(),
+            "status_push_token": self.status_push_token_var.get().strip(),
         })
 
     # -- skip settings -------------------------------------------------------

@@ -1833,6 +1833,8 @@ function EyeconMoments() {
   const [inquiries, setInquiries] = useState([]);
 
   const [dbLoading, setDbLoading] = useState(true);
+  const [autostageStatus, setAutostageStatus] = useState(null);   // payload from the Netlify function
+  const [autostageUpdatedAt, setAutostageUpdatedAt] = useState(null); // ISO string
 
   useEffect(() => {
     const timer = setInterval(() => setCurrentTime(new Date()), 1000);
@@ -1843,6 +1845,24 @@ function EyeconMoments() {
     const handler = (e) => { e.preventDefault(); setPwaInstallPrompt(e); };
     window.addEventListener('beforeinstallprompt', handler);
     return () => window.removeEventListener('beforeinstallprompt', handler);
+  }, []);
+
+  // Poll Autostage live status every 5 s (admin-only endpoint, no credentials needed to read)
+  useEffect(() => {
+    let alive = true;
+    const poll = async () => {
+      try {
+        const res = await fetch('/.netlify/functions/autostage-status');
+        if (!res.ok) return;
+        const data = await res.json();
+        if (!alive) return;
+        setAutostageStatus(data.status || null);
+        setAutostageUpdatedAt(data.updated_at || null);
+      } catch (_) {}
+    };
+    poll();
+    const timer = setInterval(poll, 5000);
+    return () => { alive = false; clearInterval(timer); };
   }, []);
 
   // Save loose threads to localStorage whenever they change
@@ -10320,6 +10340,65 @@ Notes: ${j.notes || 'none'}`;
                     </div>
                   );
                 })()}
+              </div>
+            );
+          })()}
+
+          {/* B-layout: Autostage live status (admin only) */}
+          {currentUser?.role === 'admin' && (() => {
+            if (!autostageStatus) return null;
+            const st = autostageStatus;
+            const done = st.done || 0;
+            const total = st.total || 0;
+            const pct = total > 0 ? Math.round((done / total) * 100) : 0;
+            const failures = [...(st.colour_failed || []), ...(st.warp_failed || [])];
+            const ageMs = autostageUpdatedAt ? (Date.now() - new Date(autostageUpdatedAt).getTime()) : 0;
+            const stale = !st.finished && !st.stopped && ageMs > 120000; // > 2 min with no update
+            const statusColor = st.finished ? '#4ade80' : st.stopped ? '#f97316' : stale ? '#f97316' : '#c1a76a';
+            const statusLabel = st.finished ? 'Complete' : st.stopped ? 'Stopped' : stale ? 'Not responding' : 'Running';
+            const statusDot = st.finished ? '✓' : st.stopped || stale ? '!' : '●';
+            return (
+              <div className="rounded-2xl p-4 relative overflow-hidden"
+                style={{background:'linear-gradient(135deg,#1a2535 0%,#243040 100%)', border:'1px solid rgba(193,167,106,0.3)'}}>
+                <div className="flex items-center justify-between mb-2">
+                  <p className="text-xs font-bold uppercase tracking-widest" style={{color:'var(--gold)'}}>🎬 Autostage</p>
+                  <span className="text-xs font-bold px-2 py-0.5 rounded-full" style={{background:'rgba(0,0,0,0.3)', color: statusColor}}>
+                    {statusDot} {statusLabel}
+                  </span>
+                </div>
+                {st.seq_name && (
+                  <p className="text-sm font-semibold text-white mb-1 truncate" style={{fontFamily:'Cormorant Garamond, serif'}}>{st.seq_name}</p>
+                )}
+                {total > 0 && (
+                  <>
+                    <div className="flex items-center justify-between mb-1">
+                      <span className="text-xs" style={{color:'rgba(255,255,255,0.6)'}}>{st.phase || ''}</span>
+                      <span className="text-sm font-bold" style={{color:'rgba(255,255,255,0.9)'}}>{done} / {total}</span>
+                    </div>
+                    <div className="rounded-full overflow-hidden mb-2" style={{height:6, background:'rgba(255,255,255,0.1)'}}>
+                      <div className="h-full rounded-full transition-all duration-500"
+                        style={{width:`${pct}%`, background: st.finished ? '#4ade80' : st.stopped || stale ? '#f97316' : 'var(--gold)'}} />
+                    </div>
+                  </>
+                )}
+                {stale && (
+                  <p className="text-xs mb-1" style={{color:'#f97316'}}>
+                    Last update {Math.round(ageMs / 60000)} min ago — Autostage may have crashed
+                  </p>
+                )}
+                {failures.length > 0 && (
+                  <div className="mt-2 space-y-1">
+                    <p className="text-xs font-semibold" style={{color:'#fca5a5'}}>Needs attention ({failures.length})</p>
+                    {failures.slice(0, 5).map((f, i) => (
+                      <p key={i} className="text-xs" style={{color:'rgba(255,255,255,0.55)'}}>
+                        {f.tc} — {f.name}: {f.reason}
+                      </p>
+                    ))}
+                    {failures.length > 5 && (
+                      <p className="text-xs" style={{color:'rgba(255,255,255,0.4)'}}>+{failures.length - 5} more — check the email summary</p>
+                    )}
+                  </div>
+                )}
               </div>
             );
           })()}

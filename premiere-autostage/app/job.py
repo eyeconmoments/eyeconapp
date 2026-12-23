@@ -133,6 +133,16 @@ class Job:
         self.live = {"phase": self._first_phase(), "after": None}
         self.summary = Summary()
         self.since_save = 0
+        # Live status push — wrap progress so every update is forwarded (throttled).
+        # The pusher is a no-op when status_push_url/token aren't set in settings.
+        from . import status_push as _sp
+        _orig_progress = progress
+        _self = self
+        def _progress_with_push(step, done, total, detail=""):
+            _orig_progress(step, done, total, detail)
+            _self._pusher.on_progress(step, done, total)
+        self._pusher = _sp._NullPusher()   # replaced in run() once seq_name is known
+        self.progress = _progress_with_push
 
     # -- steps -----------------------------------------------------------
     def make_stage(self) -> bool:
@@ -758,6 +768,8 @@ class Job:
             colour_clips, warp_clips = _only(clips, self.only_colour), _only(clips, self.only_warp)
             if clips and not self.stop.is_set():
                 self.init_pending_labels(clips)
+                from . import status_push as _sp
+                self._pusher = _sp.make_pusher(self.seq_name or self.new_name)
             if self.do_colour and phase == "colour" and not self.stop.is_set():
                 if self.only_colour is not None:       # resuming a sweep: just redo those clips
                     self.colour(after_filter(colour_clips, after), sweeping=True)
@@ -789,6 +801,7 @@ class Job:
                 self.log("   " + premiere_proc.why_no_answer(self.bridge))
                 self.log("   Everything up to the last save is kept; 'Resume where it stopped' carries on from there.")
         finally:
+            self._pusher.finish(self.summary)
             self._send_email()
         return self.summary
 
