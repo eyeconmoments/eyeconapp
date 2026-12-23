@@ -34,11 +34,12 @@ from . import ocr, premiere_proc, screen
 
 STATUS_RE = re.compile(r"analy[sz]ing|stabili[sz]ing|step\s*\d\s*of\s*\d", re.I)
 ERROR_RE = re.compile(r"dimensions to match|stabili[sz]ation failed|analysis failed|unable to stabili", re.I)
-MIN_SECONDS = 8
+MIN_SECONDS = 15         # (was 8) must be quiet this long before declaring done via fallback
 CPU_MARGIN = 10.0        # percentage points above the pre-Warp baseline that still counts as idle
 QUIET_SAMPLES = 5        # ~1 s each
 WARP_POSITION = 0        # Method: Position
 DONE_COUNTER = 408       # AnalysisStatusCounter when analysis + stabilising are finished
+PROGRESS_INTERVAL = 30   # log "still waiting" every this many seconds even without trace
 
 
 @dataclass
@@ -74,7 +75,7 @@ class StatusReader:
 
 
 def stabilise_nest(bridge, args: str, clip: dict, pid: int, reader: StatusReader, log,
-                   trace: bool) -> WarpResult:
+                   trace: bool, progress_fn=None) -> WarpResult:
     """args: the JS argument list identifying the clip (seq id, track, index, name, start)."""
     removed = bridge.call(f"AS.removeWarp({args})", timeout=60)
     if removed.get("before"):
@@ -98,6 +99,7 @@ def stabilise_nest(bridge, args: str, clip: dict, pid: int, reader: StatusReader
     texts: deque = deque(maxlen=3)
     seen_status = False
     last_line = ""
+    last_progress_log = t0
     tick = 0
     while True:
         tick += 1
@@ -120,6 +122,9 @@ def stabilise_nest(bridge, args: str, clip: dict, pid: int, reader: StatusReader
         counter_still = len(counters) == QUIET_SAMPLES and len(set(map(str, counters))) == 1
         cpu_idle = len(cpus) == QUIET_SAMPLES and max(cpus) <= baseline + CPU_MARGIN
         text_gone = len(texts) == 3 and not any(texts)
+        counter_val = num(counters[-1]) if counters else None
+        counter_at_done = counter_val is not None and abs(counter_val - DONE_COUNTER) < 1
+
         if trace:
             line = (f"      {elapsed:6.1f}s  counter={state.get('AnalysisStatusCounter')} "
                     f"result={state.get('Result')}  cpu={cpus[-1]:.0f}% (idle<= {baseline + CPU_MARGIN:.0f})  "
@@ -127,13 +132,25 @@ def stabilise_nest(bridge, args: str, clip: dict, pid: int, reader: StatusReader
             if line != last_line:
                 log(line)
                 last_line = line
+        elif time.time() - last_progress_log >= PROGRESS_INTERVAL:
+            log(f"      {elapsed:6.1f}s  counter={state.get('AnalysisStatusCounter')}  "
+                f"cpu={cpus[-1]:.0f}%  {'analyzing...' if status else 'waiting...'}")
+            last_progress_log = time.time()
+
+        if progress_fn:
+            status_str = ("; ".join(status)[:40] if status else
+                          ("counter=done" if counter_at_done else f"counter={state.get('AnalysisStatusCounter')}"))
+            progress_fn(f"[{elapsed:.0f}s  {status_str}]")
+
         at_done = (len(counters) >= 2 and all(str(v) in (str(DONE_COUNTER), f"{DONE_COUNTER}.0")
                                                   for v in list(counters)[-2:]))
         cpu_settled = len(cpus) >= 2 and max(list(cpus)[-2:]) <= baseline + CPU_MARGIN
-        if at_done and cpu_settled and texts and not texts[-1] and elapsed >= 3:
+        if at_done and cpu_settled and texts and not texts[-1] and elapsed >= 8:
             return WarpResult(True, elapsed, f"counter={DONE_COUNTER}")
-        if elapsed >= MIN_SECONDS and counter_still and cpu_idle and text_gone:
-            note = "" if seen_status else " (never saw the Analyzing text - check this one)"
+        # Fallback: only declare done if counter is at the done value OR we actually saw analysis text.
+        # This prevents false completion when the counter never moved from 0.
+        if elapsed >= MIN_SECONDS and counter_still and cpu_idle and text_gone and (counter_at_done or seen_status):
+            note = "" if seen_status else " (counter at done value, text never appeared)"
             return WarpResult(True, elapsed, f"counter={counters[-1]}{note}")
         if elapsed > timeout:
             return WarpResult(False, elapsed, f"not finished after {timeout / 60:.0f} min")

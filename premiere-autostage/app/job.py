@@ -241,6 +241,7 @@ class Job:
                 self.log("Stopped by you.")
                 break
             self.progress(step, n - 1, total, f"{c['tc']}  {c['name'][:50]}")
+            args_colour = (f"{_js(self.new_seq_id)}, {c['track']}, {c['index']}, {_js(c['name'])}, {c['start']!r}")
             try:
                 res = colour_clip(self.bridge, clicker, self.new_seq_id, c, _js, fail_tracker)
             except ColourAbort as e:
@@ -277,6 +278,10 @@ class Job:
                 tries = f", try {res.attempts}" if res.attempts > 1 else ""
                 self.log(f"   ok    V{c['track']} {c['tc']}  {c['name']}  "
                          f"[{res.elapsed:.1f}s{tries}]{slow_flag} {res.detail}")
+                try:
+                    self.bridge.call(f"AS.setClipLabel({args_colour}, 3)", timeout=10)  # 3=Caribbean (teal)
+                except Exception:
+                    pass
             else:
                 self.summary.colour_failed.append((c["name"], c["tc"], res.detail))
                 self.log(f"   CHECK V{c['track']} {c['tc']}  {c['name']}  "
@@ -392,8 +397,14 @@ class Job:
             self.progress("3. Warp", n - 1, total, f"{c['tc']}  {c['name'][:50]}")
             args = (f"{_js(self.new_seq_id)}, {c['track']}, {c['index']}, {_js(c['name'])}, {c['start']!r}")
             self.log(f"   warp  V{c['track']} {c['tc']}  {c['name']}  ({c['end'] - c['start']:.1f}s long)")
+            _n, _c, _total = n, c, total
+
+            def _warp_progress(warp_text, __n=_n, __c=_c, __total=_total):
+                self.progress("3. Warp", __n - 1, __total, f"{__c['tc']}  {__c['name'][:40]}  {warp_text}")
+
             try:
-                res = stabilise_nest(self.bridge, args, c, pid, reader, self.log, trace=n <= 1)
+                res = stabilise_nest(self.bridge, args, c, pid, reader, self.log, trace=True,
+                                     progress_fn=_warp_progress)
             except JsxError as e:
                 res = None
                 self.summary.warp_failed.append((c["name"], c["tc"], str(e)))
@@ -403,6 +414,10 @@ class Job:
                 if res.ok:
                     self.summary.stabilised += 1
                     self.log(f"   ok    {c['name']}  stabilised in {res.seconds:.0f}s  {res.detail}")
+                    try:
+                        self.bridge.call(f"AS.setClipLabel({args}, 8)", timeout=10)  # 8=Mango (orange)
+                    except Exception:
+                        pass
                 else:
                     self.summary.warp_failed.append((c["name"], c["tc"], res.detail))
                     self.log(f"   FAIL  {c['name']}: {res.detail}")
