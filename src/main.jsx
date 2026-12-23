@@ -20872,7 +20872,8 @@ Eyecon Moments
       } else if (profitabilityFilter === 'year') {
         return pastJobs.filter(job => new Date(job.shootDate).getFullYear() === selectedYear);
       } else if (profitabilityFilter === 'month') {
-        return pastJobs.filter(job => {
+        return editingJobs.filter(job => {
+          if (!job.shootDate) return false;
           const date = new Date(job.shootDate);
           return date.getFullYear() === selectedYear && (date.getMonth() + 1) === selectedMonth;
         });
