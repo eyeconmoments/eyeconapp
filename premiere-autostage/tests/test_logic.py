@@ -129,6 +129,54 @@ def test_colour_loop_with_fakes(monkeypatch):
     assert any("skip" in l and "Adjustment Layer" in l for l in logs)
 
 
+def test_colour_indices_passed_through_with_gaps(monkeypatch):
+    """Clip indices from surveySequence must reach prepareColour unchanged.
+    When QE has Empty gaps, the scripting API clips have non-contiguous indices
+    (e.g. 0, 2, 5). The Python layer must not renumber them — the JSX needs the
+    original index to do its own index-based QE lookup."""
+    import threading
+    from app import job as jobmod, colour, premiere_proc, uiinspect
+    monkeypatch.setattr(premiere_proc, "find_premiere", lambda: [premiere_proc.PremiereProcess(1, "x", "23.2")])
+    monkeypatch.setattr(premiere_proc, "premiere_windows", lambda pids, min_size=150: [])
+    monkeypatch.setattr(colour.time, "sleep", lambda s: None)
+    monkeypatch.setattr(colour, "WAITS", (0.1, 0.1, 0.1))
+    monkeypatch.setattr(colour.AutoClicker, "wait_panel_settled", lambda self, timeout=3: None)
+    monkeypatch.setattr(colour.AutoClicker, "find", lambda self, force=False: None)
+    monkeypatch.setattr(colour.AutoClicker, "click", lambda self: None)
+    # Non-contiguous indices (0, 2, 5) — as if gaps sat at positions 1, 3, 4 in the QE track
+    clips = [
+        dict(track=1, index=0, name="a.mov", start=0.0, end=2.0, piName="a.mov", mediaPath="D:/a.mov", components=[]),
+        dict(track=1, index=2, name="b.mov", start=5.0, end=7.0, piName="b.mov", mediaPath="D:/b.mov", components=[]),
+        dict(track=1, index=5, name="c.mov", start=12.0, end=14.0, piName="c.mov", mediaPath="D:/c.mov", components=[]),
+    ]
+    prepare_calls = []
+
+    class FakeBridge:
+        def call(self, expr, timeout=0):
+            if expr.startswith("AS.listClips"):
+                return {"fps": 25, "zeroPoint": 0, "clips": clips}
+            if expr.startswith("AS.prepareColour"):
+                prepare_calls.append(expr)
+                return {"reset": {"values": {"Exposure": 0.0}, "analytics": None}, "added": False}
+            if expr.startswith("AS.readClipLumetri"):
+                return {"values": {"Exposure": 0.7}}
+            if expr.startswith("AS.saveProject"):
+                return {"saved": True}
+            if expr.startswith("AS.targetAllVideo"):
+                return {"targeted": ["V1"]}
+            raise AssertionError(expr)
+
+    j = jobmod.Job(FakeBridge(), lambda *a: None, lambda *a: None, threading.Event(),
+                   jobmod.StageChoice("S 1", 1, "1", "S 2"), "S 2", True, False)
+    j.new_seq_id = "9"
+    j.colour(j.list_clips())
+    # The 3 clips were coloured, indices 0, 2, 5 passed through to prepareColour
+    assert j.summary.coloured == 3
+    for idx, name in [(0, "a.mov"), (2, "b.mov"), (5, "c.mov")]:
+        assert any(f", {idx}," in call and f'"{name}"' in call for call in prepare_calls), \
+            f"index {idx} / {name} not in {prepare_calls}"
+
+
 def test_continue_from_playhead():
     import threading
     from app.job import Job

@@ -423,12 +423,16 @@ AS.addLumetriQE = function (t, i, ti) {
     if (!qtrack) { throw new Error('QE could not find video track V' + t + '.'); }
     var found = null;
     var debugItems = [];
-    /* Pass 1: direct index — same clip position in both APIs. Fastest and most reliable. */
+    /* Pass 1: direct index — same clip position in both APIs.
+       QE includes Empty gaps; scripting API does not, so the raw index can differ.
+       Guard with both name AND start-time (5 s) so a gap offset or same-name clip
+       does not produce a false match. */
     var byIndex = AS.safe(function () { return qtrack.getItemAt(i); }, null);
     if (byIndex && AS.safe(function () { return byIndex.type; }, '') !== 'Empty') {
         var indexName = AS.safe(function () { return byIndex.name; }, '');
-        debugItems.push(indexName + '@idx' + i);
-        if (indexName === ti.name) {
+        var indexSecs = AS.safe(function () { return Number(byIndex.start.secs); }, null);
+        debugItems.push(indexName + '@idx' + i + '(' + (indexSecs !== null ? indexSecs.toFixed(3) : '?') + 's)');
+        if (indexName === ti.name && indexSecs !== null && Math.abs(indexSecs - ti.start.seconds) < 5.0) {
             found = byIndex;
         }
     }
