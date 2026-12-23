@@ -1314,6 +1314,7 @@ function EyeconMoments() {
   const [selectedJob, setSelectedJob] = useState(null);
   const [editingEmployee, setEditingEmployee] = useState(null);
   const [profitabilityFilter, setProfitabilityFilter] = useState('all-time');
+  const [profitBreakdownExpanded, setProfitBreakdownExpanded] = useState(false);
   const [selectedYear, setSelectedYear] = useState(new Date().getFullYear());
   const [selectedMonth, setSelectedMonth] = useState(new Date().getMonth() + 1);
   const [isGoogleSignedIn, setIsGoogleSignedIn] = useState(false);
@@ -21320,6 +21321,68 @@ Eyecon Moments
                 <p className="text-xl font-bold text-purple-600">£{avgProfitPerJob}</p>
               </div>
             </div>
+
+            {/* Expandable job breakdown */}
+            {filteredJobsForProfit.length > 0 && (
+              <div className="mt-3">
+                <button
+                  onClick={() => setProfitBreakdownExpanded(prev => !prev)}
+                  className="w-full flex items-center justify-between px-3 py-2 bg-gray-100 rounded-lg text-sm font-medium text-gray-700 hover:bg-gray-200 transition-colors"
+                >
+                  <span>Job Breakdown</span>
+                  <span className="text-lg leading-none">{profitBreakdownExpanded ? '▲' : '▼'}</span>
+                </button>
+
+                {profitBreakdownExpanded && (
+                  <div className="mt-2 space-y-2">
+                    {[...filteredJobsForProfit]
+                      .sort((a, b) => new Date(a.shootDate) - new Date(b.shootDate))
+                      .map(job => {
+                        const rev = calculateJobRevenue(job);
+                        const costs = calculateJobCosts(job);
+                        const profit = rev - costs;
+                        const shootCost = (job.shootHours || 0) * ((job.numVideographers || 0) + (job.numPhotographers || 0)) * 13;
+                        let videoEditCost = 0;
+                        if (job.hasVideo && job.stages) {
+                          const stageCosts = [70, 50, 25, 15];
+                          job.stages.forEach((stage, i) => { if (stage.status === 'completed') videoEditCost += stageCosts[i] || 0; });
+                        }
+                        const photoEditCost = job.hasPhotos && job.photoStatus === 'completed' ? 60 : 0;
+                        return (
+                          <div key={job.id} className="border rounded-lg p-3 text-sm">
+                            <div className="flex justify-between items-start mb-1">
+                              <div className="flex-1 min-w-0 pr-2">
+                                <p className="font-semibold truncate">{job.jobName || job.customerName}</p>
+                                <p className="text-xs text-gray-500">
+                                  {job.shootDate ? new Date(job.shootDate).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) : '—'}
+                                </p>
+                              </div>
+                              <span className={`text-xs font-bold whitespace-nowrap ${profit >= 0 ? 'text-green-600' : 'text-red-600'}`}>
+                                £{profit.toFixed(0)}
+                              </span>
+                            </div>
+                            <div className="grid grid-cols-2 gap-1 text-xs text-gray-600">
+                              <span>Revenue: <span className="font-medium text-green-600">£{rev.toFixed(0)}</span></span>
+                              <span>Costs: <span className="font-medium text-red-600">£{costs.toFixed(0)}</span></span>
+                            </div>
+                            {costs > 0 && (
+                              <div className="mt-1 text-xs text-gray-400 space-y-0.5">
+                                {shootCost > 0 && <div>Shoot: £{shootCost.toFixed(0)}</div>}
+                                {videoEditCost > 0 && <div>Video edit: £{videoEditCost.toFixed(0)}</div>}
+                                {photoEditCost > 0 && <div>Photo edit: £{photoEditCost.toFixed(0)}</div>}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    <div className="flex justify-between text-xs font-semibold px-3 py-2 bg-gray-50 rounded-lg border">
+                      <span>Total ({filteredJobsForProfit.length} jobs)</span>
+                      <span className={totalProfit >= 0 ? 'text-green-600' : 'text-red-600'}>£{totalProfit.toFixed(0)}</span>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
 
           {/* Time Analytics */}
