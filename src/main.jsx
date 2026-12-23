@@ -20958,12 +20958,14 @@ Eyecon Moments
     const activeJobsCount = activeJobs.length;
     const archivedCount = archivedJobIds.length;
 
+    const profitJobs = getAllJobs().filter(job => !job.shootDate || new Date(job.shootDate) < _analyticsTodayMidnight);
+
     // Filter jobs based on profitability filter
     const getFilteredJobsForProfitability = () => {
       if (profitabilityFilter === 'all-time') {
-        return pastJobs;
+        return profitJobs;
       } else if (profitabilityFilter === 'year') {
-        return pastJobs.filter(job => new Date(job.shootDate).getFullYear() === selectedYear);
+        return profitJobs.filter(job => new Date(job.shootDate).getFullYear() === selectedYear);
       } else if (profitabilityFilter === 'month') {
         return getAllJobs().filter(job => {
           if (!job.shootDate) return false;
@@ -20971,7 +20973,7 @@ Eyecon Moments
           return date.getFullYear() === selectedYear && (date.getMonth() + 1) === selectedMonth;
         });
       }
-      return pastJobs;
+      return profitJobs;
     };
     
     const filteredJobsForProfit = getFilteredJobsForProfitability();
@@ -20985,12 +20987,12 @@ Eyecon Moments
     const avgProfitPerJob = filteredJobsForProfit.length > 0 ? (totalProfit / filteredJobsForProfit.length).toFixed(0) : 0;
     
     // Get available years from jobs
-    const availableYears = [...new Set(pastJobs.map(job => new Date(job.shootDate).getFullYear()))].sort((a, b) => b - a);
+    const availableYears = [...new Set(profitJobs.map(job => new Date(job.shootDate).getFullYear()))].sort((a, b) => b - a);
     
     // Monthly breakdown for selected year
     const monthlyProfitData = [];
     for (let month = 1; month <= 12; month++) {
-      const monthJobs = pastJobs.filter(job => {
+      const monthJobs = profitJobs.filter(job => {
         const date = new Date(job.shootDate);
         return date.getFullYear() === selectedYear && (date.getMonth() + 1) === month;
       });
@@ -21014,7 +21016,7 @@ Eyecon Moments
     
     // Yearly breakdown
     const yearlyProfitData = availableYears.map(year => {
-      const yearJobs = pastJobs.filter(job => new Date(job.shootDate).getFullYear() === year);
+      const yearJobs = profitJobs.filter(job => new Date(job.shootDate).getFullYear() === year);
       const yearRevenue = yearJobs.reduce((acc, job) => acc + calculateJobRevenue(job), 0);
       const yearCosts = yearJobs.reduce((acc, job) => acc + calculateJobCosts(job), 0);
       const yearProfit = yearRevenue - yearCosts;
