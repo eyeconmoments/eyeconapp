@@ -435,40 +435,59 @@ AS.addLumetriQE = function (t, i, ti) {
             found = byIndex;
         }
     }
-    /* Pass 2: scan by name + 0.5 s time tolerance (handles index shifts from edits). */
+    /* Pass 2 + 3 combined: single scan of all QE items, collecting name+time candidates
+       (Pass 2) and time-only candidates (Pass 3).
+       Speed: scan a window of ±25 items around i first; full scan only if window misses.
+       QE includes empty gaps so the QE index for scripting clip i is i + (gap count before i);
+       the window covers the common case without reading all 400+ items. */
     if (!found) {
         var numItems = AS.safe(function () { return qtrack.numItems; }, 0);
-        for (var k = 0; k < numItems; k++) {
-            var it = qtrack.getItemAt(k);
-            if (AS.safe(function () { return it.type; }, '') === 'Empty') { continue; }
-            var itName = AS.safe(function () { return it.name; }, '');
-            var secs = AS.safe(function () { return Number(it.start.secs); }, null);
-            debugItems.push(itName + '@' + (secs !== null ? secs.toFixed(3) : '?'));
-            if (secs !== null && Math.abs(secs - ti.start.seconds) < 0.5 && itName === ti.name) {
-                found = it;
-                break;
+        var p2found = null, p3candidates = [];
+
+        var scanRange = function (from, to) {
+            for (var k = from; k <= to; k++) {
+                var it = qtrack.getItemAt(k);
+                if (AS.safe(function () { return it.type; }, '') === 'Empty') { continue; }
+                var itName = AS.safe(function () { return it.name; }, '');
+                var secs = AS.safe(function () { return Number(it.start.secs); }, null);
+                debugItems.push(itName + '@' + (secs !== null ? secs.toFixed(3) : '?'));
+                if (secs !== null && Math.abs(secs - ti.start.seconds) < 0.5) {
+                    if (!p2found && itName === ti.name) { p2found = it; }
+                    p3candidates.push({ item: it, secs: secs, name: itName });
+                }
+            }
+        };
+
+        /* Window pass: i-5 … i+25 covers gaps that push the QE index above i. */
+        scanRange(Math.max(0, i - 5), Math.min(numItems - 1, i + 25));
+        /* Full scan only when the window turned up nothing. */
+        if (!p2found && p3candidates.length === 0) {
+            var wStart = Math.max(0, i - 5), wEnd = Math.min(numItems - 1, i + 25);
+            for (var kf = 0; kf < numItems; kf++) {
+                if (kf >= wStart && kf <= wEnd) { continue; }
+                var itf = qtrack.getItemAt(kf);
+                if (AS.safe(function () { return itf.type; }, '') === 'Empty') { continue; }
+                var itfName = AS.safe(function () { return itf.name; }, '');
+                var secsf = AS.safe(function () { return Number(itf.start.secs); }, null);
+                debugItems.push(itfName + '@' + (secsf !== null ? secsf.toFixed(3) : '?'));
+                if (secsf !== null && Math.abs(secsf - ti.start.seconds) < 0.5) {
+                    if (!p2found && itfName === ti.name) { p2found = itf; }
+                    p3candidates.push({ item: itf, secs: secsf, name: itfName });
+                }
             }
         }
-    }
-    /* Pass 3: time-only fallback for nests whose QE name differs.
-       Abort if two or more items are within 0.5 s — ambiguous, cannot safely add. */
-    if (!found) {
-        var numItems2 = AS.safe(function () { return qtrack.numItems; }, 0);
-        var p3candidates = [];
-        for (var k2 = 0; k2 < numItems2; k2++) {
-            var it2 = qtrack.getItemAt(k2);
-            if (AS.safe(function () { return it2.type; }, '') === 'Empty') { continue; }
-            var secs2 = AS.safe(function () { return Number(it2.start.secs); }, null);
-            if (secs2 !== null && Math.abs(secs2 - ti.start.seconds) < 0.5) {
-                p3candidates.push(it2);
-            }
-        }
-        if (p3candidates.length === 1) {
-            found = p3candidates[0];
+        if (p2found) {
+            found = p2found;
+        } else if (p3candidates.length === 1) {
+            found = p3candidates[0].item;   /* time-only fallback for nests */
         } else if (p3candidates.length > 1) {
+            var candNames = [];
+            for (var pc = 0; pc < p3candidates.length; pc++) {
+                candNames.push('"' + p3candidates[pc].name + '"@' + p3candidates[pc].secs.toFixed(3) + 's');
+            }
             throw new Error('QE match is ambiguous for clip "' + ti.name + '" at ' +
-                ti.start.seconds.toFixed(3) + 's on V' + t + ': ' + p3candidates.length +
-                ' items within 0.5 s. Will not add effect to avoid hitting the wrong clip.');
+                ti.start.seconds.toFixed(3) + 's on V' + t + ': candidates are [' +
+                candNames.join(', ') + ']. Will not add effect to avoid hitting the wrong clip.');
         }
     }
     if (!found) {
@@ -824,4 +843,47 @@ AS.colourReport = function (seqId) {
         }
     }
     return out;
+};
+
+/* Return clips that have more than one Lumetri Color effect.
+   For each extra (index >= 1) report whether its Basic Correction values are all at default.
+   Only extras with all-default values are safe to auto-remove. */
+AS.duplicateLumetriReport = function (seqId) {
+    var seq = AS.findSequenceById(seqId);
+    if (!seq) { throw new Error('Sequence not found.'); }
+    var out = [];
+    for (var t = 0; t < seq.videoTracks.numTracks; t++) {
+        var track = seq.videoTracks[t];
+        for (var c = 0; c < track.clips.numItems; c++) {
+            var ti = track.clips[c];
+            var comps = AS.lumetriComponents(ti);
+            if (comps.length < 2) { continue; }
+            var extras = [];
+            for (var e = 1; e < comps.length; e++) {
+                var l = AS.readLumetri(comps[e]);
+                extras.push({ index: e, allDefault: AS.isDefaultBasic(l.values) });
+            }
+            out.push({ track: t + 1, clipIndex: c, name: ti.name,
+                       start: ti.start.seconds, count: comps.length, extras: extras });
+        }
+    }
+    return out;
+};
+
+/* Remove Lumetri effects at the given component indices (1-based, in reverse order so indices stay valid). */
+AS.removeDuplicateLumetri = function (seqId, t, c, name, start, extraIndices) {
+    var seq = AS.findSequenceById(seqId);
+    var ti = AS.getClip(seq, t, c, name, start);
+    var comps = AS.lumetriComponents(ti);
+    /* Sort descending so removing by index doesn't shift remaining ones. */
+    var sorted = extraIndices.slice().sort(function (a, b) { return b - a; });
+    var removed = 0;
+    for (var i = 0; i < sorted.length; i++) {
+        var idx = sorted[i];
+        if (idx < comps.length && typeof comps[idx].remove === 'function') {
+            AS.safe(function () { comps[idx].remove(); }, null);
+            removed++;
+        }
+    }
+    return { removed: removed };
 };

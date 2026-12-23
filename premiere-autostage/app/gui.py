@@ -145,7 +145,8 @@ class App:
         self.btn_warp = ttk.Button(tools, text="Watch Warp status (3 min)", command=self.run_warp)
         self.btn_calibrate = ttk.Button(tools, text="Calibrate Auto button", command=self.calibrate_auto)
         self.btn_debug = ttk.Button(tools, text="Save debug report", command=self.save_debug_report)
-        for b in (self.btn_install, self.btn_diag, self.btn_warp, self.btn_calibrate, self.btn_debug):
+        self.btn_dup = ttk.Button(tools, text="Find duplicate Lumetri", command=self.find_duplicate_lumetri)
+        for b in (self.btn_install, self.btn_diag, self.btn_warp, self.btn_calibrate, self.btn_debug, self.btn_dup):
             b.pack(side="left", padx=(0, 6))
         ttk.Button(tools, text="Open report folder", command=self.open_folder).pack(side="right")
         ttk.Button(tools, text="Check for updates", command=lambda: self.check_updates(quiet=False)).pack(side="right", padx=(0, 6))
@@ -153,7 +154,7 @@ class App:
         ttk.Button(tools, text="Install on this PC + shortcuts", command=self.install_here).pack(side="right")
 
         self.busy_buttons = (self.btn_start, self.btn_refresh, self.btn_install, self.btn_diag, self.btn_warp,
-                             self.btn_check, self.btn_sweep, self.btn_colour, self.btn_calibrate)
+                             self.btn_check, self.btn_sweep, self.btn_colour, self.btn_calibrate, self.btn_dup)
         self.resume_ok = False
         self.update_resume_button(announce=True)
         root.after(100, self.pump)
@@ -478,6 +479,57 @@ class App:
                 "layers are left out), then asks you before colouring them."):
             return
         self._run_job_with(dict(colour_check=True), "Checking colour")
+
+    def find_duplicate_lumetri(self):
+        from .bridge import BridgeError
+        from . import paths
+
+        def go():
+            self.log("Scanning for clips with more than one Lumetri Color effect...")
+            try:
+                seq = self.bridge.call("AS.projectState()")
+                seq_id = seq.get("activeId") if seq else None
+                if not seq_id:
+                    self.log("   No active sequence.")
+                    return
+                dups = self.bridge.call(f"AS.duplicateLumetriReport({repr(seq_id)})", timeout=120)
+            except BridgeError as e:
+                self.log(f"   Bridge error: {e}")
+                return
+            if not dups:
+                self.log("   No clips with duplicate Lumetri found.")
+                return
+            self.log(f"   Found {len(dups)} clip(s) with duplicate Lumetri:")
+            safe_to_remove = []
+            for d in dups:
+                tc = f"V{d['track']} {d['start']:.3f}s"
+                extras_info = ", ".join(
+                    f"#{e['index']} {'(all default — safe to remove)' if e['allDefault'] else '(has values — keep)'}"
+                    for e in d.get("extras", [])
+                )
+                self.log(f"      {tc}  {d['name']}  ({d['count']} Lumetri) — extras: {extras_info}")
+                for e in d.get("extras", []):
+                    if e["allDefault"]:
+                        safe_to_remove.append((d, e["index"]))
+            if not safe_to_remove:
+                self.log("   None of the extras are safe to auto-remove (all have values set).")
+                return
+            msg = (f"{len(safe_to_remove)} extra Lumetri effect(s) on {len(dups)} clip(s) have all-default "
+                   f"values and appear to be accidental duplicates.\n\nRemove them now?")
+            if not self.ask_from_worker(msg):
+                self.log("   Removal cancelled.")
+                return
+            removed = 0
+            for d, idx in safe_to_remove:
+                try:
+                    r = self.bridge.call(
+                        f"AS.removeDuplicateLumetri({repr(seq_id)},{d['track']},{d['clipIndex']},"
+                        f"{repr(d['name'])},{d['start']:.6f},[{idx}])", timeout=30)
+                    removed += r.get("removed", 0)
+                except BridgeError as e:
+                    self.log(f"   Could not remove from {d['name']}: {e}")
+            self.log(f"   Removed {removed} duplicate(s).")
+        self.start("Duplicate Lumetri check", go, clear=False)
 
     def ask_from_worker(self, message: str) -> bool:
         done, answer = threading.Event(), []
