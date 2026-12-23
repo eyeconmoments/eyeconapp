@@ -3582,12 +3582,11 @@ function EyeconMoments() {
       try {
         const base64Data = compressed.split(',')[1];
         const apiKey = anthropicKey || localStorage.getItem('eyecon_anthropic_key') || '';
-        if (!apiKey) throw new Error('Add your Claude API key in Settings first');
         const res = await fetch('/.netlify/functions/claude-chat', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({
-            clientApiKey: apiKey,
+            ...(apiKey ? { clientApiKey: apiKey } : {}),
             model: 'claude-haiku-4-5-20251001',
             max_tokens: 512,
             messages: [{
@@ -3631,12 +3630,11 @@ function EyeconMoments() {
       try {
         const base64Data = compressed.split(',')[1];
         const apiKey = anthropicKey || localStorage.getItem('eyecon_anthropic_key') || '';
-        if (!apiKey) throw new Error('Add your Claude API key in Settings first');
         const res = await fetch('/.netlify/functions/claude-chat', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({
-            clientApiKey: apiKey,
+            ...(apiKey ? { clientApiKey: apiKey } : {}),
             model: 'claude-haiku-4-5-20251001',
             max_tokens: 512,
             messages: [{
