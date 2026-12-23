@@ -8,6 +8,12 @@ _DEFAULTS: dict = {
     "skip_keywords": "logo,title,lyrics,text,lower third,lower3rd",
     "skip_label_colour": "",   # Premiere label-colour name, e.g. "Violet"
     "calibration": {},         # monitor_layout_key -> {x, y, ref_b64}
+    # Email summary settings (all optional; email is disabled unless notify_email is set)
+    "notify_email": "",        # recipient address
+    "smtp_host": "smtp.gmail.com",
+    "smtp_port": 587,
+    "smtp_user": "",           # sender address / SMTP login
+    "smtp_password": "",       # app password — stored locally, never in the app download
 }
 
 
