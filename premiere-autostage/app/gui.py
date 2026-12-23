@@ -691,30 +691,39 @@ class App:
                 self.log("Calibration requires pywin32 (not available).")
                 return
 
-            self.log("Calibration: waiting for you to click the Auto button in Premiere...")
-            self.log("   Click the Auto button now...")
-            # Sample mouse buttons until a left-click is detected.
-            last_state = win32api.GetKeyState(0x01)
+            self.log("Calibration: waiting for you to click the Auto button in Premiere "
+                     "(you have 30 seconds)...")
+            # GetAsyncKeyState reads live hardware state from any thread.
+            # Prime it now to consume any residual press from the OK dialog click.
+            win32api.GetAsyncKeyState(0x01)
             t0 = time.time()
+            cx = cy = None
             while time.time() - t0 < 30:
-                state = win32api.GetKeyState(0x01)
-                if state != last_state and state < 0:   # newly pressed
-                    x, y = win32api.GetCursorPos()
-                    # Capture a small patch around the click point as the reference image
-                    from . import screen, calibration
-                    pad = 20
-                    rect = (x - pad, y - pad, x + pad + 1, y + pad + 1)
-                    try:
-                        patch = screen.capture(rect)
-                        calibration.save_calib(x, y, patch)
-                        self.log(f"   Calibration saved: Auto button at screen ({x}, {y}). "
-                                 "The tool will use this position as the first search step.")
-                    except Exception as e:
-                        self.log(f"   Calibration failed to save: {e}")
-                    return
-                last_state = state
                 time.sleep(0.05)
-            self.log("   Calibration timed out (30 s). Click the Auto button faster next time.")
+                if win32api.GetAsyncKeyState(0x01) & 1:   # bit 0: was pressed since last call
+                    cx, cy = win32api.GetCursorPos()
+                    break
+            if cx is None:
+                self.log("   Calibration timed out (30 s). Click the Auto button faster next time.")
+                return
+            # Capture a reference patch; if that fails, save coords only (still useful).
+            from . import calibration
+            patch = None
+            try:
+                from . import screen
+                pad = 20
+                patch = screen.capture((cx - pad, cy - pad, cx + pad + 1, cy + pad + 1))
+            except Exception as e:
+                self.log(f"   (couldn't capture reference patch: {e} — saving coordinates only)")
+            try:
+                calibration.save_calib(cx, cy, patch)
+                has_patch = "with reference image" if patch else "coordinates only"
+                self.log(f"   Calibration saved ({has_patch}): Auto button at screen ({cx}, {cy}). "
+                         "The tool will use this position as the first search step.")
+            except Exception as e:
+                import traceback
+                self.log(f"   Calibration failed to save: {e}")
+                self.log(f"   Detail: {traceback.format_exc().splitlines()[-1]}")
 
         self.start("Calibrating", go, clear=False)
 

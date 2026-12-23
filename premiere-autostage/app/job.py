@@ -600,7 +600,7 @@ class Job:
         self._write_state()
         if colour:
             self.colour(colour, sweeping=True)
-            still = self.uncoloured(colour) if not self.stop.is_set() else []
+            still = self.uncoloured(colour) if not self.stop.is_set() and not self.summary.stopped else []
             self.summary.sweep = (f"re-coloured {len(colour) - len(still)} of {len(colour)} clips"
                                   + (f", {len(still)} still need a hand check" if still else ""))
             self._reconcile(colour, still)

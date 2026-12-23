@@ -154,7 +154,8 @@ class AutoClicker:
             return None
         try:
             from . import calibration
-            result = calibration.find_button_by_template(self._calib, self.pid, self.text_h)
+            result = calibration.find_button_by_template(
+                self._calib, self.pid, self.text_h, background=self.background)
             if result:
                 btn, hwnd = result
                 self.button_hwnd = hwnd

@@ -27,15 +27,16 @@ def load(mons=None) -> dict | None:
     return cal.get(key)
 
 
-def save_calib(x: int, y: int, ref_img, mons=None):
-    """Store button screen coords and a reference patch image."""
-    from PIL import Image
+def save_calib(x: int, y: int, ref_img=None, mons=None):
+    """Store button screen coords and an optional reference patch image."""
     key = layout_key(mons)
-    buf = io.BytesIO()
-    ref_img.save(buf, format="PNG")
-    b64 = base64.b64encode(buf.getvalue()).decode()
+    b64 = None
+    if ref_img is not None:
+        buf = io.BytesIO()
+        ref_img.save(buf, format="PNG")
+        b64 = base64.b64encode(buf.getvalue()).decode()
     cal = settings.get("calibration") or {}
-    cal[key] = {"x": x, "y": y, "ref": b64}
+    cal[key] = {"x": x, "y": y, **({"ref": b64} if b64 else {})}
     settings.set_value("calibration", cal)
 
 
@@ -95,32 +96,65 @@ def template_match(haystack, needle) -> tuple[int, int] | None:
     return best_pos
 
 
-def find_button_by_template(calib: dict, pid: int, text_h_fallback: int = 10):
-    """Try to find the Auto button using the saved reference image.
-    Returns (AutoButton, hwnd) or None."""
+_SCALES = [1.0, 0.9, 1.1, 0.85, 1.15, 0.8, 1.2]
+
+
+def find_button_by_template(calib: dict, pid: int, text_h_fallback: int = 10,
+                             background: bool = False):
+    """Try to find the Auto button using the saved calibration data.
+
+    If a reference patch is saved, searches for it at several scales (handles DPI/zoom
+    changes). Without a patch (coords-only calibration) returns the saved position directly.
+    In background mode uses PrintWindow instead of mss so the window needn't be visible.
+
+    Returns (AutoButton, hwnd) or None.
+    """
     try:
-        from . import premiere_proc, screen, lumetri_ui
+        from . import premiere_proc, screen
         from .lumetri_ui import AutoButton, Box
-        needle = ref_image(calib)
-        nw, nh = needle.size
         calib_x, calib_y = calib["x"], calib["y"]
         windows = premiere_proc.premiere_windows([pid])
+
+        # Coords-only (no reference patch): trust the saved position directly.
+        if not calib.get("ref"):
+            for w in windows[:4]:
+                l, t, r, b = w.rect
+                if l <= calib_x < r and t <= calib_y < b:
+                    half = max(text_h_fallback * 2, 10)
+                    box = Box(calib_x - half, calib_y - half, calib_x + half, calib_y + half)
+                    return AutoButton(box, None, "calibration coords"), w.hwnd
+            return None
+
+        # Template search: try several scales so DPI/zoom changes don't break it.
+        from PIL import Image
+        needle = ref_image(calib)
+        nw, nh = needle.size
+        margin = 200
         for w in windows[:4]:
-            img, (ox, oy) = screen.capture(w.rect), w.rect[:2]
-            # Search a region around the last known position (+-200 px)
-            margin = 200
-            rx0, ry0 = max(0, calib_x - ox - margin), max(0, calib_y - oy - margin)
-            rx1, ry1 = min(img.width, calib_x - ox + margin + nw), min(img.height, calib_y - oy + margin + nh)
+            if background:
+                img, (ox, oy) = screen.capture_window(w.hwnd)
+            else:
+                img, (ox, oy) = screen.capture(w.rect), w.rect[:2]
+            rx0 = max(0, calib_x - ox - margin)
+            ry0 = max(0, calib_y - oy - margin)
+            rx1 = min(img.width, calib_x - ox + margin + nw + 30)
+            ry1 = min(img.height, calib_y - oy + margin + nh + 30)
             if rx1 <= rx0 + nw or ry1 <= ry0 + nh:
                 region = img
                 rx0, ry0 = 0, 0
             else:
                 region = img.crop((rx0, ry0, rx1, ry1))
-            match = template_match(region, needle)
-            if match:
-                mx, my = match[0] + rx0 + ox, match[1] + ry0 + oy
-                box = Box(mx, my, mx + nw - 1, my + nh - 1)
-                return AutoButton(box, None, "calibration template match"), w.hwnd
+            for scale in _SCALES:
+                n = needle if scale == 1.0 else needle.resize(
+                    (max(4, round(nw * scale)), max(4, round(nh * scale))), Image.LANCZOS)
+                snw, snh = n.size
+                match = template_match(region, n)
+                if match:
+                    mx = match[0] + rx0 + ox
+                    my = match[1] + ry0 + oy
+                    box = Box(mx, my, mx + snw - 1, my + snh - 1)
+                    label = "calibration" if scale == 1.0 else f"calibration ×{scale:.2f}"
+                    return AutoButton(box, None, label), w.hwnd
     except Exception:
         pass
     return None
