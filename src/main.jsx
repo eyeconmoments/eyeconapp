@@ -6304,6 +6304,34 @@ Notes: ${j.notes || 'none'}`;
               <h2 className={`text-lg font-bold mb-1 ${darkMode ? 'text-white' : 'text-gray-900'}`}>💰 Record Deposit</h2>
               {depJob && <p className={`text-xs mb-4 ${darkMode ? 'text-gray-400' : 'text-gray-500'}`}>{depJob.customerName} · {depJob.jobName}</p>}
               <div className="space-y-3">
+                {/* Gmail receipt search */}
+                <div className={`rounded-lg p-3 border ${darkMode ? 'bg-gray-700/50 border-gray-600' : 'bg-amber-50 border-amber-200'}`}>
+                  {fpmGmailScanning ? (
+                    <p className={`text-xs text-center animate-pulse ${darkMode ? 'text-amber-400' : 'text-amber-600'}`}>🔍 Searching Gmail receipts…</p>
+                  ) : fpmGmailResult?.found ? (
+                    <div>
+                      <p className={`text-xs font-semibold mb-0.5 ${darkMode ? 'text-green-400' : 'text-green-700'}`}>📧 Receipt found in Gmail</p>
+                      <p className={`text-base font-bold ${darkMode ? 'text-green-300' : 'text-green-700'}`}>£{Number(fpmGmailResult.amount).toFixed(2)}</p>
+                      <p className={`text-xs mt-0.5 ${darkMode ? 'text-gray-400' : 'text-gray-500'}`}>{fpmGmailResult.date} · {fpmGmailResult.subject}</p>
+                      <p className={`text-xs mt-1 line-clamp-2 ${darkMode ? 'text-gray-500' : 'text-gray-400'}`}>{fpmGmailResult.snippet}</p>
+                      <button onClick={() => { setDepositFormAmt(Number(fpmGmailResult.amount).toFixed(2)); setDepositFormDate(fpmGmailResult.date); setFpmGmailResult(null); }}
+                        className="mt-2 w-full py-2 rounded-lg text-xs font-semibold text-white bg-green-600 hover:bg-green-700">
+                        ✅ Use £{Number(fpmGmailResult.amount).toFixed(2)} from this email
+                      </button>
+                      <button onClick={() => setFpmGmailResult(null)} className={`mt-1 w-full py-1 rounded text-xs ${darkMode ? 'text-gray-400' : 'text-gray-500'}`}>Not this — dismiss</button>
+                    </div>
+                  ) : fpmGmailResult?.notFound ? (
+                    <div className="text-center">
+                      <p className={`text-xs ${darkMode ? 'text-gray-400' : 'text-gray-500'}`}>No receipt found in Gmail for this client.</p>
+                      <button onClick={() => { setFpmGmailResult(null); if (depJob) scanGmailForJobDeposit(depJob); }} className={`mt-1 text-xs underline ${darkMode ? 'text-amber-400' : 'text-amber-600'}`}>Try again</button>
+                    </div>
+                  ) : (
+                    <button onClick={() => { if (depJob) scanGmailForJobDeposit(depJob); }}
+                      className={`w-full py-2 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 ${darkMode ? 'text-amber-400 hover:bg-amber-900/30' : 'text-amber-700 hover:bg-amber-100'}`}>
+                      🔍 Search Gmail for deposit receipt
+                    </button>
+                  )}
+                </div>
                 <div>
                   <label className={`block text-xs font-semibold mb-1 ${darkMode ? 'text-gray-300' : 'text-gray-600'}`}>Amount received (£)</label>
                   <input type="number" value={depositFormAmt} onChange={e => setDepositFormAmt(e.target.value)}
@@ -13949,7 +13977,7 @@ The Eyecon Moments Team
                               if (!dep2?.amount) {
                                 const knownPrice = getJobAgreedTotal(job) || null;
                                 return (
-                                  <button onClick={() => { setDepositFormJobId(job.id); setDepositFormAmt(knownPrice ? String(Math.round(knownPrice * 0.5)) : ''); setDepositFormDate(new Date().toISOString().slice(0,10)); }}
+                                  <button onClick={() => { setDepositFormJobId(job.id); setDepositFormAmt(knownPrice ? String(Math.round(knownPrice * 0.5)) : ''); setDepositFormDate(new Date().toISOString().slice(0,10)); setFpmGmailResult(null); }}
                                     className="inline-flex items-center gap-1 text-xs bg-blue-500 bg-opacity-20 text-blue-200 border border-blue-400 border-opacity-40 rounded-full px-2 py-0.5 mt-1 font-semibold hover:bg-opacity-30 cursor-pointer">
                                     💰 Log deposit{knownPrice ? ` (£${knownPrice.toFixed(0)} total)` : ''}
                                   </button>
@@ -16741,7 +16769,7 @@ The Eyecon Moments Team
                             <div className="flex items-center justify-between flex-wrap gap-1">
                               <span className="text-green-500 text-sm font-semibold">✅ £{dep.amount || '—'} received{dep.date ? ` · ${new Date(dep.date + 'T12:00:00').toLocaleDateString('en-GB', {day:'numeric',month:'short'})}` : ''}</span>
                               <div className="flex gap-1">
-                                <button onClick={() => { setDepositFormJobId(job.id); setDepositFormAmt(dep.amount||''); setDepositFormDate(dep.date||new Date().toISOString().slice(0,10)); }} className="px-2 py-0.5 bg-gray-500 text-white rounded text-xs">Edit amount</button>
+                                <button onClick={() => { setDepositFormJobId(job.id); setDepositFormAmt(dep.amount||''); setDepositFormDate(dep.date||new Date().toISOString().slice(0,10)); setFpmGmailResult(null); }} className="px-2 py-0.5 bg-gray-500 text-white rounded text-xs">Edit amount</button>
                                 <button onClick={() => saveDeposit(job.id, dep.amount, dep.date, false)} className="text-xs text-gray-400 underline ml-1">undo</button>
                               </div>
                             </div>
@@ -16750,11 +16778,11 @@ The Eyecon Moments Team
                               <span className={`text-sm ${darkMode ? 'text-yellow-300' : 'text-yellow-700'}`}>⏳ £{dep.amount} recorded{dep.date ? ` · ${new Date(dep.date + 'T12:00:00').toLocaleDateString('en-GB', {day:'numeric',month:'short'})}` : ''}</span>
                               <div className="flex gap-1">
                                 <button onClick={() => saveDeposit(job.id, dep.amount, dep.date, true)} className="px-2 py-0.5 bg-green-500 text-white rounded text-xs font-semibold">Mark Paid</button>
-                                <button onClick={() => { setDepositFormJobId(job.id); setDepositFormAmt(dep.amount||''); setDepositFormDate(dep.date||new Date().toISOString().slice(0,10)); }} className="px-2 py-0.5 bg-gray-400 text-white rounded text-xs">Edit</button>
+                                <button onClick={() => { setDepositFormJobId(job.id); setDepositFormAmt(dep.amount||''); setDepositFormDate(dep.date||new Date().toISOString().slice(0,10)); setFpmGmailResult(null); }} className="px-2 py-0.5 bg-gray-400 text-white rounded text-xs">Edit</button>
                               </div>
                             </div>
                           ) : (
-                            <button onClick={() => { setDepositFormJobId(job.id); setDepositFormAmt(''); setDepositFormDate(new Date().toISOString().slice(0,10)); }} className={`text-xs ${darkMode ? 'text-blue-400 hover:text-blue-300' : 'text-blue-600 hover:text-blue-700'} underline`}>+ Record deposit</button>
+                            <button onClick={() => { setDepositFormJobId(job.id); setDepositFormAmt(''); setDepositFormDate(new Date().toISOString().slice(0,10)); setFpmGmailResult(null); }} className={`text-xs ${darkMode ? 'text-blue-400 hover:text-blue-300' : 'text-blue-600 hover:text-blue-700'} underline`}>+ Record deposit</button>
                           )}
                         </div>
                       );
