@@ -184,6 +184,28 @@ class Job:
             c["tc"] = timecode(c["start"] - zero, fps)
         return clips
 
+    def init_pending_labels(self, clips):
+        """Mark every to-be-processed clip Lavender (4 = pending) so pre-existing teal/orange
+        clips are clearly distinguished from ones this run will touch.
+        Skips: already-SKIP clips, clips matching skip_label_code (user's skip colour),
+        and (on resume) clips already done (teal=3 or orange=8)."""
+        from . import classify
+        PENDING = 4           # Lavender
+        DONE_LABELS = {3, 8}  # Caribbean=colour done, Mango=warp done
+        for c in clips:
+            if c["action"] == classify.SKIP:
+                continue
+            label = c.get("labelColor")
+            if self.skip_label_code is not None and label == self.skip_label_code:
+                continue
+            if self.resume and label in DONE_LABELS:
+                continue
+            args = (f"{_js(self.new_seq_id)}, {c['track']}, {c['index']}, {_js(c['name'])}, {c['start']!r}")
+            try:
+                self.bridge.call(f"AS.setClipLabel({args}, {PENDING})", timeout=10)
+            except Exception:
+                pass
+
     def colour(self, clips, sweeping: bool = False) -> list:
         """Auto on each clip. `sweeping`: redoing clips the final sweep found uncoloured."""
         from . import classify, uiinspect
@@ -226,6 +248,12 @@ class Job:
             preflight_done = True
             if not sweeping:
                 self._done_clip(targets[0])
+            pf_args = (f"{_js(self.new_seq_id)}, {targets[0]['track']}, {targets[0]['index']}, "
+                       f"{_js(targets[0]['name'])}, {targets[0]['start']!r}")
+            try:
+                self.bridge.call(f"AS.setClipLabel({pf_args}, 3)", timeout=10)  # 3=Caribbean (teal)
+            except Exception:
+                pass
             self.since_save += 1
 
         fail_tracker = ConsecutiveFailTracker()
@@ -688,6 +716,8 @@ class Job:
             need = (self.do_colour and phase == "colour") or (self.do_warp and phase in ("colour", "warp"))
             clips = self.list_clips() if need else []
             colour_clips, warp_clips = _only(clips, self.only_colour), _only(clips, self.only_warp)
+            if clips and not self.stop.is_set():
+                self.init_pending_labels(clips)
             if self.do_colour and phase == "colour" and not self.stop.is_set():
                 if self.only_colour is not None:       # resuming a sweep: just redo those clips
                     self.colour(after_filter(colour_clips, after), sweeping=True)
