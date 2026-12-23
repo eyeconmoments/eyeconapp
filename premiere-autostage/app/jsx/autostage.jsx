@@ -821,6 +821,19 @@ AS.isDefaultBasic = function (values) {
     return true;
 };
 
+/* Set the Premiere label color of one clip. label: 0=none, 1=Violet, 2=Iris, 3=Caribbean,
+ * 4=Lavender, 5=Cerulean, 6=Forest, 7=Rose, 8=Mango. Best-effort: returns ok:false on error. */
+AS.setClipLabel = function (seqId, t, i, name, start, label) {
+    try {
+        var ti = AS.getClip(AS.findSequenceById(seqId), t, i, name, start);
+        if (!ti) { return { ok: false, reason: 'clip not found' }; }
+        ti.setColorLabel(label);
+        return { ok: true };
+    } catch (e) {
+        return { ok: false, reason: String(e) };
+    }
+};
+
 /* For every clip on every video track: has it got Lumetri, and has Auto been applied? */
 AS.colourReport = function (seqId) {
     var seq = AS.findSequenceById(seqId);
