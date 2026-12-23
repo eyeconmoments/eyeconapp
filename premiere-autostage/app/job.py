@@ -219,6 +219,7 @@ class Job:
             if isinstance(pf_result, str):  # error message
                 self.log(f"   PRE-FLIGHT FAILED: {pf_result}")
                 self.summary.errors.append(pf_result)
+                self.summary.stopped = True
                 return targets
             # Pre-flight succeeded — first clip is coloured; account for it now
             self.summary.coloured += 1
@@ -245,6 +246,7 @@ class Job:
             except ColourAbort as e:
                 self.log(f"   STOPPED at {c['tc']} {c['name']}: {e}")
                 self.summary.errors.append(str(e))
+                self.summary.stopped = True
                 break
             except JsxError as e:
                 self.summary.colour_failed.append((c["name"], c["tc"], str(e)))
@@ -343,7 +345,7 @@ class Job:
         """Final sweep: read back every clip, redo any that aren't coloured, check again."""
         from . import classify
         scope = [c for c in scope if c["action"] in (classify.COLOUR, classify.COLOUR_WARP)]
-        if not scope or self.stop.is_set():
+        if not scope or self.stop.is_set() or self.summary.stopped:
             return
         self.progress("2b. Final sweep", 0, 1, "checking every clip on every track")
         self.log(f"Final sweep: checking all {len(scope)} clips on every track are coloured...")

@@ -169,19 +169,30 @@ class AutoClicker:
             return self.button
 
         # 1. Try calibrated template match (skips OCR for the common case)
+        cal_note = ""
         if not force:
-            cal_result = self._try_calibration()
-            if cal_result:
-                return cal_result
+            self._load_calibration()
+            if self._calib:
+                cal_result = self._try_calibration()
+                if cal_result:
+                    return cal_result
+                cal_note = "calibration template: no match; "
+            else:
+                cal_note = "no calibration saved; "
 
         # 2. Full OCR scan of Premiere windows
         windows = premiere_proc.premiere_windows([self.pid])
         if not windows:
             raise ColourAbort("Can't see Premiere's window - is it minimised? Restore it, then Start again.")
+        scan_log = []
         for w in windows[:4]:
             img, origin = self._grab_window(w)
             words = ocr.read_words(img, origin=origin)
             found = lumetri_ui.locate_auto(img, origin, words)
+            scan_log.append(
+                f"'{w.title[:40]}' hwnd={w.hwnd}: "
+                f"{len(words)} OCR word(s), locate_auto={'FOUND' if found else 'nothing'}"
+            )
             if found:
                 self.button_hwnd = w.hwnd
                 inputs = [x for x in words if x.text.lower() == "input"]
@@ -200,6 +211,10 @@ class AutoClicker:
                 except Exception:
                     pass
                 return found
+        # Log the scan details so the user can see what was tried
+        self.log(f"   (Auto button search failed: {cal_note}{len(windows)} window(s) scanned)")
+        for line in scan_log:
+            self.log(f"   (  {line})")
         self.button = None
         raise ColourAbort(
             "Can't find the Lumetri Auto button. "
