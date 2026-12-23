@@ -693,6 +693,46 @@ class Job:
                   background=self.background, only_colour=self.only_colour, only_warp=self.only_warp)
         resume.write(st)
 
+    def _verify_warp(self, warp_clips: list):
+        """After the warp phase: check every nest is actually done; log and record any that aren't."""
+        from . import classify
+        from .warp import DONE_COUNTER, num
+        if not warp_clips:
+            return
+        nests = [c for c in warp_clips if c["action"] == classify.COLOUR_WARP]
+        if not nests:
+            return
+        self.log("Warp verification: checking all nests are analysed...")
+        try:
+            report = self.bridge.call(f"AS.warpReport({_js(self.new_seq_id)})", timeout=600) or []
+        except Exception as e:
+            self.log(f"   Warp verification skipped (couldn't read report): {e}")
+            return
+        by_key = {(w["track"], round(w["start"], 3)): w for w in report}
+        already_failed = {(n, t) for n, t, _ in self.summary.warp_failed}
+        missed = []
+        for c in nests:
+            if (c["name"], c["tc"]) in already_failed:
+                continue
+            w = by_key.get((c["track"], round(c["start"], 3)))
+            if not w or num(w.get("counter")) != DONE_COUNTER:
+                status = w.get("counter") if w else "no Warp"
+                missed.append((c["name"], c["tc"], f"warp not analysed after run (status {status})"))
+                self.log(f"   NOT DONE  V{c['track']} {c['tc']}  {c['name']}  (status {status})")
+        if missed:
+            self.summary.warp_failed.extend(missed)
+            self.log(f"   {len(missed)} nest(s) are not fully analysed — listed in the summary.")
+        else:
+            self.log(f"   All {len(nests)} nests confirmed analysed.")
+
+    def _send_email(self):
+        """Send a run-summary email if the user has configured a notify address."""
+        try:
+            from . import notify
+            notify.send_summary(self.summary, seq_name=getattr(self, "seq_name", None), log=self.log)
+        except Exception as e:
+            self.log(f"   Email: unexpected error — {e}")
+
     # -- run -------------------------------------------------------------
     def run(self) -> Summary:
         from .resume import after_filter
@@ -727,6 +767,8 @@ class Job:
                     self.sweep_colour(done if self.max_clips else colour_clips)
             if self.do_warp and phase in ("colour", "warp") and not self.stop.is_set():
                 self.warp(after_filter(warp_clips, after) if phase == "warp" else warp_clips)
+                if not self.stop.is_set():
+                    self._verify_warp(warp_clips)
             self.relock()
             if self.stop.is_set():
                 self.summary.stopped = True
@@ -741,10 +783,13 @@ class Job:
                     self.render()
         except (BridgeError, JsxError) as e:
             self.summary.errors.append(str(e))
+            self.summary.stopped = True
             self.log(f"ERROR from Premiere: {e}")
             if isinstance(e, BridgeError):
                 self.log("   " + premiere_proc.why_no_answer(self.bridge))
                 self.log("   Everything up to the last save is kept; 'Resume where it stopped' carries on from there.")
+        finally:
+            self._send_email()
         return self.summary
 
 

@@ -137,6 +137,30 @@ class App:
         skip_frame.columnconfigure(1, weight=1)
         self._load_skip_settings()
 
+        # -- email notifications ------------------------------------------
+        email_frame = ttk.LabelFrame(root, text="Email summary (optional)", padding=8)
+        email_frame.pack(fill="x", padx=8, pady=(0, 4))
+        ttk.Label(email_frame, text="Send summary to:").grid(row=0, column=0, sticky="w")
+        self.notify_email_var = tk.StringVar()
+        ttk.Entry(email_frame, textvariable=self.notify_email_var, width=40).grid(
+            row=0, column=1, sticky="we", padx=6)
+        ttk.Label(email_frame,
+                  text="email is sent after every run; leave blank to disable",
+                  foreground="#888").grid(row=0, column=2, sticky="w")
+        ttk.Label(email_frame, text="From (Gmail):").grid(row=1, column=0, sticky="w", pady=(4, 0))
+        self.smtp_user_var = tk.StringVar()
+        ttk.Entry(email_frame, textvariable=self.smtp_user_var, width=40).grid(
+            row=1, column=1, sticky="we", padx=6, pady=(4, 0))
+        ttk.Label(email_frame, text="App Password:").grid(row=2, column=0, sticky="w", pady=(4, 0))
+        self.smtp_password_var = tk.StringVar()
+        ttk.Entry(email_frame, textvariable=self.smtp_password_var, show="*", width=24).grid(
+            row=2, column=1, sticky="w", padx=6, pady=(4, 0))
+        ttk.Label(email_frame,
+                  text="use a Gmail App Password — myaccount.google.com > Security > App passwords",
+                  foreground="#888").grid(row=2, column=2, sticky="w")
+        email_frame.columnconfigure(1, weight=1)
+        self._load_email_settings()
+
         # -- tools ---------------------------------------------------------
         tools = ttk.Frame(root, padding=(8, 0, 8, 8))
         tools.pack(fill="x")
@@ -546,6 +570,7 @@ class App:
     def _run_job_with(self, opts: dict, label: str):
         from .job import Job, format_summary
         skip_kws, skip_label_code = self._current_skip_settings()
+        self._save_email_settings()
 
         def go():
             folder = paths.output_root() / "runs" / datetime.now().strftime("%Y%m%d-%H%M%S")
@@ -693,6 +718,22 @@ class App:
         self.root.clipboard_clear()
         self.root.clipboard_append("\n".join(self.lines))
         self.status.set("Log copied - paste it into the chat.")
+
+    # -- email settings ------------------------------------------------------
+    def _load_email_settings(self):
+        from . import settings
+        s = settings.load()
+        self.notify_email_var.set(s.get("notify_email", ""))
+        self.smtp_user_var.set(s.get("smtp_user", ""))
+        self.smtp_password_var.set(s.get("smtp_password", ""))
+
+    def _save_email_settings(self):
+        from . import settings
+        settings.save({
+            "notify_email": self.notify_email_var.get().strip(),
+            "smtp_user": self.smtp_user_var.get().strip(),
+            "smtp_password": self.smtp_password_var.get(),
+        })
 
     # -- skip settings -------------------------------------------------------
     def _load_skip_settings(self):
