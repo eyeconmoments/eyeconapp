@@ -1314,6 +1314,7 @@ function EyeconMoments() {
   const [selectedJob, setSelectedJob] = useState(null);
   const [editingEmployee, setEditingEmployee] = useState(null);
   const [profitabilityFilter, setProfitabilityFilter] = useState('all-time');
+  const [profitBreakdownExpanded, setProfitBreakdownExpanded] = useState(false);
   const [selectedYear, setSelectedYear] = useState(new Date().getFullYear());
   const [selectedMonth, setSelectedMonth] = useState(new Date().getMonth() + 1);
   const [isGoogleSignedIn, setIsGoogleSignedIn] = useState(false);
@@ -1559,6 +1560,7 @@ function EyeconMoments() {
   const [reportWeekOffset, setReportWeekOffset] = useState(0); // 0=current week, -1=last week, etc.
   const [myItinerariesOpen, setMyItinerariesOpen] = useState(false); // collapsed by default
   const [progressDetailOpen, setProgressDetailOpen] = useState(false);
+  const [deliveryListOpen, setDeliveryListOpen] = useState(null);
   const [driveLinkPromptJob, setDriveLinkPromptJob] = useState(null); // { id, jobName, currentUrl } — prompt to add/open Drive link
   const [jobProgressTooltip, setJobProgressTooltip] = useState(null); // { jobId, x, y } — hover tooltip
   const [availCalMonth, setAvailCalMonth] = useState(new Date().getMonth());
@@ -2342,17 +2344,22 @@ function EyeconMoments() {
   };
 
   const openMail = (mailtoHref) => {
-    if (/Android|iPhone|iPad|iPod/i.test(navigator.userAgent)) {
+    const withoutScheme = mailtoHref.slice('mailto:'.length);
+    const qIdx = withoutScheme.indexOf('?');
+    const rawTo = qIdx === -1 ? withoutScheme : withoutScheme.slice(0, qIdx);
+    const qs = qIdx === -1 ? '' : withoutScheme.slice(qIdx + 1);
+    const params = new URLSearchParams(qs);
+    const to = decodeURIComponent(rawTo);
+    const su = params.get('subject') || '';
+    const body = params.get('body') || '';
+
+    if (/iPhone|iPad|iPod/i.test(navigator.userAgent)) {
+      // Try Gmail app (googlegmail:// scheme); fall back to mailto: if not installed
+      window.location.href = `googlegmail:///co?to=${encodeURIComponent(to)}&subject=${encodeURIComponent(su)}&body=${encodeURIComponent(body)}`;
+      setTimeout(() => { if (!document.hidden) window.location.href = mailtoHref; }, 600);
+    } else if (/Android/i.test(navigator.userAgent)) {
       window.location.href = mailtoHref;
     } else {
-      const withoutScheme = mailtoHref.slice('mailto:'.length);
-      const qIdx = withoutScheme.indexOf('?');
-      const rawTo = qIdx === -1 ? withoutScheme : withoutScheme.slice(0, qIdx);
-      const qs = qIdx === -1 ? '' : withoutScheme.slice(qIdx + 1);
-      const params = new URLSearchParams(qs);
-      const to = decodeURIComponent(rawTo);
-      const su = params.get('subject') || '';
-      const body = params.get('body') || '';
       window.open(
         `https://mail.google.com/mail/?view=cm&authuser=eyecon.moments%40gmail.com&to=${encodeURIComponent(to)}&su=${encodeURIComponent(su)}&body=${encodeURIComponent(body)}`,
         '_blank'
@@ -2562,6 +2569,7 @@ function EyeconMoments() {
         }
       }
     }
+    newWageEntries = withFinishDate(job, { stages: newStages, wageEntries: newWageEntries });
     await db.from('jobs').update({ stages: newStages, wage_entries: newWageEntries }).eq('id', jobId);
     setEditingJobs(prev => prev.map(j => j.id === jobId ? { ...j, stages: newStages, wageEntries: newWageEntries } : j));
     if (newStatus === 'completed') {
@@ -2616,26 +2624,23 @@ function EyeconMoments() {
 
   const updatePhotoStatus = async (jobId, newStatus) => {
     const job = editingJobs.find(j => j.id === jobId);
-    let extraUpdate = {};
+    let newWageEntries = job?.wageEntries || [];
     if (newStatus === 'completed' && job && job.photoAssignedTo) {
-      const alreadyLogged = (job.wageEntries || []).some(e => e.type === 'photo' && e.employeeId === job.photoAssignedTo);
+      const alreadyLogged = newWageEntries.some(e => e.type === 'photo' && e.employeeId === job.photoAssignedTo);
       if (!alreadyLogged) {
         const emp = employees.find(e => e.id === job.photoAssignedTo);
         const defaultAmt = getPhotoRate(job);
-        const newWageEntries = [...(job.wageEntries || []), {
+        newWageEntries = [...newWageEntries, {
           id: Date.now(), employeeId: job.photoAssignedTo, employeeName: emp?.name || 'Unknown',
           type: 'photo', stageName: 'Photo Editing', amount: defaultAmt, defaultAmount: defaultAmt,
           numPhotographers: job.numPhotographers || 1, status: 'approved', isOverride: false, overrideReason: '',
           submittedAt: new Date().toISOString(), approvedAt: new Date().toISOString(), approvedBy: 'auto'
         }];
-        extraUpdate = { wage_entries: newWageEntries };
-        setEditingJobs(prev => prev.map(j => j.id === jobId ? { ...j, photoStatus: newStatus, wageEntries: newWageEntries } : j));
-      } else {
-        setEditingJobs(prev => prev.map(j => j.id === jobId ? { ...j, photoStatus: newStatus } : j));
       }
-    } else {
-      setEditingJobs(prev => prev.map(j => j.id === jobId ? { ...j, photoStatus: newStatus } : j));
     }
+    if (job) newWageEntries = withFinishDate(job, { photoStatus: newStatus, wageEntries: newWageEntries });
+    const extraUpdate = job && newWageEntries !== job.wageEntries ? { wage_entries: newWageEntries } : {};
+    setEditingJobs(prev => prev.map(j => j.id === jobId ? { ...j, photoStatus: newStatus, wageEntries: newWageEntries } : j));
     await db.from('jobs').update({ photo_status: newStatus, ...extraUpdate }).eq('id', jobId);
     if (newStatus === 'completed' && job) {
       const videoDoneNow = !job.hasVideo || (job.stages.length > 0 && job.stages.every(s => s.status === 'completed'));
@@ -2730,6 +2735,34 @@ function EyeconMoments() {
     const photoDone = !job.hasPhotos || job.photoStatus === 'completed';
     const videoDone = !job.hasVideo || (job.stages.length > 0 && job.stages.every(s => s.status === 'completed'));
     return photoDone && videoDone;
+  };
+  // Finish date lives in wage_entries as type:'job_finished' (no schema migration required)
+  const isJobDelivered = (job) => job.jobSent || isJobFullyComplete(job);
+  const getJobFinishedAt = (job) => {
+    if (!isJobDelivered(job)) return null;
+    const entries = job.wageEntries || [];
+    const saved = entries.find(e => e.type === 'job_finished');
+    if (saved) return new Date(saved.date);
+    // Jobs finished before dates were saved: use the latest date on record
+    const times = [
+      job.gallerySentAt,
+      ...(job.stages || []).filter(s => s.status === 'completed').map(s => s.completedAt),
+      ...entries.filter(e => e.type === 'photo').map(e => e.submittedAt)
+    ].filter(Boolean).map(d => new Date(d).getTime()).filter(t => !isNaN(t));
+    return times.length ? new Date(Math.max(...times)) : null;
+  };
+  const withFinishDate = (job, changes) => {
+    const updated = { ...job, ...changes };
+    const entries = updated.wageEntries || [];
+    const hasDate = entries.some(e => e.type === 'job_finished');
+    if (!isJobDelivered(updated)) return hasDate ? entries.filter(e => e.type !== 'job_finished') : entries;
+    if (hasDate) return entries;
+    const finishedAt = isJobDelivered(job) ? getJobFinishedAt(job) : new Date();
+    return finishedAt ? [...entries, { type: 'job_finished', date: finishedAt.toISOString() }] : entries;
+  };
+  const getAllJobs = () => {
+    const loadedIds = new Set(editingJobs.map(j => j.id));
+    return [...editingJobs, ...archivedJobsData.filter((j, i, arr) => !loadedIds.has(j.id) && arr.findIndex(x => x.id === j.id) === i)];
   };
   const isJobOnHold = (job) => job.holdUntil && new Date(job.holdUntil) > new Date();
   const isHoldExpired = (job) => job.holdUntil && new Date(job.holdUntil) <= new Date();
@@ -2858,6 +2891,134 @@ function EyeconMoments() {
     const days = getDaysUntilDeadline(job.deadline);
     return days >= 0 && days <= 7 && !archivedJobIds.includes(job.id) && !isJobFullyComplete(job) && !isJobOnHold(job);
   });
+
+  const renderDeliveryCard = (footer) => {
+    const now = new Date();
+    const todayStart = new Date(now); todayStart.setHours(0, 0, 0, 0);
+    const windowStart = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
+    const byShootDate = (a, b) => new Date(a.shootDate || 0) - new Date(b.shootDate || 0);
+    const allJobs = getAllJobs().sort(byShootDate);
+    const isArchivedJob = job => archivedJobIds.includes(job.id);
+    const isShot = job => !job.shootDate || new Date(job.shootDate) < todayStart;
+    const wasOnTime = job => {
+      const cutoff = new Date(job.deadline); cutoff.setHours(23, 59, 59, 999);
+      return getJobFinishedAt(job) <= cutoff;
+    };
+
+    const delivered = allJobs.filter(job => { const at = getJobFinishedAt(job); return at && at >= windowStart; });
+    const withDeadline = delivered.filter(job => job.deadline);
+    const onTimeCount = withDeadline.filter(wasOnTime).length;
+
+    const open = allJobs.filter(job => !isArchivedJob(job) && !isJobDelivered(job) && isShot(job));
+    const onHold = open.filter(isJobOnHold);
+    const toDo = open.filter(job => !isJobOnHold(job));
+    const overdue = toDo.filter(job => getDaysUntilDeadline(job.deadline) < 0);
+    const dueSoon = toDo.filter(job => { const d = getDaysUntilDeadline(job.deadline); return d >= 0 && d <= 14; });
+    const onTrack = toDo.filter(job => getDaysUntilDeadline(job.deadline) > 14);
+    const unfinishedArchived = allJobs.filter(job => isArchivedJob(job) && !isJobDelivered(job) && !(job.wageEntries || []).some(e => e.type === 'archive_checked'));
+
+    const lists = {
+      delivered: { title: 'Delivered in the last 30 days', jobs: delivered },
+      overdue: { title: 'Overdue', jobs: overdue },
+      dueSoon: { title: 'Due in the next 2 weeks', jobs: dueSoon },
+      onTrack: { title: 'On track', jobs: onTrack },
+      onHold: { title: 'On hold', jobs: onHold },
+      unfinishedArchived: { title: 'Archived with unfinished work', jobs: unfinishedArchived }
+    };
+    const toggleList = key => setDeliveryListOpen(prev => prev === key ? null : key);
+    const fmt = d => new Date(d).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+    const workLeft = job => [
+      ...(job.hasPhotos && job.photoStatus !== 'completed' ? ['Photos'] : []),
+      ...(job.hasVideo ? ((job.stages || []).length ? job.stages.filter(s => s.status !== 'completed').map(s => s.name.split(',')[0].trim()) : ['Video']) : [])
+    ].join(', ');
+    const dueText = job => {
+      const days = getDaysUntilDeadline(job.deadline);
+      if (!isFinite(days)) return 'No deadline';
+      if (days < 0) return `${-days} day${days === -1 ? '' : 's'} late`;
+      return days === 0 ? 'Due today' : `Due in ${days} day${days === 1 ? '' : 's'}`;
+    };
+
+    const muted = darkMode ? 'text-gray-400' : 'text-gray-600';
+    const tile = (key, count, label, colour) => (
+      <button onClick={() => toggleList(key)} aria-expanded={deliveryListOpen === key}
+        className={`p-2 rounded-lg text-center ${darkMode ? 'bg-gray-700' : 'bg-gray-50'} ${deliveryListOpen === key ? 'ring-2 ring-blue-500' : ''}`}>
+        <span className={`block text-2xl font-bold ${colour}`}>{count}</span>
+        <span className={`block text-xs ${muted}`}>{label}</span>
+      </button>
+    );
+    const openList = lists[deliveryListOpen];
+
+    return (
+      <div className={`${darkMode ? 'bg-gray-800' : 'bg-white'} rounded-lg shadow p-4`}>
+        <h3 className={`font-bold mb-3 ${darkMode ? 'text-white' : 'text-gray-800'}`}>📦 Deliveries</h3>
+
+        <button onClick={() => toggleList('delivered')} aria-expanded={deliveryListOpen === 'delivered'}
+          className="w-full mb-3 p-3 bg-gradient-to-r from-blue-500 to-purple-600 text-white rounded-lg text-left">
+          <span className="block text-xs opacity-90 mb-1">Last 30 days</span>
+          <span className="flex justify-between items-end">
+            <span><span className="text-3xl font-bold">{delivered.length}</span> <span className="text-sm">delivered</span></span>
+            {withDeadline.length > 0 && (
+              <span className="text-right">
+                <span className="text-xl font-bold">{Math.round((onTimeCount / withDeadline.length) * 100)}%</span> <span className="text-sm">on time</span>
+                <span className="block text-xs opacity-90">{onTimeCount} of {withDeadline.length}</span>
+              </span>
+            )}
+          </span>
+        </button>
+
+        <p className={`text-sm font-semibold mb-2 ${darkMode ? 'text-white' : 'text-gray-800'}`}>To do: {toDo.length} job{toDo.length === 1 ? '' : 's'}</p>
+        <div className="grid grid-cols-3 gap-2">
+          {tile('overdue', overdue.length, 'Overdue', darkMode ? 'text-red-400' : 'text-red-600')}
+          {tile('dueSoon', dueSoon.length, 'Due in 2 weeks', darkMode ? 'text-yellow-400' : 'text-yellow-600')}
+          {tile('onTrack', onTrack.length, 'On track', darkMode ? 'text-green-400' : 'text-green-600')}
+        </div>
+        {onHold.length > 0 && (
+          <button onClick={() => toggleList('onHold')} aria-expanded={deliveryListOpen === 'onHold'} className={`mt-2 w-full py-2 text-sm text-left ${muted}`}>
+            ⏸ On hold: <span className="font-bold">{onHold.length}</span>
+          </button>
+        )}
+        {unfinishedArchived.length > 0 && (
+          <button onClick={() => toggleList('unfinishedArchived')} aria-expanded={deliveryListOpen === 'unfinishedArchived'}
+            className={`mt-2 w-full p-2 rounded-lg text-sm text-left ${darkMode ? 'bg-yellow-900 text-yellow-300' : 'bg-yellow-50 text-yellow-800'}`}>
+            ⚠️ {unfinishedArchived.length} archived job{unfinishedArchived.length === 1 ? ' has' : 's have'} unfinished work
+          </button>
+        )}
+
+        {openList && (
+          <div className="mt-3">
+            <p className={`text-xs font-bold mb-2 ${muted}`}>{openList.title}</p>
+            {openList.jobs.length === 0 && <p className={`text-sm ${muted}`}>No jobs here.</p>}
+            <div className="space-y-2 max-h-96 overflow-y-auto">
+              {openList.jobs.map(job => (
+                <div key={job.id} className={`p-2 rounded-lg ${darkMode ? 'bg-gray-700' : 'bg-gray-50'}`}>
+                  <div className="flex justify-between items-start gap-2">
+                    <p className={`text-sm font-semibold min-w-0 break-words ${darkMode ? 'text-white' : 'text-gray-800'}`}>{job.jobName}</p>
+                    <span className={`text-xs whitespace-nowrap ${muted}`}>
+                      {deliveryListOpen === 'delivered'
+                        ? (job.deadline ? (wasOnTime(job) ? '✅ On time' : 'Late') : '')
+                        : deliveryListOpen === 'onHold' ? `Until ${fmt(job.holdUntil)}`
+                        : deliveryListOpen === 'unfinishedArchived' ? '' : dueText(job)}
+                    </span>
+                  </div>
+                  <p className={`text-xs ${muted}`}>
+                    {job.shootDate ? `Shot ${fmt(job.shootDate)}` : 'No shoot date'}
+                    {deliveryListOpen === 'delivered' ? ` · Finished ${fmt(getJobFinishedAt(job))}` : ` · Left: ${workLeft(job)}`}
+                  </p>
+                  {deliveryListOpen === 'unfinishedArchived' && (
+                    <div className="flex gap-2 mt-2">
+                      <button onClick={() => toggleArchiveJob(job.id)} className="flex-1 py-2 rounded text-xs font-semibold bg-blue-500 text-white">Restore job</button>
+                      <button onClick={() => dismissUnfinishedArchive(job)} className={`flex-1 py-2 rounded text-xs font-semibold ${darkMode ? 'bg-gray-600 text-gray-200' : 'bg-gray-200 text-gray-700'}`}>Nothing left to do</button>
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+        {footer}
+      </div>
+    );
+  };
 
   // Team Workload Calculator
   const getEmployeeWorkload = (empId) => {
@@ -3039,7 +3200,7 @@ function EyeconMoments() {
 
   const toggleArchiveJob = async (jobId) => {
     const isArchived = archivedJobIds.includes(jobId);
-    const job = editingJobs.find(j => j.id === jobId);
+    const job = getAllJobs().find(j => j.id === jobId);
     if (!isArchived) {
       const fileLoc = job?.fileLocations?.[0];
       const driveInfo = fileLoc ? ` Files are on ${fileLoc.drive || fileLoc.path || 'recorded drive'} — visible in the Files tab under Archived.` : ' No file location recorded for this job.';
@@ -3050,6 +3211,7 @@ function EyeconMoments() {
     setArchivedJobIds(prev => isArchived ? prev.filter(id => id !== jobId) : [...prev, jobId]);
     if (isArchived) {
       setArchivedJobsData(prev => prev.filter(j => j.id !== jobId));
+      if (job) setEditingJobs(prev => prev.some(j => j.id === jobId) ? prev.map(j => j.id === jobId ? { ...j, archived: false } : j) : [...prev, { ...job, archived: false }]);
     } else if (job) {
       setArchivedJobsData(prev => [...prev, job]);
     }
@@ -3057,6 +3219,14 @@ function EyeconMoments() {
     if (!isArchived) {
       window.__toast(`"${job?.jobName}" archived. Find it in Jobs → Show Archived or the Files tab.`, 'info', 6000);
     }
+  };
+
+  const dismissUnfinishedArchive = async (job) => {
+    const newWageEntries = [...(job.wageEntries || []), { type: 'archive_checked', date: new Date().toISOString(), by: currentUser?.name || 'Unknown' }];
+    await db.from('jobs').update({ wage_entries: newWageEntries }).eq('id', job.id);
+    const apply = prev => prev.map(j => j.id === job.id ? { ...j, wageEntries: newWageEntries } : j);
+    setEditingJobs(apply);
+    setArchivedJobsData(apply);
   };
 
   const putJobOnHold = async (jobId) => {
@@ -3097,10 +3267,11 @@ function EyeconMoments() {
   const markJobSent = async (jobId) => {
     const job = editingJobs.find(j => j.id === jobId);
     if (!job) return;
-    await db.from('jobs').update({ job_sent: true, archived: true }).eq('id', jobId);
-    setEditingJobs(prev => prev.map(j => j.id === jobId ? { ...j, jobSent: true, archived: true } : j));
+    const wageEntries = withFinishDate(job, { jobSent: true });
+    await db.from('jobs').update({ job_sent: true, archived: true, wage_entries: wageEntries }).eq('id', jobId);
+    setEditingJobs(prev => prev.map(j => j.id === jobId ? { ...j, jobSent: true, archived: true, wageEntries } : j));
     setArchivedJobIds(prev => [...new Set([...prev, jobId])]);
-    setArchivedJobsData(prev => [...prev, { ...job, jobSent: true, archived: true }]);
+    setArchivedJobsData(prev => [...prev, { ...job, jobSent: true, archived: true, wageEntries }]);
     logActivity('Memory stick sent', job.jobName, '');
     window.__toast(`"${job.jobName}" marked as sent and archived.`, 'success', 5000);
   };
@@ -6297,6 +6468,34 @@ Notes: ${j.notes || 'none'}`;
               <h2 className={`text-lg font-bold mb-1 ${darkMode ? 'text-white' : 'text-gray-900'}`}>💰 Record Deposit</h2>
               {depJob && <p className={`text-xs mb-4 ${darkMode ? 'text-gray-400' : 'text-gray-500'}`}>{depJob.customerName} · {depJob.jobName}</p>}
               <div className="space-y-3">
+                {/* Gmail receipt search */}
+                <div className={`rounded-lg p-3 border ${darkMode ? 'bg-gray-700/50 border-gray-600' : 'bg-amber-50 border-amber-200'}`}>
+                  {fpmGmailScanning ? (
+                    <p className={`text-xs text-center animate-pulse ${darkMode ? 'text-amber-400' : 'text-amber-600'}`}>🔍 Searching Gmail receipts…</p>
+                  ) : fpmGmailResult?.found ? (
+                    <div>
+                      <p className={`text-xs font-semibold mb-0.5 ${darkMode ? 'text-green-400' : 'text-green-700'}`}>📧 Receipt found in Gmail</p>
+                      <p className={`text-base font-bold ${darkMode ? 'text-green-300' : 'text-green-700'}`}>£{Number(fpmGmailResult.amount).toFixed(2)}</p>
+                      <p className={`text-xs mt-0.5 ${darkMode ? 'text-gray-400' : 'text-gray-500'}`}>{fpmGmailResult.date} · {fpmGmailResult.subject}</p>
+                      <p className={`text-xs mt-1 line-clamp-2 ${darkMode ? 'text-gray-500' : 'text-gray-400'}`}>{fpmGmailResult.snippet}</p>
+                      <button onClick={() => { setDepositFormAmt(Number(fpmGmailResult.amount).toFixed(2)); setDepositFormDate(fpmGmailResult.date); setFpmGmailResult(null); }}
+                        className="mt-2 w-full py-2 rounded-lg text-xs font-semibold text-white bg-green-600 hover:bg-green-700">
+                        ✅ Use £{Number(fpmGmailResult.amount).toFixed(2)} from this email
+                      </button>
+                      <button onClick={() => setFpmGmailResult(null)} className={`mt-1 w-full py-1 rounded text-xs ${darkMode ? 'text-gray-400' : 'text-gray-500'}`}>Not this — dismiss</button>
+                    </div>
+                  ) : fpmGmailResult?.notFound ? (
+                    <div className="text-center">
+                      <p className={`text-xs ${darkMode ? 'text-gray-400' : 'text-gray-500'}`}>No receipt found in Gmail for this client.</p>
+                      <button onClick={() => { setFpmGmailResult(null); if (depJob) scanGmailForJobDeposit(depJob); }} className={`mt-1 text-xs underline ${darkMode ? 'text-amber-400' : 'text-amber-600'}`}>Try again</button>
+                    </div>
+                  ) : (
+                    <button onClick={() => { if (depJob) scanGmailForJobDeposit(depJob); }}
+                      className={`w-full py-2 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 ${darkMode ? 'text-amber-400 hover:bg-amber-900/30' : 'text-amber-700 hover:bg-amber-100'}`}>
+                      🔍 Search Gmail for deposit receipt
+                    </button>
+                  )}
+                </div>
                 <div>
                   <label className={`block text-xs font-semibold mb-1 ${darkMode ? 'text-gray-300' : 'text-gray-600'}`}>Amount received (£)</label>
                   <input type="number" value={depositFormAmt} onChange={e => setDepositFormAmt(e.target.value)}
@@ -6360,7 +6559,7 @@ Notes: ${j.notes || 'none'}`;
                   className="flex items-center gap-3 w-full px-4 py-3.5 rounded-xl bg-gray-800 text-white text-sm font-medium hover:bg-gray-700">
                   📧 Pre-fill consultation link — {clientEmail || 'no email on file'}
                 </button>
-                <button onClick={() => { openGmail(clientEmail, decodeURIComponent(consultSubj), decodeURIComponent(consultBod)); setClientLinkModal(null); }}
+                <button onClick={() => { openMail(`mailto:${clientEmail}?subject=${consultSubj}&body=${consultBod}`); setClientLinkModal(null); }}
                   className="flex items-center gap-3 w-full px-4 py-3.5 rounded-xl bg-indigo-700 hover:bg-indigo-600 text-white text-sm font-medium">
                   📅 Ask when suits for consultation
                 </button>
@@ -11592,7 +11791,7 @@ Notes: ${j.notes || 'none'}`;
             );
           })()}
 
-          {/* Overall Job Completion Progress - AT TOP */}
+          {/* Delivery tracking */}
           {(() => {
             const _dashTodayMidnight = new Date(); _dashTodayMidnight.setHours(0, 0, 0, 0);
             const activeJobsList = editingJobs.filter(job => {
@@ -11602,84 +11801,12 @@ Notes: ${j.notes || 'none'}`;
               return true;
             });
 
-            const isJobFullyDone = job => {
-              const photoDone = !job.hasPhotos || job.photoStatus === 'completed';
-              const videoDone = !job.hasVideo || (job.stages && job.stages.length > 0 && job.stages.every(s => s.status === 'completed'));
-              return photoDone && videoDone;
-            };
-
-            // Delivered jobs (fully complete) — excluded from the percentage
-            const deliveredJobs = activeJobsList.filter(isJobFullyDone);
-            const inProgressJobsList = activeJobsList.filter(j => !isJobFullyDone(j));
-
-            // Photo completion — pending jobs only
-            const totalPhotoJobs = inProgressJobsList.filter(j => j.hasPhotos).length;
-            const completedPhotoJobs = inProgressJobsList.filter(j => j.hasPhotos && j.photoStatus === 'completed').length;
-            const photoCompletionRate = totalPhotoJobs > 0 ? Math.round((completedPhotoJobs / totalPhotoJobs) * 100) : 0;
-
-            // Video completion (by stages) — pending jobs only
-            let totalVideoStages = 0;
-            let completedVideoStages = 0;
-            inProgressJobsList.forEach(job => {
-              if (job.hasVideo && job.stages) {
-                totalVideoStages += job.stages.length;
-                completedVideoStages += job.stages.filter(s => s.status === 'completed').length;
-              }
-            });
-            const videoCompletionRate = totalVideoStages > 0 ? Math.round((completedVideoStages / totalVideoStages) * 100) : 0;
-
-            // Overall completion — pending jobs only
-            const totalTasks = totalPhotoJobs + totalVideoStages;
-            const completedTasks = completedPhotoJobs + completedVideoStages;
-            const overallCompletionRate = totalTasks > 0 ? Math.round((completedTasks / totalTasks) * 100) : 0;
-
-            return (
-              <div className="bg-white rounded-lg shadow p-4">
-                <h3 className="font-bold text-gray-800 mb-3">📊 Overall Job Progress</h3>
-
-                {/* Overall Progress — in-progress jobs only */}
-                <div className="mb-3 p-3 bg-gradient-to-r from-blue-500 to-purple-600 text-white rounded-lg">
-                  <div className="flex justify-between items-center mb-2">
-                    <span className="text-sm opacity-90">In-Progress Completion</span>
-                    <span className="text-2xl font-bold">{overallCompletionRate}%</span>
-                  </div>
-                  <div className="w-full bg-white bg-opacity-30 rounded-full h-3">
-                    <div
-                      className="bg-white h-3 rounded-full transition-all"
-                      style={{width: `${overallCompletionRate}%`}}
-                    ></div>
-                  </div>
-                  <p className="text-xs opacity-90 mt-2">{completedTasks} of {totalTasks} tasks done · {inProgressJobsList.length} job{inProgressJobsList.length !== 1 ? 's' : ''} in progress</p>
-                </div>
-
-                {/* Photo & Video Breakdown */}
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <div className="flex justify-between items-center mb-1">
-                      <span className="text-xs font-semibold text-gray-700">📸 Photos</span>
-                      <span className="text-sm font-bold text-purple-600">{photoCompletionRate}%</span>
-                    </div>
-                    <div className="w-full bg-gray-200 rounded-full h-2">
-                      <div className="bg-purple-500 h-2 rounded-full transition-all" style={{width: `${photoCompletionRate}%`}}></div>
-                    </div>
-                    <p className="text-xs text-gray-600 mt-1">{completedPhotoJobs}/{totalPhotoJobs} pending jobs</p>
-                  </div>
-                  <div>
-                    <div className="flex justify-between items-center mb-1">
-                      <span className="text-xs font-semibold text-gray-700">🎥 Video</span>
-                      <span className="text-sm font-bold text-blue-600">{videoCompletionRate}%</span>
-                    </div>
-                    <div className="w-full bg-gray-200 rounded-full h-2">
-                      <div className="bg-blue-500 h-2 rounded-full transition-all" style={{width: `${videoCompletionRate}%`}}></div>
-                    </div>
-                    <p className="text-xs text-gray-600 mt-1">{completedVideoStages}/{totalVideoStages} stages</p>
-                  </div>
-                </div>
-
+            return renderDeliveryCard(
+              <>
                 {/* Dropdown toggle */}
                 <button
                   onClick={() => setProgressDetailOpen(o => !o)}
-                  className="mt-3 w-full text-xs text-gray-500 hover:text-gray-700 flex items-center justify-center gap-1 py-1 border-t border-gray-100"
+                  className={`mt-3 w-full text-xs flex items-center justify-center gap-1 py-2 border-t ${darkMode ? 'text-gray-400 border-gray-700' : 'text-gray-500 border-gray-100'}`}
                 >
                   {progressDetailOpen ? '▲ Hide breakdown' : '▼ Show job breakdown'}
                 </button>
@@ -11700,7 +11827,7 @@ Notes: ${j.notes || 'none'}`;
                       {/* Photos */}
                       {photoJobs.length > 0 && (
                         <div>
-                          <p className="text-xs font-bold text-gray-700 mb-1">📸 Photos</p>
+                          <p className={`text-xs font-bold mb-1 ${darkMode ? 'text-gray-300' : 'text-gray-700'}`}>📸 Photos</p>
                           <div className="space-y-2">
                             {photoJobs.map(job => {
                               const done = job.photoStatus === 'completed';
@@ -11774,7 +11901,7 @@ Notes: ${j.notes || 'none'}`;
                       {/* Video */}
                       {videoJobs.length > 0 && (
                         <div>
-                          <p className="text-xs font-bold text-gray-700 mb-1">🎥 Video</p>
+                          <p className={`text-xs font-bold mb-1 ${darkMode ? 'text-gray-300' : 'text-gray-700'}`}>🎥 Video</p>
                           <div className="space-y-2">
                             {videoJobs.map(job => {
                               const totalStages = job.stages.length;
@@ -11865,7 +11992,7 @@ Notes: ${j.notes || 'none'}`;
                     </div>
                   );
                 })()}
-              </div>
+              </>
             );
           })()}
 
@@ -13942,7 +14069,7 @@ The Eyecon Moments Team
                               if (!dep2?.amount) {
                                 const knownPrice = getJobAgreedTotal(job) || null;
                                 return (
-                                  <button onClick={() => { setDepositFormJobId(job.id); setDepositFormAmt(knownPrice ? String(Math.round(knownPrice * 0.5)) : ''); setDepositFormDate(new Date().toISOString().slice(0,10)); }}
+                                  <button onClick={() => { setDepositFormJobId(job.id); setDepositFormAmt(knownPrice ? String(Math.round(knownPrice * 0.5)) : ''); setDepositFormDate(new Date().toISOString().slice(0,10)); setFpmGmailResult(null); }}
                                     className="inline-flex items-center gap-1 text-xs bg-blue-500 bg-opacity-20 text-blue-200 border border-blue-400 border-opacity-40 rounded-full px-2 py-0.5 mt-1 font-semibold hover:bg-opacity-30 cursor-pointer">
                                     💰 Log deposit{knownPrice ? ` (£${knownPrice.toFixed(0)} total)` : ''}
                                   </button>
@@ -16734,7 +16861,7 @@ The Eyecon Moments Team
                             <div className="flex items-center justify-between flex-wrap gap-1">
                               <span className="text-green-500 text-sm font-semibold">✅ £{dep.amount || '—'} received{dep.date ? ` · ${new Date(dep.date + 'T12:00:00').toLocaleDateString('en-GB', {day:'numeric',month:'short'})}` : ''}</span>
                               <div className="flex gap-1">
-                                <button onClick={() => { setDepositFormJobId(job.id); setDepositFormAmt(dep.amount||''); setDepositFormDate(dep.date||new Date().toISOString().slice(0,10)); }} className="px-2 py-0.5 bg-gray-500 text-white rounded text-xs">Edit amount</button>
+                                <button onClick={() => { setDepositFormJobId(job.id); setDepositFormAmt(dep.amount||''); setDepositFormDate(dep.date||new Date().toISOString().slice(0,10)); setFpmGmailResult(null); }} className="px-2 py-0.5 bg-gray-500 text-white rounded text-xs">Edit amount</button>
                                 <button onClick={() => saveDeposit(job.id, dep.amount, dep.date, false)} className="text-xs text-gray-400 underline ml-1">undo</button>
                               </div>
                             </div>
@@ -16743,11 +16870,11 @@ The Eyecon Moments Team
                               <span className={`text-sm ${darkMode ? 'text-yellow-300' : 'text-yellow-700'}`}>⏳ £{dep.amount} recorded{dep.date ? ` · ${new Date(dep.date + 'T12:00:00').toLocaleDateString('en-GB', {day:'numeric',month:'short'})}` : ''}</span>
                               <div className="flex gap-1">
                                 <button onClick={() => saveDeposit(job.id, dep.amount, dep.date, true)} className="px-2 py-0.5 bg-green-500 text-white rounded text-xs font-semibold">Mark Paid</button>
-                                <button onClick={() => { setDepositFormJobId(job.id); setDepositFormAmt(dep.amount||''); setDepositFormDate(dep.date||new Date().toISOString().slice(0,10)); }} className="px-2 py-0.5 bg-gray-400 text-white rounded text-xs">Edit</button>
+                                <button onClick={() => { setDepositFormJobId(job.id); setDepositFormAmt(dep.amount||''); setDepositFormDate(dep.date||new Date().toISOString().slice(0,10)); setFpmGmailResult(null); }} className="px-2 py-0.5 bg-gray-400 text-white rounded text-xs">Edit</button>
                               </div>
                             </div>
                           ) : (
-                            <button onClick={() => { setDepositFormJobId(job.id); setDepositFormAmt(''); setDepositFormDate(new Date().toISOString().slice(0,10)); }} className={`text-xs ${darkMode ? 'text-blue-400 hover:text-blue-300' : 'text-blue-600 hover:text-blue-700'} underline`}>+ Record deposit</button>
+                            <button onClick={() => { setDepositFormJobId(job.id); setDepositFormAmt(''); setDepositFormDate(new Date().toISOString().slice(0,10)); setFpmGmailResult(null); }} className={`text-xs ${darkMode ? 'text-blue-400 hover:text-blue-300' : 'text-blue-600 hover:text-blue-700'} underline`}>+ Record deposit</button>
                           )}
                         </div>
                       );
@@ -20829,19 +20956,22 @@ Eyecon Moments
     const activeJobsCount = activeJobs.length;
     const archivedCount = archivedJobIds.length;
 
+    const profitJobs = getAllJobs().filter(job => !job.shootDate || new Date(job.shootDate) < _analyticsTodayMidnight);
+
     // Filter jobs based on profitability filter
     const getFilteredJobsForProfitability = () => {
       if (profitabilityFilter === 'all-time') {
-        return pastJobs;
+        return profitJobs;
       } else if (profitabilityFilter === 'year') {
-        return pastJobs.filter(job => new Date(job.shootDate).getFullYear() === selectedYear);
+        return profitJobs.filter(job => new Date(job.shootDate).getFullYear() === selectedYear);
       } else if (profitabilityFilter === 'month') {
-        return pastJobs.filter(job => {
+        return getAllJobs().filter(job => {
+          if (!job.shootDate) return false;
           const date = new Date(job.shootDate);
           return date.getFullYear() === selectedYear && (date.getMonth() + 1) === selectedMonth;
         });
       }
-      return pastJobs;
+      return profitJobs;
     };
     
     const filteredJobsForProfit = getFilteredJobsForProfitability();
@@ -20855,12 +20985,12 @@ Eyecon Moments
     const avgProfitPerJob = filteredJobsForProfit.length > 0 ? (totalProfit / filteredJobsForProfit.length).toFixed(0) : 0;
     
     // Get available years from jobs
-    const availableYears = [...new Set(pastJobs.map(job => new Date(job.shootDate).getFullYear()))].sort((a, b) => b - a);
+    const availableYears = [...new Set(profitJobs.map(job => new Date(job.shootDate).getFullYear()))].sort((a, b) => b - a);
     
     // Monthly breakdown for selected year
     const monthlyProfitData = [];
     for (let month = 1; month <= 12; month++) {
-      const monthJobs = pastJobs.filter(job => {
+      const monthJobs = profitJobs.filter(job => {
         const date = new Date(job.shootDate);
         return date.getFullYear() === selectedYear && (date.getMonth() + 1) === month;
       });
@@ -20884,7 +21014,7 @@ Eyecon Moments
     
     // Yearly breakdown
     const yearlyProfitData = availableYears.map(year => {
-      const yearJobs = pastJobs.filter(job => new Date(job.shootDate).getFullYear() === year);
+      const yearJobs = profitJobs.filter(job => new Date(job.shootDate).getFullYear() === year);
       const yearRevenue = yearJobs.reduce((acc, job) => acc + calculateJobRevenue(job), 0);
       const yearCosts = yearJobs.reduce((acc, job) => acc + calculateJobCosts(job), 0);
       const yearProfit = yearRevenue - yearCosts;
@@ -20899,36 +21029,6 @@ Eyecon Moments
       };
     });
     
-    // Overall completion calculations
-    const activeJobsList = pastJobs.filter(job => !archivedJobIds.includes(job.id) && !isJobOnHold(job));
-    const isJobFullyDoneStats = job => {
-      const photoDone = !job.hasPhotos || job.photoStatus === 'completed';
-      const videoDone = !job.hasVideo || (job.stages && job.stages.length > 0 && job.stages.every(s => s.status === 'completed'));
-      return photoDone && videoDone;
-    };
-    const deliveredJobsStats = activeJobsList.filter(isJobFullyDoneStats);
-    const inProgressJobsListStats = activeJobsList.filter(j => !isJobFullyDoneStats(j));
-
-    // Photo completion — pending jobs only
-    const totalPhotoJobs = inProgressJobsListStats.filter(j => j.hasPhotos).length;
-    const completedPhotoJobs = inProgressJobsListStats.filter(j => j.hasPhotos && j.photoStatus === 'completed').length;
-    const photoCompletionRate = totalPhotoJobs > 0 ? ((completedPhotoJobs / totalPhotoJobs) * 100).toFixed(0) : 0;
-
-    // Video completion (by stages) — pending jobs only
-    let totalVideoStages = 0;
-    let completedVideoStages = 0;
-    inProgressJobsListStats.forEach(job => {
-      if (job.hasVideo && job.stages) {
-        totalVideoStages += job.stages.length;
-        completedVideoStages += job.stages.filter(s => s.status === 'completed').length;
-      }
-    });
-    const videoCompletionRate = totalVideoStages > 0 ? ((completedVideoStages / totalVideoStages) * 100).toFixed(0) : 0;
-
-    // Overall completion — pending jobs only
-    const totalTasks = totalPhotoJobs + totalVideoStages;
-    const completedTasks = completedPhotoJobs + completedVideoStages;
-    const overallCompletionRate = totalTasks > 0 ? ((completedTasks / totalTasks) * 100).toFixed(0) : 0;
     
     // Time tracking per job
     const jobTimeBreakdown = editingJobs.map(job => {
@@ -21141,54 +21241,7 @@ Eyecon Moments
             </div>
           </div>
 
-          {/* Overall Completion Chart */}
-          <div className="bg-white rounded-lg shadow p-4">
-            <h3 className="font-bold mb-4">📊 Overall Completion</h3>
-
-            {/* Overall — in-progress only */}
-            <div className="mb-4 p-4 bg-gradient-to-r from-blue-500 to-purple-600 text-white rounded-lg">
-              <p className="text-sm opacity-90 mb-2">In-Progress Completion</p>
-              <div className="flex items-center gap-3">
-                <div className="flex-1">
-                  <div className="w-full bg-white bg-opacity-30 rounded-full h-6">
-                    <div className="bg-white h-6 rounded-full flex items-center justify-center text-xs font-bold text-blue-600"
-                         style={{width: `${overallCompletionRate}%`}}>
-                      {overallCompletionRate}%
-                    </div>
-                  </div>
-                </div>
-              </div>
-              <p className="text-xs opacity-90 mt-2">{completedTasks} of {totalTasks} tasks done across pending jobs</p>
-            </div>
-
-            {/* Photo Editing */}
-            <div className="mb-3">
-              <div className="flex justify-between items-center mb-1">
-                <span className="text-sm font-semibold">📸 Photo Editing</span>
-                <span className="text-sm font-bold text-purple-600">{photoCompletionRate}%</span>
-              </div>
-              <div className="w-full bg-gray-200 rounded-full h-4">
-                <div className="bg-purple-500 h-4 rounded-full transition-all"
-                     style={{width: `${photoCompletionRate}%`}}>
-                </div>
-              </div>
-              <p className="text-xs text-gray-500 mt-1">{completedPhotoJobs} of {totalPhotoJobs} pending photo jobs done</p>
-            </div>
-
-            {/* Video Editing */}
-            <div>
-              <div className="flex justify-between items-center mb-1">
-                <span className="text-sm font-semibold">🎥 Video Editing</span>
-                <span className="text-sm font-bold text-blue-600">{videoCompletionRate}%</span>
-              </div>
-              <div className="w-full bg-gray-200 rounded-full h-4">
-                <div className="bg-blue-500 h-4 rounded-full transition-all"
-                     style={{width: `${videoCompletionRate}%`}}>
-                </div>
-              </div>
-              <p className="text-xs text-gray-500 mt-1">{completedVideoStages} of {totalVideoStages} stages done</p>
-            </div>
-          </div>
+          {renderDeliveryCard()}
 
           {/* Profitability Overview */}
           <div className="bg-white rounded-lg shadow p-4">
@@ -21285,6 +21338,68 @@ Eyecon Moments
                 <p className="text-xl font-bold text-purple-600">£{avgProfitPerJob}</p>
               </div>
             </div>
+
+            {/* Expandable job breakdown */}
+            {filteredJobsForProfit.length > 0 && (
+              <div className="mt-3">
+                <button
+                  onClick={() => setProfitBreakdownExpanded(prev => !prev)}
+                  className="w-full flex items-center justify-between px-3 py-2 bg-gray-100 rounded-lg text-sm font-medium text-gray-700 hover:bg-gray-200 transition-colors"
+                >
+                  <span>Job Breakdown</span>
+                  <span className="text-lg leading-none">{profitBreakdownExpanded ? '▲' : '▼'}</span>
+                </button>
+
+                {profitBreakdownExpanded && (
+                  <div className="mt-2 space-y-2">
+                    {[...filteredJobsForProfit]
+                      .sort((a, b) => new Date(a.shootDate) - new Date(b.shootDate))
+                      .map(job => {
+                        const rev = calculateJobRevenue(job);
+                        const costs = calculateJobCosts(job);
+                        const profit = rev - costs;
+                        const shootCost = (job.shootHours || 0) * ((job.numVideographers || 0) + (job.numPhotographers || 0)) * 13;
+                        let videoEditCost = 0;
+                        if (job.hasVideo && job.stages) {
+                          const stageCosts = [70, 50, 25, 15];
+                          job.stages.forEach((stage, i) => { if (stage.status === 'completed') videoEditCost += stageCosts[i] || 0; });
+                        }
+                        const photoEditCost = job.hasPhotos && job.photoStatus === 'completed' ? 60 : 0;
+                        return (
+                          <div key={job.id} className="border rounded-lg p-3 text-sm">
+                            <div className="flex justify-between items-start mb-1">
+                              <div className="flex-1 min-w-0 pr-2">
+                                <p className="font-semibold truncate">{job.jobName || job.customerName}</p>
+                                <p className="text-xs text-gray-500">
+                                  {job.shootDate ? new Date(job.shootDate).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) : '—'}
+                                </p>
+                              </div>
+                              <span className={`text-xs font-bold whitespace-nowrap ${profit >= 0 ? 'text-green-600' : 'text-red-600'}`}>
+                                £{profit.toFixed(0)}
+                              </span>
+                            </div>
+                            <div className="grid grid-cols-2 gap-1 text-xs text-gray-600">
+                              <span>Revenue: <span className="font-medium text-green-600">£{rev.toFixed(0)}</span></span>
+                              <span>Costs: <span className="font-medium text-red-600">£{costs.toFixed(0)}</span></span>
+                            </div>
+                            {costs > 0 && (
+                              <div className="mt-1 text-xs text-gray-400 space-y-0.5">
+                                {shootCost > 0 && <div>Shoot: £{shootCost.toFixed(0)}</div>}
+                                {videoEditCost > 0 && <div>Video edit: £{videoEditCost.toFixed(0)}</div>}
+                                {photoEditCost > 0 && <div>Photo edit: £{photoEditCost.toFixed(0)}</div>}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    <div className="flex justify-between text-xs font-semibold px-3 py-2 bg-gray-50 rounded-lg border">
+                      <span>Total ({filteredJobsForProfit.length} jobs)</span>
+                      <span className={totalProfit >= 0 ? 'text-green-600' : 'text-red-600'}>£{totalProfit.toFixed(0)}</span>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
 
           {/* Time Analytics */}
