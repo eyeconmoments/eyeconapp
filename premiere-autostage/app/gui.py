@@ -163,6 +163,7 @@ class App:
             root.after(300, self.refresh)
             root.after(1500, self.check_updates)
             root.after(2500, self.offer_install)
+            root.after(3500, self.check_panel_update)
 
     # -- thread plumbing (worker threads never touch tk directly) -----------
     def log(self, line: str):
@@ -825,6 +826,25 @@ class App:
             self._save_setting("install_prompt", "never")
         elif ans:
             self.install_here(confirm=False)
+
+    def check_panel_update(self):
+        from . import panel_install
+        try:
+            if not panel_install.panel_changed():
+                return
+        except Exception:
+            return
+        if not messagebox.askyesno(
+                "Panel update",
+                "The Autostage Bridge panel has been updated. Reinstall it now?\n\n"
+                "After reinstalling, restart Premiere to load the new version."):
+            return
+
+        def go():
+            for line in panel_install.install():
+                self.log(line)
+            self.log("Panel updated — restart Premiere to load the new version.")
+        self.start("Updating panel", go)
 
     def install_here(self, confirm: bool = True):
         import sys

@@ -41,6 +41,24 @@ def debug_mode_enabled() -> dict:
     return out
 
 
+def panel_changed() -> bool:
+    """True if any installed panel file differs from the bundled one (content hash, not version)."""
+    import hashlib
+    src = paths.panel_source()
+    dst = install_dir()
+    if not dst.exists():
+        return False  # not installed; offer_install handles that separately
+    for rel in src.rglob("*"):
+        if rel.is_dir():
+            continue
+        installed = dst / rel.relative_to(src)
+        if not installed.exists():
+            return True
+        if hashlib.sha256(rel.read_bytes()).digest() != hashlib.sha256(installed.read_bytes()).digest():
+            return True
+    return False
+
+
 def install() -> list[str]:
     """Copies the panel and allows unsigned panels. Returns log lines."""
     import winreg
