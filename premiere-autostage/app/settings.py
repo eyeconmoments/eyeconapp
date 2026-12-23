@@ -14,6 +14,9 @@ _DEFAULTS: dict = {
     "smtp_port": 587,
     "smtp_user": "",           # sender address / SMTP login
     "smtp_password": "",       # app password — stored locally, never in the app download
+    # Live status push to the Eyecon web app (optional; disabled unless both are set)
+    "status_push_url": "",     # URL of the autostage-status Netlify function
+    "status_push_token": "",   # write token — stored locally, never in the app download
 }
 
 
