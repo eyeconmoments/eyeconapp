@@ -211,13 +211,49 @@ exports.handler = async (event) => {
   if (action === 'command') {
     const { pc_name, command, payload } = body;
     if (!pc_name || !command) return err('pc_name and command required');
-    const ALLOWED = ['upload_job', 'list_folders', 'heartbeat', 'upload_all'];
+    const ALLOWED = ['upload_job', 'list_folders', 'heartbeat', 'upload_all', 'sync_corrections'];
     if (!ALLOWED.includes(command)) return err(`Unknown command: ${command}`);
     const row = await sbFetch('/rest/v1/pc_commands', {
       method: 'POST',
       body: JSON.stringify({ pc_name, command, status: 'pending', payload: payload || {} }),
     });
     return ok({ ok: true, id: Array.isArray(row) ? row[0]?.id : row?.id });
+  }
+
+  // ── DELETE JOB ───────────────────────────────────────────────────────────
+  if (action === 'delete') {
+    const { job_id } = body;
+    if (!job_id) return err('job_id required');
+    const { url } = sb();
+
+    // Collect thumbnail paths before deleting rows
+    let paths = [];
+    try {
+      const clips = await sbFetch(
+        `/rest/v1/qc_clips?qc_job_id=eq.${encodeURIComponent(job_id)}&select=thumbnail_path`
+      );
+      paths = (clips || []).map(c => c.thumbnail_path).filter(Boolean);
+    } catch {}
+
+    // Delete thumbnails from storage in batches of 50
+    for (let i = 0; i < paths.length; i += 50) {
+      const batch = paths.slice(i, i + 50);
+      try {
+        await fetch(`${url}/storage/v1/object/qc-previews`, {
+          method: 'DELETE',
+          headers: { ...sb().headers, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ prefixes: batch }),
+        });
+      } catch {}
+    }
+
+    // Delete job row (CASCADE removes qc_clips)
+    await sbFetch(`/rest/v1/qc_jobs?id=eq.${encodeURIComponent(job_id)}`, {
+      method: 'DELETE',
+      headers: { Prefer: 'return=minimal' },
+    });
+
+    return ok({ ok: true, deleted_thumbs: paths.length });
   }
 
   // ── FOLDER TREE ───────────────────────────────────────────────────────────

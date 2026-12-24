@@ -25588,10 +25588,23 @@ Eyecon Moments
             <div className="flex items-center gap-3 mb-2">
               <button onClick={() => { setQcSubView('jobs'); setQcSelectedJob(null); setQcClips([]); setQcClipEdits({}); }}
                 className="p-2 rounded-lg text-lg" style={{background:'rgba(255,255,255,0.08)', color:'rgba(255,255,255,0.7)'}}>←</button>
-              <div className="min-w-0">
+              <div className="min-w-0 flex-1">
                 <h2 className="font-bold text-lg leading-none truncate" style={{color:'var(--gold)'}}>{job.job_name}</h2>
                 <p className="text-xs mt-0.5" style={{color:'rgba(255,255,255,0.4)'}}>{job.pc_name} · {reviewedCount}/{qcClips.length} reviewed</p>
               </div>
+              {reviewedCount > 0 && (
+                <button
+                  onClick={async () => {
+                    try {
+                      await qcApi('command', {}, { pc_name: job.pc_name, command: 'sync_corrections', payload: { job_id: job.id, folder: job.footage_path || '' } });
+                      window.dispatchEvent(new CustomEvent('eyecon-toast', { detail: { msg: 'Sync queued for PC', type: 'success' } }));
+                    } catch {}
+                  }}
+                  className="px-2 py-1.5 rounded-lg text-xs font-semibold flex-shrink-0"
+                  style={{background:'rgba(96,165,250,0.15)', color:'#60a5fa', border:'1px solid rgba(96,165,250,0.2)'}}>
+                  Sync→PC
+                </button>
+              )}
             </div>
             {qcLoading ? (
               <p className="text-center py-8" style={{color:'rgba(255,255,255,0.4)'}}>Loading clips…</p>
@@ -25608,9 +25621,14 @@ Eyecon Moments
                     <div key={clip.id} className="rounded-xl overflow-hidden"
                       style={{background:'rgba(255,255,255,0.05)', border:`1px solid ${isReviewed ? 'rgba(74,222,128,0.3)' : 'rgba(255,255,255,0.08)'}`}}>
                       <div className="flex gap-3 p-3">
-                        {thumb && (
-                          <img src={thumb} alt="" className="w-20 h-14 object-cover rounded-lg flex-shrink-0" style={{background:'#000'}} />
-                        )}
+                        <div className="w-20 h-14 rounded-lg flex-shrink-0 overflow-hidden" style={{background:'#000'}}>
+                          {thumb ? (
+                            <img src={thumb} alt="" className="w-full h-full object-cover"
+                              onError={e => { e.currentTarget.style.display='none'; e.currentTarget.nextSibling.style.display='flex'; }}
+                            />
+                          ) : null}
+                          <div className="w-full h-full items-center justify-center" style={{display: thumb ? 'none' : 'flex', color:'rgba(255,255,255,0.15)', fontSize:11}}>no preview</div>
+                        </div>
                         <div className="flex-1 min-w-0">
                           <p className="text-xs font-semibold truncate mb-0.5" style={{color:'rgba(255,255,255,0.4)'}}>{clip.section || '—'}</p>
                           <p className="text-sm font-medium truncate mb-2" style={{color:'rgba(255,255,255,0.8)'}}>{clip.clip_name}</p>
@@ -25745,26 +25763,40 @@ Eyecon Moments
                 const pct = job.clip_count > 0 ? Math.round((job.reviewed_count / job.clip_count) * 100) : 0;
                 const done = job.clip_count > 0 && job.reviewed_count >= job.clip_count;
                 return (
-                  <button key={job.id}
-                    onClick={async () => { setQcSelectedJob(job); setQcSubView('clips'); await loadQcClips(job.id); }}
-                    className="w-full text-left rounded-xl p-4"
-                    style={{background:'rgba(255,255,255,0.05)', border:`1px solid ${done?'rgba(74,222,128,0.25)':'rgba(255,255,255,0.08)'}`}}>
-                    <div className="flex justify-between items-start mb-2">
-                      <div className="min-w-0 flex-1 mr-3">
-                        <p className="font-semibold truncate" style={{color:'white'}}>{job.job_name}</p>
-                        <p className="text-xs mt-0.5" style={{color:'rgba(255,255,255,0.4)'}}>{job.pc_name} · {job.clip_count} clips</p>
+                  <div key={job.id} className="relative">
+                    <button
+                      onClick={async () => { setQcSelectedJob(job); setQcSubView('clips'); await loadQcClips(job.id); }}
+                      className="w-full text-left rounded-xl p-4"
+                      style={{background:'rgba(255,255,255,0.05)', border:`1px solid ${done?'rgba(74,222,128,0.25)':'rgba(255,255,255,0.08)'}`}}>
+                      <div className="flex justify-between items-start mb-2">
+                        <div className="min-w-0 flex-1 mr-3">
+                          <p className="font-semibold truncate pr-6" style={{color:'white'}}>{job.job_name}</p>
+                          <p className="text-xs mt-0.5" style={{color:'rgba(255,255,255,0.4)'}}>{job.pc_name} · {job.clip_count} clips</p>
+                        </div>
+                        <span className="text-xs px-2 py-0.5 rounded-full font-semibold flex-shrink-0"
+                          style={{background:done?'rgba(74,222,128,0.15)':'rgba(193,167,106,0.15)', color:done?'#4ade80':'var(--gold)'}}>
+                          {done ? 'Done' : job.clip_count > 0 ? `${pct}%` : 'Ready'}
+                        </span>
                       </div>
-                      <span className="text-xs px-2 py-0.5 rounded-full font-semibold flex-shrink-0"
-                        style={{background:done?'rgba(74,222,128,0.15)':'rgba(193,167,106,0.15)', color:done?'#4ade80':'var(--gold)'}}>
-                        {done ? 'Done' : job.clip_count > 0 ? `${pct}%` : 'Ready'}
-                      </span>
-                    </div>
-                    {!done && job.clip_count > 0 && (
-                      <div className="w-full h-1 rounded-full" style={{background:'rgba(255,255,255,0.08)'}}>
-                        <div className="h-1 rounded-full" style={{width:`${pct}%`, background:'var(--gold)'}} />
-                      </div>
-                    )}
-                  </button>
+                      {!done && job.clip_count > 0 && (
+                        <div className="w-full h-1 rounded-full" style={{background:'rgba(255,255,255,0.08)'}}>
+                          <div className="h-1 rounded-full" style={{width:`${pct}%`, background:'var(--gold)'}} />
+                        </div>
+                      )}
+                    </button>
+                    <button
+                      onClick={async (e) => {
+                        e.stopPropagation();
+                        if (!window.confirm(`Delete "${job.job_name}" and all its previews?`)) return;
+                        try {
+                          await qcApi('delete', {}, { job_id: job.id });
+                          setQcJobs(prev => prev.filter(j => j.id !== job.id));
+                        } catch {}
+                      }}
+                      className="absolute top-3 right-3 p-1 rounded"
+                      style={{color:'rgba(255,255,255,0.2)', fontSize:14, background:'transparent', zIndex:1}}
+                      title="Delete job">🗑</button>
+                  </div>
                 );
               })}
             </div>

@@ -75,8 +75,13 @@ async function signedUploadUrl(storagePath) {
     });
     if (!res.ok) return null;
     const data = await res.json();
-    // Returns { token, url } — PC PUTs to `{supabase_url}{data.url}?token={data.token}`
-    return data.token ? { token: data.token, path: data.url } : null;
+    if (!data.token) return null;
+    // Build the full upload URL so the PC helper doesn't need SUPABASE_URL
+    const uploadPath = data.url || `/storage/v1/object/upload/sign/qc-previews/${storagePath}`;
+    return {
+      upload_url: `${url}${uploadPath}?token=${encodeURIComponent(data.token)}`,
+      storage_path: storagePath,
+    };
   } catch {
     return null;
   }
@@ -239,6 +244,17 @@ exports.handler = async (event) => {
       `/rest/v1/pc_commands?pc_name=eq.${encodeURIComponent(pc)}&status=eq.pending&order=created_at.asc&limit=10&select=*`
     );
     return ok({ commands: rows || [] });
+  }
+
+  // ── GET CORRECTIONS ──────────────────────────────────────────────────────
+  if (action === 'get_corrections') {
+    const jobId = params.get('job_id') || body.job_id || '';
+    if (!jobId) return err('job_id required');
+    const rows = await sbFetch(
+      `/rest/v1/qc_clips?qc_job_id=eq.${encodeURIComponent(jobId)}&select=clip_name,corrected_label,reviewed_at`
+    );
+    const corrections = (rows || []).filter(c => c.corrected_label);
+    return ok({ corrections });
   }
 
   // ── DONE ──────────────────────────────────────────────────────────────────
