@@ -4,8 +4,12 @@
 // Tokens are stored in the qc_sessions table (service role only; RLS on, no policies).
 //
 // Security model:
-//   - POST ?action=login  verifies username + PIN from the employees table (admin/manager only),
-//     issues a UUID session token with 24h expiry.
+//   - POST ?action=login  verifies username + PIN server-side using the service role key.
+//     QC_ADMIN_PIN is REQUIRED — the app's publishable anon key can read employees.pin,
+//     so the QC login never falls back to that column.
+//     Wildcard characters (%_\) in usernames are rejected before any DB query.
+//     Rate-limited to 5 failed attempts per username per 10 minutes (requires
+//     qc_login_attempts table — login refuses with 503 if the table is missing).
 //   - All other actions require  Authorization: Bearer <token>  and check qc_sessions.
 //   - All Supabase access uses the service role key — the anon key never reaches QC tables.
 //   - The qc-previews bucket is private; thumbnail URLs are signed here (10-min expiry).
@@ -13,6 +17,8 @@
 // Netlify env vars required:
 //   SUPABASE_URL               (already set)
 //   SUPABASE_SERVICE_ROLE_KEY  (already set)
+//   QC_ADMIN_PIN               (REQUIRED — secret PIN for QC access, min 6 chars;
+//                               must differ from the main app PIN which is publicly readable)
 
 const CORS = {
   'Access-Control-Allow-Origin': '*',
@@ -111,20 +117,72 @@ exports.handler = async (event) => {
 
   // ── LOGIN ──────────────────────────────────────────────────────────────────
   if (action === 'login') {
+    // QC_ADMIN_PIN must be set — the app PIN is readable by anyone with the
+    // publishable key, so we never fall back to employees.pin here.
+    const qcAdminPin = (process.env.QC_ADMIN_PIN || '').trim();
+    if (!qcAdminPin || qcAdminPin.length < 6) {
+      return err('QC login is not configured — ask your administrator to set QC_ADMIN_PIN in Netlify', 503);
+    }
+
     const { username, pin } = body;
     if (!username || !pin) return err('username and pin required');
 
-    let emp;
+    // Block SQL wildcard injection — valid names never contain these characters
+    if (/[%_\\]/.test(username)) return err('Invalid credentials', 401);
+
+    const usernameLc = username.toLowerCase().trim();
+    const now2 = new Date().toISOString();
+    const tenMinAgo = new Date(Date.now() - 10 * 60 * 1000).toISOString();
+
+    // Rate limit: max 5 failed attempts per username AND max 30 overall, per 10 minutes.
+    // qc_login_attempts table must exist — refuse with setup error if missing.
+    let attemptCount = 0;
+    let globalCount = 0;
+    try {
+      const [perUser, global] = await Promise.all([
+        sbFetch(`/rest/v1/qc_login_attempts?username_lc=eq.${encodeURIComponent(usernameLc)}&attempted_at=gt.${encodeURIComponent(tenMinAgo)}&select=id`),
+        sbFetch(`/rest/v1/qc_login_attempts?attempted_at=gt.${encodeURIComponent(tenMinAgo)}&select=id`),
+      ]);
+      attemptCount = Array.isArray(perUser) ? perUser.length : 0;
+      globalCount = Array.isArray(global) ? global.length : 0;
+    } catch (e) {
+      // Table missing or unreachable — refuse rather than skip the rate limit
+      return err('QC login is not configured — run the setup SQL in Supabase', 503);
+    }
+    if (attemptCount >= 5 || globalCount >= 30) return err('Too many attempts — wait 10 minutes', 429);
+
+    const recordFailure = () => sbFetch('/rest/v1/qc_login_attempts', {
+      method: 'POST',
+      body: JSON.stringify({ username_lc: usernameLc }),
+      headers: { Prefer: 'return=minimal' },
+    }).catch(() => {});
+
+    // PIN is always checked against QC_ADMIN_PIN — never against employees.pin
+    if (pin !== qcAdminPin) {
+      recordFailure();
+      return err('Invalid credentials or not an admin', 401);
+    }
+
+    // Verify username belongs to a real admin/manager via service role key
+    let emp = null;
     try {
       const rows = await sbFetch(
-        `/rest/v1/employees?username=ilike.${encodeURIComponent(username)}&pin=eq.${encodeURIComponent(pin)}&select=id,name,role`
+        `/rest/v1/employees?username=ilike.${encodeURIComponent(username)}&select=id,name,role`
       );
       emp = Array.isArray(rows) ? rows.find(r => r.role === 'admin' || r.role === 'manager') : null;
     } catch (e) {
       return err(`Login check failed: ${e.message}`, 500);
     }
 
-    if (!emp) return err('Invalid credentials or not an admin', 401);
+    if (!emp) {
+      recordFailure();
+      return err('Invalid credentials or not an admin', 401);
+    }
+
+    // Clear attempts on success
+    sbFetch(`/rest/v1/qc_login_attempts?username_lc=eq.${encodeURIComponent(usernameLc)}`, {
+      method: 'DELETE', headers: { Prefer: 'return=minimal' },
+    }).catch(() => {});
 
     const token = randomToken();
     const expires = new Date(Date.now() + 24 * 3600 * 1000).toISOString();
@@ -138,8 +196,8 @@ exports.handler = async (event) => {
       return err(`Could not create session: ${e.message}`, 500);
     }
 
-    // Also clean up expired sessions opportunistically
-    sbFetch(`/rest/v1/qc_sessions?expires_at=lt.${encodeURIComponent(new Date().toISOString())}`, {
+    // Clean up expired sessions opportunistically
+    sbFetch(`/rest/v1/qc_sessions?expires_at=lt.${encodeURIComponent(now2)}`, {
       method: 'DELETE', headers: { Prefer: 'return=minimal' },
     }).catch(() => {});
 

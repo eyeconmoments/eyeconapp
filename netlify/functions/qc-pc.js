@@ -57,11 +57,35 @@ function err(msg, code = 400) {
 }
 
 function checkAuth(event) {
-  const pcToken = process.env.QC_PC_TOKEN || '';
-  if (!pcToken) return false;
+  const pcToken = (process.env.QC_PC_TOKEN || '').trim();
+  if (!pcToken || pcToken.length < 16) return false;
   const h = event.headers['authorization'] || event.headers['Authorization'] || '';
   const provided = h.startsWith('Bearer ') ? h.slice(7).trim() : '';
-  return provided === pcToken;
+  return provided.length > 0 && provided === pcToken;
+}
+
+// ── Bucket management ────────────────────────────────────────────────────────
+
+async function ensureBucket() {
+  const { url, headers } = sb();
+  // Check if bucket already exists
+  const res = await fetch(`${url}/storage/v1/bucket/qc-previews`, { headers });
+  if (res.ok) {
+    const data = await res.json();
+    if (data.public) throw new Error('qc-previews bucket is public — set it to private in Supabase Storage settings');
+    return; // exists and private
+  }
+  if (res.status === 400 || res.status === 404) {
+    const create = await fetch(`${url}/storage/v1/bucket`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ id: 'qc-previews', name: 'qc-previews', public: false }),
+    });
+    if (!create.ok) {
+      const text = await create.text();
+      throw new Error(`Could not create qc-previews bucket: ${text}`);
+    }
+  }
 }
 
 // ── Signed upload URL for private storage ────────────────────────────────────
@@ -110,7 +134,8 @@ exports.handler = async (event) => {
   if (!sbUrl || !process.env.SUPABASE_SERVICE_ROLE_KEY) {
     return err('Supabase env vars missing', 500);
   }
-  if (!process.env.QC_PC_TOKEN) return err('QC_PC_TOKEN not configured', 500);
+  const configuredToken = (process.env.QC_PC_TOKEN || '').trim();
+  if (!configuredToken || configuredToken.length < 16) return err('QC_PC_TOKEN not configured', 500);
   if (!checkAuth(event)) return err('Unauthorized', 401);
 
   const params = new URLSearchParams(event.queryStringParameters || {});
@@ -152,6 +177,8 @@ exports.handler = async (event) => {
   if (action === 'job') {
     const { pc_name, folder, job_name, couple, clips } = body;
     if (!pc_name || !folder || !Array.isArray(clips)) return err('pc_name, folder, clips required');
+
+    try { await ensureBucket(); } catch (e) { return err(`Storage setup: ${e.message}`, 500); }
 
     const jobId = await uuidFromString(folder.toLowerCase());
     const displayName = couple || job_name || folder.split(/[\/\\]/).pop() || 'Unknown Job';
