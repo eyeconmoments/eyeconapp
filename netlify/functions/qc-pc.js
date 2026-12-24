@@ -396,5 +396,59 @@ exports.handler = async (event) => {
     return ok({ status: row.status });
   }
 
+  // ── PROXY POLL — PC fetches pending proxy requests ────────────────────────
+  if (action === 'proxy_poll') {
+    const pcName = params.get('pc_name') || body.pc_name || '';
+    if (!pcName) return err('pc_name required');
+    const rows = await sbFetch(
+      `/rest/v1/qc_proxy_queue?pc_name=eq.${encodeURIComponent(pcName)}&status=eq.pending&order=created_at.asc&limit=5&select=id,path,method,body`
+    );
+    return ok({ requests: Array.isArray(rows) ? rows : [] });
+  }
+
+  // ── COMBINED POLL — returns commands + proxy requests in one call ─────────
+  if (action === 'combined_poll') {
+    const pcName = params.get('pc_name') || body.pc_name || '';
+    if (!pcName) return err('pc_name required');
+
+    // Update heartbeat
+    sbFetch('/rest/v1/pc_status', {
+      method: 'POST',
+      body: JSON.stringify({ pc_name: pcName, last_seen_at: now }),
+      headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
+    }).catch(() => {});
+
+    const [cmdRows, proxyRows] = await Promise.all([
+      sbFetch(
+        `/rest/v1/pc_commands?pc_name=eq.${encodeURIComponent(pcName)}&status=eq.pending&order=created_at.asc&limit=10&select=*`
+      ).catch(() => []),
+      sbFetch(
+        `/rest/v1/qc_proxy_queue?pc_name=eq.${encodeURIComponent(pcName)}&status=eq.pending&order=created_at.asc&limit=5&select=id,path,method,body`
+      ).catch(() => []),
+    ]);
+
+    return ok({ commands: cmdRows || [], requests: proxyRows || [] });
+  }
+
+  // ── PROXY RESPOND — PC posts response for a proxy request ─────────────────
+  if (action === 'proxy_respond') {
+    const { id, response_status, response_body, response_headers, response_encoding } = body;
+    if (!id) return err('id required');
+    // Conditional: only update rows still pending — skip rows cancelled by timeout
+    await sbFetch(`/rest/v1/qc_proxy_queue?id=eq.${encodeURIComponent(id)}&status=eq.pending`, {
+      method: 'PATCH',
+      headers: { Prefer: 'return=minimal' },
+      body: JSON.stringify({
+        status: 'done',
+        response_status,
+        response_body,
+        response_headers,
+        response_encoding: response_encoding || 'text',
+        completed_at: new Date().toISOString(),
+      }),
+    });
+    return ok({ ok: true });
+  }
+
   return err(`Unknown action: ${action}`);
 };
