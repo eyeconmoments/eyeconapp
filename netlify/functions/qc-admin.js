@@ -134,19 +134,22 @@ exports.handler = async (event) => {
     const now2 = new Date().toISOString();
     const tenMinAgo = new Date(Date.now() - 10 * 60 * 1000).toISOString();
 
-    // Rate limit: max 5 failed attempts per username per 10 minutes.
+    // Rate limit: max 5 failed attempts per username AND max 30 overall, per 10 minutes.
     // qc_login_attempts table must exist — refuse with setup error if missing.
     let attemptCount = 0;
+    let globalCount = 0;
     try {
-      const attempts = await sbFetch(
-        `/rest/v1/qc_login_attempts?username_lc=eq.${encodeURIComponent(usernameLc)}&attempted_at=gt.${encodeURIComponent(tenMinAgo)}&select=id`
-      );
-      attemptCount = Array.isArray(attempts) ? attempts.length : 0;
+      const [perUser, global] = await Promise.all([
+        sbFetch(`/rest/v1/qc_login_attempts?username_lc=eq.${encodeURIComponent(usernameLc)}&attempted_at=gt.${encodeURIComponent(tenMinAgo)}&select=id`),
+        sbFetch(`/rest/v1/qc_login_attempts?attempted_at=gt.${encodeURIComponent(tenMinAgo)}&select=id`),
+      ]);
+      attemptCount = Array.isArray(perUser) ? perUser.length : 0;
+      globalCount = Array.isArray(global) ? global.length : 0;
     } catch (e) {
       // Table missing or unreachable — refuse rather than skip the rate limit
       return err('QC login is not configured — run the setup SQL in Supabase', 503);
     }
-    if (attemptCount >= 5) return err('Too many attempts — wait 10 minutes', 429);
+    if (attemptCount >= 5 || globalCount >= 30) return err('Too many attempts — wait 10 minutes', 429);
 
     const recordFailure = () => sbFetch('/rest/v1/qc_login_attempts', {
       method: 'POST',
