@@ -8905,7 +8905,6 @@ Notes: ${j.notes || 'none'}`;
       { key: 'checklist',  label: 'Gear ✓' },
       { key: 'log',        label: 'Log' },
       { key: 'student-logs', label: 'Student Logs' },
-      { key: 'qc',           label: 'QC' },
     ];
     const employeeTabs = [
       { key: 'employee-dashboard', label: 'My Jobs' },
