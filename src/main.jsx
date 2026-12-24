@@ -1721,6 +1721,7 @@ function EyeconMoments() {
   const [qcLoading, setQcLoading] = useState(false);
   const [qcClipEdits, setQcClipEdits] = useState({});
   const [qcToken, setQcToken] = useState(() => { try { return sessionStorage.getItem('eyecon_qc_token') || ''; } catch(_) { return ''; } });
+  const [qcPendingPairs, setQcPendingPairs] = useState([]);
   const [staffToken, setStaffToken] = useState(() => { try { return sessionStorage.getItem('eyecon_staff_token') || ''; } catch(_) { return ''; } });
   const [showRecentPaid, setShowRecentPaid] = useState(false);
   const [paymentSearch, setPaymentSearch] = useState('');
@@ -8875,12 +8876,14 @@ Notes: ${j.notes || 'none'}`;
     if (!(await ensureQcToken())) return;
     setQcLoading(true);
     try {
-      const [jobsData, pcData] = await Promise.all([
+      const [jobsData, pcData, pairData] = await Promise.all([
         qcApi('jobs'),
         qcApi('pc_status'),
+        qcApi('pair_requests'),
       ]);
       if (jobsData.jobs) setQcJobs(jobsData.jobs);
       if (pcData.pcs) setQcPcStatus(pcData.pcs);
+      if (pairData.pair_requests) setQcPendingPairs(pairData.pair_requests);
     } catch(e) { window.__toast && window.__toast(e.message, 'error'); }
     setQcLoading(false);
   };
@@ -25779,14 +25782,53 @@ Eyecon Moments
                       <span className="text-sm font-medium" style={{color:'rgba(255,255,255,0.8)'}}>{pc.pc_name}</span>
                       <span className="text-xs" style={{color:'rgba(255,255,255,0.3)'}}>{online?'Online':'Offline'}</span>
                     </div>
-                    <button onClick={() => { setQcBrowsePc(pc.pc_name); setQcSubView('browse'); }}
-                      className="text-xs px-2 py-1 rounded"
-                      style={{background:'rgba(255,255,255,0.08)', color:'rgba(255,255,255,0.5)'}}>
-                      Browse folders
-                    </button>
+                    <div className="flex items-center gap-2">
+                      <button onClick={() => { setQcBrowsePc(pc.pc_name); setQcSubView('browse'); }}
+                        className="text-xs px-2 py-1 rounded"
+                        style={{background:'rgba(255,255,255,0.08)', color:'rgba(255,255,255,0.5)'}}>
+                        Browse folders
+                      </button>
+                      <button onClick={async () => {
+                        if (!window.confirm(`Remove ${pc.pc_name}? It will need to re-pair.`)) return;
+                        try {
+                          await qcApi('remove_pc', {}, { pc_name: pc.pc_name });
+                          window.__toast && window.__toast(`${pc.pc_name} removed`, 'success');
+                        } catch(e) { window.__toast && window.__toast(e.message, 'error'); }
+                      }}
+                        className="text-xs px-2 py-1 rounded"
+                        style={{background:'rgba(239,68,68,0.15)', color:'rgba(239,68,68,0.7)'}}>
+                        Remove
+                      </button>
+                    </div>
                   </div>
                 );
               })}
+            </div>
+          )}
+
+          {qcPendingPairs.length > 0 && (
+            <div className="rounded-xl p-3 space-y-2.5" style={{background:'rgba(193,167,106,0.08)', border:'1px solid rgba(193,167,106,0.2)'}}>
+              <p className="text-xs font-bold uppercase tracking-wider" style={{color:'rgba(193,167,106,0.6)'}}>Waiting to connect</p>
+              {qcPendingPairs.map(pair => (
+                <div key={pair.id} className="flex items-center justify-between gap-3">
+                  <div>
+                    <p className="text-sm font-semibold" style={{color:'white'}}>{pair.pc_name}</p>
+                    <p className="text-xs" style={{color:'rgba(255,255,255,0.4)'}}>Code: <span className="font-mono font-bold" style={{color:'var(--gold)', letterSpacing:'0.1em'}}>{pair.short_code}</span></p>
+                  </div>
+                  <button
+                    onClick={async () => {
+                      try {
+                        await qcApi('approve_pc', {}, { id: pair.id });
+                        setQcPendingPairs(prev => prev.filter(p => p.id !== pair.id));
+                        window.__toast && window.__toast(`${pair.pc_name} approved`, 'success');
+                      } catch(e) { window.__toast && window.__toast(e.message, 'error'); }
+                    }}
+                    className="text-sm px-3 py-1.5 rounded-lg font-semibold flex-shrink-0"
+                    style={{background:'var(--gold)', color:'#111827'}}>
+                    Approve
+                  </button>
+                </div>
+              ))}
             </div>
           )}
 
