@@ -13,7 +13,8 @@
 // auth because local requests are always allowed), and posts responses back
 // via qc-pc.js?action=proxy_respond.
 //
-// Dangerous endpoints (restart, update, mobile settings) are blocked here.
+// Only paths on the allowlist (ALLOWED_API) are forwarded; everything else is
+// blocked. Paths are normalized first to prevent bypass via encoding or ..
 //
 // Netlify env vars required:
 //   SUPABASE_URL               (already set)
@@ -25,7 +26,23 @@ const CORS = {
   'Content-Type': 'application/json',
 };
 
-const BLOCKED = ['/api/restart', '/api/update', '/api/mobile', '/api/settings', '/api/voice'];
+// Normalize a path: URL-decode, collapse //, resolve .., keep leading slash.
+function normalizePath(raw) {
+  let p;
+  try { p = decodeURIComponent(String(raw || '/')); } catch (_) { p = '/'; }
+  p = p.replace(/\/+/g, '/');
+  const parts = p.split('/').filter(Boolean);
+  const clean = [];
+  for (const seg of parts) {
+    if (seg === '..') clean.pop();
+    else if (seg !== '.') clean.push(seg);
+  }
+  return '/' + clean.join('/');
+}
+
+// Allowlist of paths the phone may reach — anything not listed is blocked.
+const ALLOWED_API = /^\/api\/(alive|state|version|config|spend|browse|sections|suggest-couple|plan|run|estimate|stop|load|recheck|undo|outliers|regroup|dayparts|parked|resolve|resolve-many|times|times\/scan|all|relabel|recolour|build|build-all|build-all\/stop|build-state|events|stage2|stage2-preview|stage3|stage3\/read-timeline|stage3\/timeline|stage3\/ranges|stage4|stage4\/try|stage4\/frame\.jpg|stage4\/progress|stage0\/backup-info|stage0\/whoami|stage0\/scan|stage0\/stop|stage0\/name|stage0\/state|stage0\/log(\/[^\/]+)?|face\/enrolled|face\/scan|face\/results|colour\/analyse|colour\/jsx|audio\/clean|audio\/progress|highlight\/build|highlight\/progress|reel\/build|reel\/progress|edit\/describe|clip\/transcribe|clip\/transcript|job\/itinerary|job\/link|jobs|jobs\/forget|jobs\/diary|jobs\/known|lessons|learn|thumb\/.+|live\.jpg)$/;
+
 const MAX_WAIT_MS = 8000;
 const POLL_INTERVAL_MS = 400;
 const MAX_RESPONSE_BYTES = 5 * 1024 * 1024; // 5 MB — Netlify cap is 6 MB
@@ -68,14 +85,15 @@ exports.handler = async (event) => {
   const pcName = (event.headers['x-qc-pc'] || '').trim();
   if (!pcName) return err('X-QC-PC header required');
 
-  const path = (event.queryStringParameters || {}).path || '/';
-  if (BLOCKED.some(b => path.startsWith(b))) {
+  const rawPath = (event.queryStringParameters || {}).path || '/';
+  const path = normalizePath(rawPath);
+  if (!ALLOWED_API.test(path)) {
     return err('Not available from phone', 403);
   }
 
-  // Piggyback cleanup of old done rows
+  // Piggyback cleanup of old finished rows
   sbFetch(
-    `/qc_proxy_queue?status=in.(done,error)&created_at=lt.${new Date(Date.now() - 120000).toISOString()}`,
+    `/qc_proxy_queue?status=in.(done,error,cancelled)&created_at=lt.${new Date(Date.now() - 120000).toISOString()}`,
     { method: 'DELETE', headers: { Prefer: '' } }
   ).catch(() => {});
 
@@ -129,7 +147,11 @@ exports.handler = async (event) => {
     }
   }
 
-  // Timed out — clean up
-  sbFetch(`/qc_proxy_queue?id=eq.${encodeURIComponent(reqId)}`, { method: 'DELETE', headers: { Prefer: '' } }).catch(() => {});
+  // Timed out — mark cancelled so the PC helper skips it if still in flight
+  sbFetch(`/qc_proxy_queue?id=eq.${encodeURIComponent(reqId)}&status=eq.pending`, {
+    method: 'PATCH',
+    headers: { Prefer: 'return=minimal' },
+    body: JSON.stringify({ status: 'cancelled' }),
+  }).catch(() => {});
   return err('PC did not respond — is it switched on?', 504);
 };
