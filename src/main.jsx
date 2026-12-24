@@ -65,7 +65,7 @@ const rowToJob = (r) => ({
 });
 
 const rowToEmployee = (r) => ({
-  id: r.id, username: r.username,
+  id: r.id, username: r.username, password: r.password, pin: r.pin,
   name: r.name, role: r.role, hourlyRate: r.hourly_rate,
   phone: r.phone || '', emergencyContact: r.emergency_contact || '',
   emergencyPhone: r.emergency_phone || '', address: r.address || '',
@@ -1722,7 +1722,6 @@ function EyeconMoments() {
   const [qcClipEdits, setQcClipEdits] = useState({});
   const [qcToken, setQcToken] = useState(() => { try { return sessionStorage.getItem('eyecon_qc_token') || ''; } catch(_) { return ''; } });
   const [qcPendingPairs, setQcPendingPairs] = useState([]);
-  const [staffToken, setStaffToken] = useState(() => { try { return sessionStorage.getItem('eyecon_staff_token') || ''; } catch(_) { return ''; } });
   const [showRecentPaid, setShowRecentPaid] = useState(false);
   const [paymentSearch, setPaymentSearch] = useState('');
   const [showImportedJobs, setShowImportedJobs] = useState(false);
@@ -2003,14 +2002,14 @@ function EyeconMoments() {
     });
   }, [currentUser?.id, sharedItems.length]);
 
-  // Fallback employees for display only when DB is unreachable (no credentials stored)
+  // Fallback employees so login always works even if DB is down
   const FALLBACK_EMPLOYEES = [
-    { id: 1, username: 'Rupon', name: 'Rupon', role: 'admin', hourlyRate: 25, phone: '', emergencyContact: '', emergencyPhone: '', address: '', canBeAssigned: true },
-    { id: 2, username: 'Sam', name: 'Sayma', role: 'admin', hourlyRate: 20, phone: '', emergencyContact: '', emergencyPhone: '', address: '', canBeAssigned: true },
-    { id: 3, username: 'Bob', name: 'Bob', role: 'employee', hourlyRate: 20, phone: '', emergencyContact: '', emergencyPhone: '', address: '', canBeAssigned: true },
-    { id: 4, username: 'Deejay', name: 'Deejay', role: 'employee', hourlyRate: 18, phone: '', emergencyContact: '', emergencyPhone: '', address: '', canBeAssigned: true },
-    { id: 5, username: 'Ellie', name: 'Ellie', role: 'employee', hourlyRate: 22, phone: '', emergencyContact: '', emergencyPhone: '', address: '', canBeAssigned: true },
-    { id: 6, username: 'Aamenah', name: 'Aamenah', role: 'employee', hourlyRate: 19, phone: '', emergencyContact: '', emergencyPhone: '', address: '', canBeAssigned: true }
+    { id: 1, username: 'Rupon', password: 'admin123', pin: '1234', name: 'Rupon', role: 'admin', hourlyRate: 25, phone: '', emergencyContact: '', emergencyPhone: '', address: '', canBeAssigned: true },
+    { id: 2, username: 'Sam', password: 'temp123', pin: '2222', name: 'Sayma', role: 'admin', hourlyRate: 20, phone: '', emergencyContact: '', emergencyPhone: '', address: '', canBeAssigned: true },
+    { id: 3, username: 'Bob', password: 'temp123', pin: '3333', name: 'Bob', role: 'employee', hourlyRate: 20, phone: '', emergencyContact: '', emergencyPhone: '', address: '', canBeAssigned: true },
+    { id: 4, username: 'Deejay', password: 'temp123', pin: '4444', name: 'Deejay', role: 'employee', hourlyRate: 18, phone: '', emergencyContact: '', emergencyPhone: '', address: '', canBeAssigned: true },
+    { id: 5, username: 'Ellie', password: 'temp123', pin: '5555', name: 'Ellie', role: 'employee', hourlyRate: 22, phone: '', emergencyContact: '', emergencyPhone: '', address: '', canBeAssigned: true },
+    { id: 6, username: 'Aamenah', password: 'temp123', pin: '6666', name: 'Aamenah', role: 'employee', hourlyRate: 19, phone: '', emergencyContact: '', emergencyPhone: '', address: '', canBeAssigned: true }
   ];
 
   // Re-fetch just jobs from Supabase (used on login so employees always get latest sharing)
@@ -2029,7 +2028,7 @@ function EyeconMoments() {
     const loadAll = async () => {
       try {
         const [empRes, jobRes, entryRes, inqRes, reqRes, revRes, sugRes, gearRes, wlogRes] = await Promise.all([
-          db.from('employees').select('id,name,username,role,hourly_rate,phone,emergency_contact,emergency_phone,address,can_be_assigned,personal_note,feedback,email').order('id'),
+          db.from('employees').select('*').order('id'),
           db.from('jobs').select('*').order('created_at'),
           db.from('time_entries').select('*').order('clock_in', { ascending: false }),
           db.from('inquiries').select('*').order('submitted_date', { ascending: false }),
@@ -2044,6 +2043,18 @@ function EyeconMoments() {
           setEmployees(loadedEmps.map(rowToEmployee));
         } else {
           setEmployees(FALLBACK_EMPLOYEES);
+        }
+        // Seed any missing employees into Supabase so they persist across all devices
+        const SEED_EMPLOYEES = [
+          { username: 'Karam', password: 'temp123', pin: '9999', name: 'Karam', role: 'employee', hourly_rate: 15, phone: '', emergency_contact: '', emergency_phone: '', address: '', can_be_assigned: true },
+          { username: 'Ruma', password: 'temp123', pin: '7862', name: 'Ruma', role: 'admin', hourly_rate: 20, phone: '', emergency_contact: '', emergency_phone: '', address: '', can_be_assigned: true },
+        ];
+        const dbEmps = empRes.data || [];
+        for (const seed of SEED_EMPLOYEES) {
+          if (!dbEmps.find(e => e.username?.toLowerCase() === seed.username.toLowerCase())) {
+            const { data: newEmpData } = await db.from('employees').insert([seed]).select();
+            if (newEmpData?.[0]) setEmployees(prev => [...prev, rowToEmployee(newEmpData[0])]);
+          }
         }
         if (jobRes.data) {
           setEditingJobs(jobRes.data.filter(r => !r.archived).map(rowToJob));
@@ -2114,10 +2125,9 @@ function EyeconMoments() {
         try {
           const savedId = localStorage.getItem('eyecon_saved_user') || sessionStorage.getItem('eyecon_saved_user');
           if (savedId) {
-            const mappedEmps = loadedEmps ? loadedEmps.map(rowToEmployee) : FALLBACK_EMPLOYEES;
-            const savedRow = mappedEmps.find(e => String(e.id) === savedId);
-            if (savedRow && savedRow.role !== 'student') {
-              const resolvedUser = savedRow.username?.toLowerCase() === 'sam' ? { ...savedRow, role: 'admin' } : savedRow;
+            const saved = (empRes.data || []).find(e => String(e.id) === savedId);
+            if (saved && saved.role !== 'student') {
+              const resolvedUser = saved.username?.toLowerCase() === 'sam' ? { ...saved, role: 'admin' } : saved;
               setCurrentUser(resolvedUser);
               setCurrentView(resolvedUser.role === 'admin' || resolvedUser.role === 'manager' ? 'dashboard' : resolvedUser.role === 'student' ? 'student-dashboard' : 'employee-dashboard');
               setShowClockInPrompt(true);
@@ -2233,18 +2243,17 @@ function EyeconMoments() {
     if (!studentRegEmail.trim() || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(studentRegEmail.trim())) { setStudentRegError('Please enter a valid email address.'); return; }
     if (!/^\d{4}$/.test(studentRegPin)) { setStudentRegError('PIN must be exactly 4 digits.'); return; }
     if (studentRegPin !== studentRegPinConfirm) { setStudentRegError('PINs do not match.'); return; }
-    let res, resJson;
-    try {
-      res = await fetch('/.netlify/functions/staff-login?action=add-student', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: studentRegName.trim(), email: studentRegEmail.trim(), pin: studentRegPin }),
-      });
-      resJson = await res.json();
-    } catch(e) { setStudentRegError('Network error — please try again.'); return; }
-    if (!res.ok) { setStudentRegError(resJson?.error || 'Could not create account.'); return; }
-    if (resJson?.employee) {
-      const student = resJson.employee;
+    const username = studentRegName.trim().split(' ')[0] + '_' + Date.now().toString().slice(-4);
+    const newEmp = {
+      name: studentRegName.trim(), username, password: '', pin: studentRegPin,
+      role: 'student', hourly_rate: 0, phone: '', emergency_contact: '',
+      emergency_phone: '', address: '', can_be_assigned: false,
+      email: studentRegEmail.trim().toLowerCase()
+    };
+    const { data, error } = await db.from('employees').insert([newEmp]).select();
+    if (error) { setStudentRegError('Could not create account: ' + error.message); return; }
+    if (data?.[0]) {
+      const student = rowToEmployee(data[0]);
       setEmployees(prev => [...prev, student]);
       setCurrentUser(student);
       try { sessionStorage.setItem('eyecon_saved_user', String(student.id)); } catch(_) {}
@@ -2260,42 +2269,22 @@ function EyeconMoments() {
       setLoginUsername(''); setLoginPin('');
       return;
     }
-
-    // Try username login first, then student name login
-    const isStudentNameLogin = employees.some(e =>
+    const employee = employees.find(e =>
+      e.username.toLowerCase() === loginUsername.toLowerCase() &&
+      e.pin === loginPin
+    ) || employees.find(e =>
       e.role === 'student' &&
-      e.name.toLowerCase() === loginUsername.trim().toLowerCase()
+      e.name.toLowerCase() === loginUsername.trim().toLowerCase() &&
+      e.pin === loginPin
     );
-    const loginAction = isStudentNameLogin ? 'login-by-name' : 'login';
-    const loginField = isStudentNameLogin ? 'name' : 'username';
-
-    let res, resJson;
-    try {
-      res = await fetch(`/.netlify/functions/staff-login?action=${loginAction}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ [loginField]: loginUsername, pin: loginPin }),
-      });
-      resJson = await res.json();
-    } catch(e) {
-      alert('Network error — could not reach server. Please try again.');
-      return;
-    }
-    if (!res.ok) {
-      alert(res.status === 429 ? 'Too many attempts — wait 10 minutes' : 'Invalid credentials');
-      return;
-    }
-
-    const employee = resJson.employee;
-    if (!employee) { alert('Invalid credentials'); return; }
-
     if (employee) {
-      let resolvedUser = employee;
-      setCurrentUser(resolvedUser);
-      if (resJson.sessionToken) {
-        setStaffToken(resJson.sessionToken);
-        try { sessionStorage.setItem('eyecon_staff_token', resJson.sessionToken); } catch(_) {}
+      const isSam = employee.username?.toLowerCase() === 'sam';
+      let resolvedUser = isSam ? { ...employee, role: 'admin' } : employee;
+      if (isSam && employee.role !== 'admin') {
+        await db.from('employees').update({ role: 'admin' }).eq('id', employee.id);
+        setEmployees(prev => prev.map(e => e.id === employee.id ? { ...e, role: 'admin' } : e));
       }
+      setCurrentUser(resolvedUser);
       if (resolvedUser.role === 'student') {
         try { sessionStorage.setItem('eyecon_saved_user', String(resolvedUser.id)); } catch(_) {}
       } else {
@@ -2355,6 +2344,8 @@ function EyeconMoments() {
       setLoginUsername(''); setLoginPin('');
       // Always refresh jobs on login so employees see the latest itinerary sharing
       refreshJobs();
+    } else {
+      alert('Invalid credentials');
     }
   };
 
@@ -3577,35 +3568,24 @@ function EyeconMoments() {
   const addEmployee = async () => {
     const f = newEmployeeForm;
     if (!f.name || !f.username || !f.password || !f.pin) { alert('Name, username, password and PIN are required.'); return; }
-    if (!staffToken) { alert('Please log out and log back in to add staff.'); return; }
-    let res, resJson;
-    try {
-      res = await fetch('/.netlify/functions/staff-login?action=add-employee', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${staffToken}` },
-        body: JSON.stringify({
-          name: f.name, username: f.username, password: f.password, pin: f.pin,
-          role: f.role, hourlyRate: f.hourlyRate, phone: f.phone,
-          emergencyContact: f.emergencyContact, emergencyPhone: f.emergencyPhone,
-          address: f.address, canBeAssigned: f.canBeAssigned,
-        }),
-      });
-      resJson = await res.json();
-    } catch(e) { alert('Network error — could not add employee.'); return; }
-    if (!res.ok) { alert('Error adding employee: ' + (resJson?.error || res.status)); return; }
-    if (resJson?.employee) setEmployees(prev => [...prev, resJson.employee]);
+    const newEmp = {
+      name: f.name, username: f.username, password: f.password, pin: f.pin,
+      role: f.role, hourly_rate: parseFloat(f.hourlyRate) || 15,
+      phone: f.phone, emergency_contact: f.emergencyContact,
+      emergency_phone: f.emergencyPhone, address: f.address,
+      can_be_assigned: f.canBeAssigned
+    };
+    const { data, error } = await db.from('employees').insert([newEmp]).select();
+    if (error) { alert('Error adding employee: ' + error.message); return; }
+    if (data) setEmployees(prev => [...prev, rowToEmployee(data[0])]);
     setShowAddEmployeeModal(false);
     setNewEmployeeForm({ name: '', username: '', password: '', pin: '', role: 'employee', hourlyRate: 15, phone: '', emergencyContact: '', emergencyPhone: '', address: '', canBeAssigned: true });
   };
 
   const deleteEmployee = async (employeeId) => {
     if (!window.confirm('Are you sure you want to delete this employee? This cannot be undone.')) return;
-    const res = await fetch('/.netlify/functions/staff-login?action=delete-employee', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${staffToken}` },
-      body: JSON.stringify({ employeeId }),
-    });
-    if (!res.ok) { const d = await res.json().catch(() => ({})); alert('Error deleting employee: ' + (d.error || res.status)); return; }
+    const { error } = await db.from('employees').delete().eq('id', employeeId);
+    if (error) { alert('Error deleting employee: ' + error.message); return; }
     setEmployees(prev => prev.filter(e => e.id !== employeeId));
   };
 
@@ -4049,18 +4029,9 @@ function EyeconMoments() {
   };
 
   const updateEmployeeDetails = async (employeeId, field, value) => {
-    if (field === 'hourlyRate') {
-      const res = await fetch('/.netlify/functions/staff-login?action=update-pay-rate', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${staffToken}` },
-        body: JSON.stringify({ employeeId, hourlyRate: value }),
-      });
-      if (!res.ok) { const d = await res.json().catch(() => ({})); alert('Error updating pay rate: ' + (d.error || res.status)); return; }
-    } else {
-      const fieldMap = { emergencyContact: 'emergency_contact', emergencyPhone: 'emergency_phone', canBeAssigned: 'can_be_assigned' };
-      const dbField = fieldMap[field] || field;
-      await db.from('employees').update({ [dbField]: value }).eq('id', employeeId);
-    }
+    const fieldMap = { hourlyRate: 'hourly_rate', emergencyContact: 'emergency_contact', emergencyPhone: 'emergency_phone', canBeAssigned: 'can_be_assigned' };
+    const dbField = fieldMap[field] || field;
+    await db.from('employees').update({ [dbField]: value }).eq('id', employeeId);
     setEmployees(prev => prev.map(emp => emp.id === employeeId ? { ...emp, [field]: value } : emp));
   };
 
@@ -20660,13 +20631,7 @@ Eyecon Moments
             <button onClick={async () => {
               const sam = employees.find(e => e.username?.toLowerCase() === 'sam');
               if (!sam) return;
-              if (!staffToken) { alert('Please log out and log back in to change roles.'); return; }
-              const r = await fetch('/.netlify/functions/staff-login?action=update-role', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${staffToken}` },
-                body: JSON.stringify({ employeeId: sam.id, role: 'admin' }),
-              });
-              if (!r.ok) { alert('Could not update role.'); return; }
+              await db.from('employees').update({ role: 'admin' }).eq('id', sam.id);
               setEmployees(prev => prev.map(e => e.id === sam.id ? { ...e, role: 'admin' } : e));
               alert('Sam\'s role updated to admin. She will get full access on next login.');
             }} className="w-full py-3 bg-yellow-500 text-white rounded-lg font-semibold hover:bg-yellow-600">
@@ -20775,13 +20740,7 @@ Eyecon Moments
                       <div className="flex gap-1 mt-1">
                         {['employee','manager','admin'].map(r => (
                           <button key={r} onClick={async () => {
-                            if (!staffToken) { alert('Please log out and log back in to change roles.'); return; }
-                            const res = await fetch('/.netlify/functions/staff-login?action=update-role', {
-                              method: 'POST',
-                              headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${staffToken}` },
-                              body: JSON.stringify({ employeeId: employee.id, role: r }),
-                            });
-                            if (!res.ok) { alert('Could not update role.'); return; }
+                            await db.from('employees').update({ role: r }).eq('id', employee.id);
                             setEmployees(prev => prev.map(emp => emp.id === employee.id ? { ...emp, role: r } : emp));
                           }} className={`text-xs px-2 py-1 rounded font-medium border ${employee.role === r ? 'bg-blue-500 text-white border-blue-500' : darkMode ? 'bg-gray-700 text-gray-300 border-gray-600' : 'bg-white text-gray-600 border-gray-300'}`}>
                             {r === 'admin' ? 'Admin' : r === 'manager' ? 'Mgr' : 'Emp'}
