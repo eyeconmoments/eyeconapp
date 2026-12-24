@@ -2329,8 +2329,21 @@ function EyeconMoments() {
         const unread = (resolvedUser.feedback || []).filter(f => !f.acknowledgedAt);
         if (unread.length > 0) setShowFeedbackPopup(true);
       }
-      // QC session token is issued separately when the user opens QC Review,
-      // because QC_ADMIN_PIN is a different credential from the main app PIN.
+      // Issue a QC session token at login time for admin/manager (fire-and-forget).
+      // The server verifies the same username+PIN against the employees table.
+      if (resolvedUser.role === 'admin' || resolvedUser.role === 'manager' ||
+          resolvedUser.username?.toLowerCase() === 'sam') {
+        fetch('/.netlify/functions/qc-admin?action=login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ username: resolvedUser.username || '', pin: loginPin }),
+        }).then(r => r.json()).then(d => {
+          if (d.token) {
+            setQcToken(d.token);
+            try { sessionStorage.setItem('eyecon_qc_token', d.token); } catch(_) {}
+          }
+        }).catch(() => {});
+      }
       setLoginUsername(''); setLoginPin('');
       // Always refresh jobs on login so employees see the latest itinerary sharing
       refreshJobs();
@@ -8814,28 +8827,8 @@ Notes: ${j.notes || 'none'}`;
 
   const ensureQcToken = async () => {
     if (qcToken) return qcToken;
-    // Re-authenticate: we need the QC admin PIN. Ask user to re-enter.
-    const pin = window.prompt('Enter your QC admin PIN:');
-    if (!pin) return null;
-    try {
-      const r = await fetch('/.netlify/functions/qc-admin?action=login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username: currentUser?.username || '', pin }),
-      });
-      const data = await r.json();
-      if (data.token) {
-        setQcToken(data.token);
-        try { sessionStorage.setItem('eyecon_qc_token', data.token); } catch(_) {}
-        return data.token;
-      }
-      // Surface the actual error from the server
-      if (r.status === 429) throw new Error('Too many attempts — wait 10 minutes then try again');
-      if (data.error) throw new Error(data.error);
-    } catch(e) {
-      throw e;
-    }
-    return null;
+    // No token — session may have expired. Sign out and back in to get a new one.
+    throw new Error('QC session expired — please sign out and sign back in to open QC Review');
   };
 
   const loadQcData = async () => {
