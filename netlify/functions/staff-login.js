@@ -177,7 +177,7 @@ exports.handler = async (event) => {
     }
 
     const row = Array.isArray(rows) ? rows.find(r => r.username?.toLowerCase() === usernameLc) : null;
-    if (!row || row.pin !== String(pin)) {
+    if (!row || Number(row.pin) !== Number(pin)) {
       await recordFailure(usernameLc);
       return err('Invalid credentials', 401);
     }
@@ -218,7 +218,7 @@ exports.handler = async (event) => {
     }
 
     const row = Array.isArray(rows)
-      ? rows.find(r => r.name?.toLowerCase() === nameLc && r.pin === String(pin))
+      ? rows.find(r => r.name?.toLowerCase() === nameLc && Number(r.pin) === Number(pin))
       : null;
     if (!row) {
       await recordFailure(`__name__${nameLc}`);
@@ -393,7 +393,7 @@ exports.handler = async (event) => {
         return err(`PIN check failed: ${e.message}`, 500);
       }
       const row = Array.isArray(rows) ? rows[0] : null;
-      if (!row || row.pin !== String(currentPin)) return err('Current PIN is incorrect', 401);
+      if (!row || Number(row.pin) !== Number(currentPin)) return err('Current PIN is incorrect', 401);
     }
 
     try {

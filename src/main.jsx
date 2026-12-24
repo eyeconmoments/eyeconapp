@@ -2281,7 +2281,7 @@ function EyeconMoments() {
       return;
     }
     if (!res.ok) {
-      alert('Invalid credentials');
+      alert(res.status === 429 ? 'Too many attempts — wait 10 minutes' : 'Invalid credentials');
       return;
     }
 
