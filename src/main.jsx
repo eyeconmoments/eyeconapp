@@ -2329,19 +2329,8 @@ function EyeconMoments() {
         const unread = (resolvedUser.feedback || []).filter(f => !f.acknowledgedAt);
         if (unread.length > 0) setShowFeedbackPopup(true);
       }
-      // Issue a QC session token while we still have the PIN (admin/manager only)
-      if (resolvedUser.role === 'admin' || resolvedUser.role === 'manager') {
-        fetch('/.netlify/functions/qc-admin?action=login', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ username: resolvedUser.username || '', pin: loginPin }),
-        }).then(r => r.json()).then(d => {
-          if (d.token) {
-            setQcToken(d.token);
-            try { sessionStorage.setItem('eyecon_qc_token', d.token); } catch(_) {}
-          }
-        }).catch(() => {});
-      }
+      // QC session token is issued separately when the user opens QC Review,
+      // because QC_ADMIN_PIN is a different credential from the main app PIN.
       setLoginUsername(''); setLoginPin('');
       // Always refresh jobs on login so employees see the latest itinerary sharing
       refreshJobs();
@@ -8825,8 +8814,8 @@ Notes: ${j.notes || 'none'}`;
 
   const ensureQcToken = async () => {
     if (qcToken) return qcToken;
-    // Re-authenticate: we need the PIN. Ask user to re-enter.
-    const pin = window.prompt('Enter your admin PIN to open QC Review:');
+    // Re-authenticate: we need the QC admin PIN. Ask user to re-enter.
+    const pin = window.prompt('Enter your QC admin PIN:');
     if (!pin) return null;
     try {
       const r = await fetch('/.netlify/functions/qc-admin?action=login', {
@@ -8840,16 +8829,24 @@ Notes: ${j.notes || 'none'}`;
         try { sessionStorage.setItem('eyecon_qc_token', data.token); } catch(_) {}
         return data.token;
       }
-    } catch(_) {}
+      // Surface the actual error from the server
+      if (r.status === 429) throw new Error('Too many attempts — wait 10 minutes then try again');
+      if (data.error) throw new Error(data.error);
+    } catch(e) {
+      throw e;
+    }
     return null;
   };
 
   const loadQcData = async () => {
-    const token = await ensureQcToken();
-    if (!token) {
-      setQcError('Login failed — enter the correct PIN to open QC Review.');
+    let token;
+    try {
+      token = await ensureQcToken();
+    } catch(e) {
+      setQcError(e.message || 'Login failed — check your QC admin PIN.');
       return;
     }
+    if (!token) return; // user cancelled the prompt
     setQcError('');
     setQcLoading(true);
     try {
