@@ -5247,6 +5247,12 @@ function EyeconMoments() {
     return cleanup;
   }, [currentView, currentUser]);
 
+  // Must be before any early returns (dbLoading, portal) to keep hook count consistent across renders
+  useEffect(() => {
+    if (currentView !== 'qc' || qcSubView !== 'jobs' || !qcToken) return;
+    const id = setInterval(loadQcData, 15000);
+    return () => clearInterval(id);
+  }, [currentView, qcSubView, qcToken]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const _shareToken = React.useMemo(() => { const m = window.location.pathname.match(/^\/client\/share\/([a-z0-9-]+)$/i); return m ? m[1] : null; }, []);
   const _portalToken = React.useMemo(() => { const m = window.location.pathname.match(/^\/client\/([a-z0-9-]+)$/i); return m ? m[1] : null; }, []);
@@ -8867,13 +8873,6 @@ Notes: ${j.notes || 'none'}`;
     }
     setQcLoading(false);
   };
-
-  // Auto-refresh pair requests and PC status while QC jobs view is open
-  useEffect(() => {
-    if (currentView !== 'qc' || qcSubView !== 'jobs' || !qcToken) return;
-    const id = setInterval(loadQcData, 15000);
-    return () => clearInterval(id);
-  }, [currentView, qcSubView, qcToken]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const loadQcClips = async (jobId) => {
     setQcLoading(true);
