@@ -8859,6 +8859,13 @@ Notes: ${j.notes || 'none'}`;
     setQcLoading(false);
   };
 
+  // Auto-refresh pair requests and PC status while QC jobs view is open
+  useEffect(() => {
+    if (currentView !== 'qc' || qcSubView !== 'jobs' || !qcToken) return;
+    const id = setInterval(loadQcData, 15000);
+    return () => clearInterval(id);
+  }, [currentView, qcSubView, qcToken]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const loadQcClips = async (jobId) => {
     setQcLoading(true);
     try {

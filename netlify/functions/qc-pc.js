@@ -357,7 +357,7 @@ exports.handler = async (event) => {
       return err('Pair request already pending for this PC', 409);
     }
 
-    const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
+    const expiresAt = new Date(Date.now() + 60 * 60 * 1000).toISOString();
     const rows = await sbFetch('/rest/v1/pc_commands', {
       method: 'POST',
       body: JSON.stringify({
