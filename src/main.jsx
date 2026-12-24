@@ -1720,6 +1720,7 @@ function EyeconMoments() {
   const [qcBrowsePc, setQcBrowsePc] = useState(null);
   const [qcLoading, setQcLoading] = useState(false);
   const [qcClipEdits, setQcClipEdits] = useState({});
+  const [qcToken, setQcToken] = useState(() => { try { return sessionStorage.getItem('eyecon_qc_token') || ''; } catch(_) { return ''; } });
   const [showRecentPaid, setShowRecentPaid] = useState(false);
   const [paymentSearch, setPaymentSearch] = useState('');
   const [showImportedJobs, setShowImportedJobs] = useState(false);
@@ -2325,6 +2326,19 @@ function EyeconMoments() {
       if (resolvedUser.role !== 'admin' && resolvedUser.role !== 'student') {
         const unread = (resolvedUser.feedback || []).filter(f => !f.acknowledgedAt);
         if (unread.length > 0) setShowFeedbackPopup(true);
+      }
+      // Issue a QC session token while we still have the PIN (admin/manager only)
+      if (resolvedUser.role === 'admin' || resolvedUser.role === 'manager') {
+        fetch('/.netlify/functions/qc-admin?action=login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ username: resolvedUser.username || '', pin: loginPin }),
+        }).then(r => r.json()).then(d => {
+          if (d.token) {
+            setQcToken(d.token);
+            try { sessionStorage.setItem('eyecon_qc_token', d.token); } catch(_) {}
+          }
+        }).catch(() => {});
       }
       setLoginUsername(''); setLoginPin('');
       // Always refresh jobs on login so employees see the latest itinerary sharing
@@ -8789,36 +8803,84 @@ Notes: ${j.notes || 'none'}`;
   const activeTimeEntries = timeEntries.filter(e => !e.clockOut);
   const newInquiries = inquiries.filter(i => i.status === 'new');
 
+  const qcApi = async (action, params = {}, body = null) => {
+    const qs = new URLSearchParams({ action, ...params }).toString();
+    const headers = { 'Content-Type': 'application/json' };
+    if (qcToken) headers['Authorization'] = `Bearer ${qcToken}`;
+    const res = await fetch(`/.netlify/functions/qc-admin?${qs}`, {
+      method: body !== null ? 'POST' : 'GET',
+      headers,
+      ...(body !== null ? { body: JSON.stringify(body) } : {}),
+    });
+    if (res.status === 401) {
+      // Token expired — clear it so user gets prompted on next open
+      setQcToken('');
+      try { sessionStorage.removeItem('eyecon_qc_token'); } catch(_) {}
+      throw new Error('QC session expired — please close and reopen QC Review');
+    }
+    return res.json();
+  };
+
+  const ensureQcToken = async () => {
+    if (qcToken) return qcToken;
+    // Re-authenticate: we need the PIN. Ask user to re-enter.
+    const pin = window.prompt('Enter your admin PIN to open QC Review:');
+    if (!pin) return null;
+    try {
+      const r = await fetch('/.netlify/functions/qc-admin?action=login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: currentUser?.username || '', pin }),
+      });
+      const data = await r.json();
+      if (data.token) {
+        setQcToken(data.token);
+        try { sessionStorage.setItem('eyecon_qc_token', data.token); } catch(_) {}
+        return data.token;
+      }
+    } catch(_) {}
+    return null;
+  };
+
   const loadQcData = async () => {
+    if (!(await ensureQcToken())) return;
     setQcLoading(true);
-    const [jobsRes, pcRes] = await Promise.all([
-      db.from('qc_jobs').select('*').order('created_at', { ascending: false }),
-      db.from('pc_status').select('*'),
-    ]);
-    if (jobsRes.data) setQcJobs(jobsRes.data);
-    if (pcRes.data) setQcPcStatus(pcRes.data);
+    try {
+      const [jobsData, pcData] = await Promise.all([
+        qcApi('jobs'),
+        qcApi('pc_status'),
+      ]);
+      if (jobsData.jobs) setQcJobs(jobsData.jobs);
+      if (pcData.pcs) setQcPcStatus(pcData.pcs);
+    } catch(e) { window.__toast && window.__toast(e.message, 'error'); }
     setQcLoading(false);
   };
 
   const loadQcClips = async (jobId) => {
     setQcLoading(true);
-    const { data } = await db.from('qc_clips').select('*').eq('qc_job_id', jobId).order('order_idx');
-    if (data) setQcClips(data);
+    try {
+      const data = await qcApi('clips', { job_id: jobId });
+      if (data.clips) setQcClips(data.clips);
+    } catch(e) { window.__toast && window.__toast(e.message, 'error'); }
     setQcLoading(false);
   };
 
   const saveQcCorrection = async (clipId, correctedLabel) => {
-    const now = new Date().toISOString();
-    await db.from('qc_clips').update({ corrected_label: correctedLabel, reviewed_at: now, reviewed_by: currentUser?.name || 'admin' }).eq('id', clipId);
-    setQcClips(prev => prev.map(c => c.id === clipId ? { ...c, corrected_label: correctedLabel, reviewed_at: now } : c));
-    const updatedClips = qcClips.map(c => c.id === clipId ? { ...c, reviewed_at: now } : c);
-    const reviewedCount = updatedClips.filter(c => c.reviewed_at).length;
-    if (qcSelectedJob) await db.from('qc_jobs').update({ reviewed_count: reviewedCount }).eq('id', qcSelectedJob.id);
+    if (!qcSelectedJob) return;
+    try {
+      const r = await qcApi('correct', {}, { clip_id: clipId, label: correctedLabel, job_id: qcSelectedJob.id });
+      const now = new Date().toISOString();
+      setQcClips(prev => prev.map(c => c.id === clipId ? { ...c, corrected_label: correctedLabel, reviewed_at: now } : c));
+      if (r.reviewed_count !== undefined)
+        setQcJobs(prev => prev.map(j => j.id === qcSelectedJob.id ? { ...j, reviewed_count: r.reviewed_count } : j));
+    } catch(e) { window.__toast && window.__toast(e.message, 'error'); }
   };
 
   const requestFolderRefresh = async (pcName) => {
-    await db.from('pc_commands').insert({ pc_name: pcName, command: 'list_folders', status: 'pending' });
-    window.__toast(`Refresh requested — ${pcName} will update shortly`, 'info');
+    try {
+      await qcApi('command', {}, { pc_name: pcName, command: 'list_folders' });
+      window.__toast && window.__toast(`Refresh requested — ${pcName} will update shortly`, 'info');
+    } catch(e) { window.__toast && window.__toast(e.message, 'error'); }
   };
 
   const NavBar = () => {
@@ -25538,9 +25600,7 @@ Eyecon Moments
             ) : (
               <div className="space-y-3">
                 {qcClips.map(clip => {
-                  const thumb = clip.thumbnail_path
-                    ? db.storage.from('qc-previews').getPublicUrl(clip.thumbnail_path).data?.publicUrl
-                    : null;
+                  const thumb = clip.thumbnail_url || null;
                   const edited = qcClipEdits[clip.id];
                   const label = edited !== undefined ? edited : (clip.corrected_label || clip.ai_label || '');
                   const isReviewed = !!clip.reviewed_at;
