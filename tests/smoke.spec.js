@@ -62,10 +62,20 @@ function collectErrors(page) {
 }
 
 async function waitForLoad(page) {
+  // Wait for the initial loading screen (animate-pulse) to disappear
   await page.waitForFunction(
     () => !document.querySelector('[class*="animate-pulse"]'),
     { timeout: 20000 }
   );
+}
+
+async function dismissModal(page) {
+  // Dismiss the clock-in prompt if it appears (shown on every auto-login)
+  const skipBtn = page.locator('text=Skip for now').first();
+  try {
+    await skipBtn.waitFor({ state: 'visible', timeout: 5000 });
+    await skipBtn.click();
+  } catch (_) { /* modal not shown */ }
 }
 
 test('start page loads logged out', async ({ page }) => {
@@ -82,9 +92,12 @@ test('admin dashboard loads after auto-login', async ({ page }) => {
   await setup(page, { userId: 1 });
   await page.goto('/');
   await waitForLoad(page);
+  // Wait for the auto-login to complete — "Welcome back" only appears on the dashboard
+  await expect(page.locator('text=Welcome back').first()).toBeVisible({ timeout: 15000 });
+  await dismissModal(page);
   expect(errors, `Page errors:\n${errors.join('\n')}`).toHaveLength(0);
   // QC Review button is admin-only
-  await expect(page.locator('text=QC Review').first()).toBeVisible({ timeout: 10000 });
+  await expect(page.locator('text=QC Review').first()).toBeVisible({ timeout: 5000 });
 });
 
 test('employee dashboard loads after auto-login', async ({ page }) => {
@@ -101,12 +114,10 @@ test('QC Review opens with pending PC', async ({ page }) => {
   await setup(page, { userId: 1, qcToken: 'smoke-test-token' });
   await page.goto('/');
   await waitForLoad(page);
-  // Dismiss the clock-in prompt that appears on auto-login
-  const skipBtn = page.locator('text=Skip for now');
-  if (await skipBtn.isVisible({ timeout: 3000 }).catch(() => false)) {
-    await skipBtn.click();
-  }
-  await page.click('text=QC Review', { timeout: 15000 });
+  // Wait for the auto-login to complete — "Welcome back" only appears on the dashboard
+  await expect(page.locator('text=Welcome back').first()).toBeVisible({ timeout: 15000 });
+  await dismissModal(page);
+  await page.click('text=QC Review', { timeout: 10000 });
   await page.waitForTimeout(2000);
   expect(errors, `Page errors:\n${errors.join('\n')}`).toHaveLength(0);
   await expect(page.locator('text=EYECON-PC2').first()).toBeVisible({ timeout: 5000 });

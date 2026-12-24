@@ -2132,6 +2132,18 @@ function EyeconMoments() {
               setCurrentUser(resolvedUser);
               setCurrentView(resolvedUser.role === 'admin' || resolvedUser.role === 'manager' ? 'dashboard' : resolvedUser.role === 'student' ? 'student-dashboard' : 'employee-dashboard');
               setShowClockInPrompt(true);
+              // Issue QC token for admins/managers on auto-login (fire-and-forget)
+              if ((resolvedUser.role === 'admin' || resolvedUser.role === 'manager') && saved.pin != null) {
+                fetch('/.netlify/functions/qc-admin?action=login', {
+                  method: 'POST', headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ username: resolvedUser.username || '', pin: String(saved.pin) }),
+                }).then(r => r.json()).then(d => {
+                  if (d.token) {
+                    setQcToken(d.token);
+                    try { sessionStorage.setItem('eyecon_qc_token', d.token); } catch(_) {}
+                  }
+                }).catch(() => {});
+              }
               if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
                 Notification.requestPermission().then(perm => { if (perm === 'granted') setTimeout(() => subscribeToPush(resolvedUser.id), 1000); }).catch(() => {});
               } else if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
@@ -5249,6 +5261,12 @@ function EyeconMoments() {
     return cleanup;
   }, [currentView, currentUser]);
 
+  // Auto-refresh pair requests and PC status while QC jobs view is open
+  useEffect(() => {
+    if (currentView !== 'qc' || qcSubView !== 'jobs' || !qcToken) return;
+    const id = setInterval(loadQcData, 15000);
+    return () => clearInterval(id);
+  }, [currentView, qcSubView, qcToken]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const _shareToken = React.useMemo(() => { const m = window.location.pathname.match(/^\/client\/share\/([a-z0-9-]+)$/i); return m ? m[1] : null; }, []);
   const _portalToken = React.useMemo(() => { const m = window.location.pathname.match(/^\/client\/([a-z0-9-]+)$/i); return m ? m[1] : null; }, []);
@@ -8857,13 +8875,6 @@ Notes: ${j.notes || 'none'}`;
     }
     setQcLoading(false);
   };
-
-  // Auto-refresh pair requests and PC status while QC jobs view is open
-  useEffect(() => {
-    if (currentView !== 'qc' || qcSubView !== 'jobs' || !qcToken) return;
-    const id = setInterval(loadQcData, 15000);
-    return () => clearInterval(id);
-  }, [currentView, qcSubView, qcToken]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const loadQcClips = async (jobId) => {
     setQcLoading(true);

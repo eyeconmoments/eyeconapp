@@ -189,9 +189,9 @@ exports.handler = async (event) => {
       return err('Not an admin or manager account', 403);
     }
 
-    // Clear attempts on success (best-effort)
+    // Clear all attempts on success — resets any global lockout caused by wrong-PIN attempts
     if (rateLimitAvailable) {
-      sbFetch(`/rest/v1/qc_login_attempts?username_lc=eq.${encodeURIComponent(usernameLc)}`, {
+      sbFetch('/rest/v1/qc_login_attempts?attempted_at=lte.9999-12-31T23:59:59Z', {
         method: 'DELETE', headers: { Prefer: 'return=minimal' },
       }).catch(() => {});
     }

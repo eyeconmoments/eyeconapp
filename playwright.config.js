@@ -7,6 +7,7 @@ export default defineConfig({
     baseURL: 'http://localhost:4173',
     headless: true,
     launchOptions: {
+      executablePath: '/opt/pw-browsers/chromium_headless_shell-1243/chrome-headless-shell-linux64/chrome-headless-shell',
       args: ['--no-sandbox', '--disable-dev-shm-usage'],
     },
   },
