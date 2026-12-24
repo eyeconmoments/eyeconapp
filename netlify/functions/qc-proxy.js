@@ -25,9 +25,10 @@ const CORS = {
   'Content-Type': 'application/json',
 };
 
-const BLOCKED = ['/api/restart', '/api/update', '/api/mobile'];
+const BLOCKED = ['/api/restart', '/api/update', '/api/mobile', '/api/settings', '/api/voice'];
 const MAX_WAIT_MS = 8000;
 const POLL_INTERVAL_MS = 400;
+const MAX_RESPONSE_BYTES = 5 * 1024 * 1024; // 5 MB — Netlify cap is 6 MB
 
 function sb() {
   const url = (process.env.SUPABASE_URL || '').replace(/\/$/, '');
@@ -105,6 +106,13 @@ exports.handler = async (event) => {
     const row = result[0];
 
     if (row.status === 'done') {
+      // Delete immediately now that it's delivered
+      sbFetch(`/qc_proxy_queue?id=eq.${encodeURIComponent(reqId)}`, { method: 'DELETE', headers: { Prefer: '' } }).catch(() => {});
+
+      const body = row.response_body || '';
+      if (body.length > MAX_RESPONSE_BYTES) {
+        return err('Response too large to proxy', 413);
+      }
       const resHeaders = typeof row.response_headers === 'object' && row.response_headers
         ? row.response_headers
         : {};
@@ -112,7 +120,7 @@ exports.handler = async (event) => {
       return {
         statusCode: row.response_status || 200,
         headers: { 'Access-Control-Allow-Origin': '*', ...resHeaders },
-        body: row.response_body || '',
+        body,
         isBase64Encoded: isBase64,
       };
     }
