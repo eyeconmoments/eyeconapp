@@ -5261,7 +5261,7 @@ function EyeconMoments() {
     return cleanup;
   }, [currentView, currentUser]);
 
-  // Auto-refresh pair requests and PC status while QC jobs view is open
+  // Must be before any early returns (dbLoading, portal) to keep hook count consistent across renders
   useEffect(() => {
     if (currentView !== 'qc' || qcSubView !== 'jobs' || !qcToken) return;
     const id = setInterval(loadQcData, 15000);
@@ -8854,10 +8854,10 @@ Notes: ${j.notes || 'none'}`;
     try {
       token = await ensureQcToken();
     } catch(e) {
-      setQcError(e.message || 'Login failed — check your QC admin PIN.');
+      setQcError(e.message || 'Login failed — sign out and back in to open QC Review.');
       return;
     }
-    if (!token) return; // user cancelled the prompt
+    if (!token) return;
     setQcError('');
     setQcLoading(true);
     try {
