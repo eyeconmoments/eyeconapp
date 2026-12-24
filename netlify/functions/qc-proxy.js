@@ -87,6 +87,15 @@ exports.handler = async (event) => {
 
   const rawPath = (event.queryStringParameters || {}).path || '/';
   const path = normalizePath(rawPath);
+
+  // pick-folder opens a native Windows dialog on the PC's own screen — useless
+  // from a phone. Return the same {ok:false,remote:true} shape the Flask app
+  // would return for a remote caller, so the QC HTML falls back to the inline
+  // subfolder browser automatically.
+  if (path === '/api/pick-folder') {
+    return ok({ ok: false, remote: true, error: 'The folder picker only works at the machine itself. Use Browse to navigate folders from your phone.' });
+  }
+
   if (!ALLOWED_API.test(path)) {
     return err('Not available from phone', 403);
   }
