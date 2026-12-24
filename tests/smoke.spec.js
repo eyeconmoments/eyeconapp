@@ -1,0 +1,113 @@
+import { test, expect } from '@playwright/test';
+
+// Injected before the page script runs — patches fetch so Supabase calls
+// never hit the network (they'd be blocked by the env proxy in CI anyway).
+const FETCH_MOCK_SCRIPT = `
+(function() {
+  const EMPLOYEES = [
+    { id: 1, username: 'Rupon', pin: '1234', name: 'Rupon', role: 'admin', hourlyRate: 25, canBeAssigned: true, phone: '', address: '', emergencyContact: '', emergencyPhone: '' },
+    { id: 3, username: 'Bob',   pin: '3333', name: 'Bob',   role: 'employee', hourlyRate: 20, canBeAssigned: true, phone: '', address: '', emergencyContact: '', emergencyPhone: '' }
+  ];
+  const QC_TOKEN_RESP = JSON.stringify({ token: 'smoke-test-token' });
+  // loadQcData calls qcApi('jobs'), qcApi('pc_status'), qcApi('pair_requests') in parallel
+  // Each call checks jobsData.jobs, pcData.pcs, pairData.pair_requests respectively
+  const mockByAction = {
+    jobs:          JSON.stringify({ jobs: [] }),
+    pc_status:     JSON.stringify({ pcs: [{ name: 'EYECON-PC2', status: 'pending_pair' }] }),
+    pair_requests: JSON.stringify({ pair_requests: [{ id: 'pair1', pc_name: 'EYECON-PC2', code: 'AB1234', created_at: new Date().toISOString() }] }),
+  };
+  const QC_DATA_RESP = JSON.stringify({ jobs: [], pcs: [], pair_requests: [] }); // fallback
+
+  const _fetch = window.fetch.bind(window);
+  window.fetch = function(input, init) {
+    const url = typeof input === 'string' ? input : input.url;
+    // Supabase REST
+    if (url.includes('supabase.co')) {
+      const body = url.includes('/employees') ? JSON.stringify(EMPLOYEES) : '[]';
+      return Promise.resolve(new Response(body, { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    }
+    // Netlify functions
+    if (url.includes('qc-admin')) {
+      if (url.includes('action=login')) {
+        return Promise.resolve(new Response(QC_TOKEN_RESP, { status: 200, headers: { 'Content-Type': 'application/json' } }));
+      }
+      const m = url.match(/action=([a-z_]+)/);
+      const action = m ? m[1] : '';
+      const body = mockByAction[action] || QC_DATA_RESP;
+      return Promise.resolve(new Response(body, { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    }
+    if (url.includes('.netlify/functions/')) {
+      return Promise.resolve(new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    }
+    return _fetch(input, init);
+  };
+})();
+`;
+
+async function setup(page, { userId, qcToken } = {}) {
+  await page.addInitScript(FETCH_MOCK_SCRIPT);
+  if (userId !== undefined || qcToken) {
+    await page.addInitScript(`
+      ${userId !== undefined ? `localStorage.setItem('eyecon_saved_user', '${userId}');` : ''}
+      ${qcToken ? `sessionStorage.setItem('eyecon_qc_token', '${qcToken}');` : ''}
+      window.prompt = () => '1234';
+    `);
+  }
+}
+
+function collectErrors(page) {
+  const errors = [];
+  page.on('pageerror', e => errors.push(e.message));
+  return errors;
+}
+
+async function waitForLoad(page) {
+  await page.waitForFunction(
+    () => !document.querySelector('[class*="animate-pulse"]'),
+    { timeout: 20000 }
+  );
+}
+
+test('start page loads logged out', async ({ page }) => {
+  const errors = collectErrors(page);
+  await setup(page);
+  await page.goto('/');
+  await waitForLoad(page);
+  expect(errors, `Page errors:\n${errors.join('\n')}`).toHaveLength(0);
+  await expect(page.locator('text=Eyecon Moments').first()).toBeVisible();
+});
+
+test('admin dashboard loads after auto-login', async ({ page }) => {
+  const errors = collectErrors(page);
+  await setup(page, { userId: 1 });
+  await page.goto('/');
+  await waitForLoad(page);
+  expect(errors, `Page errors:\n${errors.join('\n')}`).toHaveLength(0);
+  // QC Review button is admin-only
+  await expect(page.locator('text=QC Review').first()).toBeVisible({ timeout: 10000 });
+});
+
+test('employee dashboard loads after auto-login', async ({ page }) => {
+  const errors = collectErrors(page);
+  await setup(page, { userId: 3 });
+  await page.goto('/');
+  await waitForLoad(page);
+  expect(errors, `Page errors:\n${errors.join('\n')}`).toHaveLength(0);
+  await expect(page.locator('text=Bob').first()).toBeVisible({ timeout: 10000 });
+});
+
+test('QC Review opens with pending PC', async ({ page }) => {
+  const errors = collectErrors(page);
+  await setup(page, { userId: 1, qcToken: 'smoke-test-token' });
+  await page.goto('/');
+  await waitForLoad(page);
+  // Dismiss the clock-in prompt that appears on auto-login
+  const skipBtn = page.locator('text=Skip for now');
+  if (await skipBtn.isVisible({ timeout: 3000 }).catch(() => false)) {
+    await skipBtn.click();
+  }
+  await page.click('text=QC Review', { timeout: 15000 });
+  await page.waitForTimeout(2000);
+  expect(errors, `Page errors:\n${errors.join('\n')}`).toHaveLength(0);
+  await expect(page.locator('text=EYECON-PC2').first()).toBeVisible({ timeout: 5000 });
+});
