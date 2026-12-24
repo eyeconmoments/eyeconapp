@@ -324,6 +324,52 @@ exports.handler = async (event) => {
     return ok({ updated: true });
   }
 
+  // ── DELETE EMPLOYEE (admin only) ─────────────────────────────────────────
+  if (action === 'delete-employee') {
+    const authHeader = event.headers['authorization'] || event.headers['Authorization'] || '';
+    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const session = verifyToken(token);
+    if (!session || (session.role !== 'admin' && session.role !== 'manager')) {
+      return err('Admin session required', 403);
+    }
+    const { employeeId } = body;
+    if (!employeeId) return err('employeeId required');
+    if (session.id === employeeId) return err('Cannot delete your own account', 403);
+    try {
+      await sbFetch(`/rest/v1/employees?id=eq.${encodeURIComponent(employeeId)}`, {
+        method: 'DELETE',
+        headers: { Prefer: 'return=minimal' },
+      });
+    } catch (e) {
+      return err(`Failed to delete employee: ${e.message}`, 500);
+    }
+    return ok({ deleted: true });
+  }
+
+  // ── UPDATE PAY RATE (admin only) ──────────────────────────────────────────
+  if (action === 'update-pay-rate') {
+    const authHeader = event.headers['authorization'] || event.headers['Authorization'] || '';
+    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const session = verifyToken(token);
+    if (!session || (session.role !== 'admin' && session.role !== 'manager')) {
+      return err('Admin session required', 403);
+    }
+    const { employeeId, hourlyRate } = body;
+    if (!employeeId || hourlyRate === undefined) return err('employeeId and hourlyRate required');
+    const rate = parseFloat(hourlyRate);
+    if (isNaN(rate) || rate < 0) return err('Invalid hourly rate');
+    try {
+      await sbFetch(`/rest/v1/employees?id=eq.${encodeURIComponent(employeeId)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ hourly_rate: rate }),
+        headers: { Prefer: 'return=minimal' },
+      });
+    } catch (e) {
+      return err(`Failed to update pay rate: ${e.message}`, 500);
+    }
+    return ok({ updated: true });
+  }
+
   // ── CHANGE PIN (self with current PIN, or admin for any employee) ─────────
   if (action === 'change-pin') {
     const authHeader = event.headers['authorization'] || event.headers['Authorization'] || '';

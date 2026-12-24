@@ -3599,8 +3599,12 @@ function EyeconMoments() {
 
   const deleteEmployee = async (employeeId) => {
     if (!window.confirm('Are you sure you want to delete this employee? This cannot be undone.')) return;
-    const { error } = await db.from('employees').delete().eq('id', employeeId);
-    if (error) { alert('Error deleting employee: ' + error.message); return; }
+    const res = await fetch('/.netlify/functions/staff-login?action=delete-employee', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${staffToken}` },
+      body: JSON.stringify({ employeeId }),
+    });
+    if (!res.ok) { const d = await res.json().catch(() => ({})); alert('Error deleting employee: ' + (d.error || res.status)); return; }
     setEmployees(prev => prev.filter(e => e.id !== employeeId));
   };
 
@@ -4044,9 +4048,18 @@ function EyeconMoments() {
   };
 
   const updateEmployeeDetails = async (employeeId, field, value) => {
-    const fieldMap = { hourlyRate: 'hourly_rate', emergencyContact: 'emergency_contact', emergencyPhone: 'emergency_phone', canBeAssigned: 'can_be_assigned' };
-    const dbField = fieldMap[field] || field;
-    await db.from('employees').update({ [dbField]: value }).eq('id', employeeId);
+    if (field === 'hourlyRate') {
+      const res = await fetch('/.netlify/functions/staff-login?action=update-pay-rate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${staffToken}` },
+        body: JSON.stringify({ employeeId, hourlyRate: value }),
+      });
+      if (!res.ok) { const d = await res.json().catch(() => ({})); alert('Error updating pay rate: ' + (d.error || res.status)); return; }
+    } else {
+      const fieldMap = { emergencyContact: 'emergency_contact', emergencyPhone: 'emergency_phone', canBeAssigned: 'can_be_assigned' };
+      const dbField = fieldMap[field] || field;
+      await db.from('employees').update({ [dbField]: value }).eq('id', employeeId);
+    }
     setEmployees(prev => prev.map(emp => emp.id === employeeId ? { ...emp, [field]: value } : emp));
   };
 
