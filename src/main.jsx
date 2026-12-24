@@ -1712,6 +1712,15 @@ function EyeconMoments() {
   const [routeStatus, setRouteStatus] = useState({});
   const [venueAuto, setVenueAuto] = useState({ active: false, dayIdx: null, builderKey: '', suggestions: [], loading: false });
   const [homePanel, setHomePanel] = useState(null);
+  const [qcJobs, setQcJobs] = useState([]);
+  const [qcPcStatus, setQcPcStatus] = useState([]);
+  const [qcSelectedJob, setQcSelectedJob] = useState(null);
+  const [qcClips, setQcClips] = useState([]);
+  const [qcSubView, setQcSubView] = useState('jobs');
+  const [qcBrowsePc, setQcBrowsePc] = useState(null);
+  const [qcLoading, setQcLoading] = useState(false);
+  const [qcClipEdits, setQcClipEdits] = useState({});
+  const [qcToken, setQcToken] = useState(() => { try { return sessionStorage.getItem('eyecon_qc_token') || ''; } catch(_) { return ''; } });
   const [showRecentPaid, setShowRecentPaid] = useState(false);
   const [paymentSearch, setPaymentSearch] = useState('');
   const [showImportedJobs, setShowImportedJobs] = useState(false);
@@ -2317,6 +2326,19 @@ function EyeconMoments() {
       if (resolvedUser.role !== 'admin' && resolvedUser.role !== 'student') {
         const unread = (resolvedUser.feedback || []).filter(f => !f.acknowledgedAt);
         if (unread.length > 0) setShowFeedbackPopup(true);
+      }
+      // Issue a QC session token while we still have the PIN (admin/manager only)
+      if (resolvedUser.role === 'admin' || resolvedUser.role === 'manager') {
+        fetch('/.netlify/functions/qc-admin?action=login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ username: resolvedUser.username || '', pin: loginPin }),
+        }).then(r => r.json()).then(d => {
+          if (d.token) {
+            setQcToken(d.token);
+            try { sessionStorage.setItem('eyecon_qc_token', d.token); } catch(_) {}
+          }
+        }).catch(() => {});
       }
       setLoginUsername(''); setLoginPin('');
       // Always refresh jobs on login so employees see the latest itinerary sharing
@@ -8781,6 +8803,86 @@ Notes: ${j.notes || 'none'}`;
   const activeTimeEntries = timeEntries.filter(e => !e.clockOut);
   const newInquiries = inquiries.filter(i => i.status === 'new');
 
+  const qcApi = async (action, params = {}, body = null) => {
+    const qs = new URLSearchParams({ action, ...params }).toString();
+    const headers = { 'Content-Type': 'application/json' };
+    if (qcToken) headers['Authorization'] = `Bearer ${qcToken}`;
+    const res = await fetch(`/.netlify/functions/qc-admin?${qs}`, {
+      method: body !== null ? 'POST' : 'GET',
+      headers,
+      ...(body !== null ? { body: JSON.stringify(body) } : {}),
+    });
+    if (res.status === 401) {
+      // Token expired — clear it so user gets prompted on next open
+      setQcToken('');
+      try { sessionStorage.removeItem('eyecon_qc_token'); } catch(_) {}
+      throw new Error('QC session expired — please close and reopen QC Review');
+    }
+    return res.json();
+  };
+
+  const ensureQcToken = async () => {
+    if (qcToken) return qcToken;
+    // Re-authenticate: we need the PIN. Ask user to re-enter.
+    const pin = window.prompt('Enter your admin PIN to open QC Review:');
+    if (!pin) return null;
+    try {
+      const r = await fetch('/.netlify/functions/qc-admin?action=login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: currentUser?.username || '', pin }),
+      });
+      const data = await r.json();
+      if (data.token) {
+        setQcToken(data.token);
+        try { sessionStorage.setItem('eyecon_qc_token', data.token); } catch(_) {}
+        return data.token;
+      }
+    } catch(_) {}
+    return null;
+  };
+
+  const loadQcData = async () => {
+    if (!(await ensureQcToken())) return;
+    setQcLoading(true);
+    try {
+      const [jobsData, pcData] = await Promise.all([
+        qcApi('jobs'),
+        qcApi('pc_status'),
+      ]);
+      if (jobsData.jobs) setQcJobs(jobsData.jobs);
+      if (pcData.pcs) setQcPcStatus(pcData.pcs);
+    } catch(e) { window.__toast && window.__toast(e.message, 'error'); }
+    setQcLoading(false);
+  };
+
+  const loadQcClips = async (jobId) => {
+    setQcLoading(true);
+    try {
+      const data = await qcApi('clips', { job_id: jobId });
+      if (data.clips) setQcClips(data.clips);
+    } catch(e) { window.__toast && window.__toast(e.message, 'error'); }
+    setQcLoading(false);
+  };
+
+  const saveQcCorrection = async (clipId, correctedLabel) => {
+    if (!qcSelectedJob) return;
+    try {
+      const r = await qcApi('correct', {}, { clip_id: clipId, label: correctedLabel, job_id: qcSelectedJob.id });
+      const now = new Date().toISOString();
+      setQcClips(prev => prev.map(c => c.id === clipId ? { ...c, corrected_label: correctedLabel, reviewed_at: now } : c));
+      if (r.reviewed_count !== undefined)
+        setQcJobs(prev => prev.map(j => j.id === qcSelectedJob.id ? { ...j, reviewed_count: r.reviewed_count } : j));
+    } catch(e) { window.__toast && window.__toast(e.message, 'error'); }
+  };
+
+  const requestFolderRefresh = async (pcName) => {
+    try {
+      await qcApi('command', {}, { pc_name: pcName, command: 'list_folders' });
+      window.__toast && window.__toast(`Refresh requested — ${pcName} will update shortly`, 'info');
+    } catch(e) { window.__toast && window.__toast(e.message, 'error'); }
+  };
+
   const NavBar = () => {
     const isNavAdmin = currentUser?.role === 'admin' || currentUser?.role === 'manager';
     const adminTabs = [
@@ -8800,6 +8902,7 @@ Notes: ${j.notes || 'none'}`;
       { key: 'checklist',  label: 'Gear ✓' },
       { key: 'log',        label: 'Log' },
       { key: 'student-logs', label: 'Student Logs' },
+      { key: 'qc',           label: 'QC' },
     ];
     const employeeTabs = [
       { key: 'employee-dashboard', label: 'My Jobs' },
@@ -10485,6 +10588,16 @@ Notes: ${j.notes || 'none'}`;
                     </button>
                   );
                 })()}
+                <button
+                  onClick={() => { setCurrentView('qc'); setQcSubView('jobs'); loadQcData(); }}
+                  className="col-span-2 rounded-xl p-3 text-left transition-all flex items-center justify-between"
+                  style={{background:'rgba(96,165,250,0.06)',border:'1px solid rgba(96,165,250,0.2)'}}>
+                  <div>
+                    <p className="text-xs font-bold uppercase tracking-wider mb-0.5" style={{color:'#60a5fa'}}>QC Review</p>
+                    <p className="text-xs leading-tight" style={{color:'rgba(255,255,255,0.3)'}}>Review clips on your phone</p>
+                  </div>
+                  <span className="text-2xl">🎬</span>
+                </button>
               </div>
             );
           })()}
@@ -25455,6 +25568,237 @@ Eyecon Moments
                   </p>
                 </div>
               ))}
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  if (currentView === 'qc' && (currentUser?.role === 'admin' || currentUser?.role === 'manager')) {
+    const isOnline = (pc) => pc.last_seen_at && (Date.now() - new Date(pc.last_seen_at).getTime()) < 2 * 60 * 1000;
+
+    if (qcSubView === 'clips' && qcSelectedJob) {
+      const job = qcSelectedJob;
+      const reviewedCount = qcClips.filter(c => c.reviewed_at).length;
+      return (
+        <div className="min-h-screen" style={{background:'#111827'}}>
+          <NavBar />
+          <div className="p-4 space-y-4">
+            <div className="flex items-center gap-3 mb-2">
+              <button onClick={() => { setQcSubView('jobs'); setQcSelectedJob(null); setQcClips([]); setQcClipEdits({}); }}
+                className="p-2 rounded-lg text-lg" style={{background:'rgba(255,255,255,0.08)', color:'rgba(255,255,255,0.7)'}}>←</button>
+              <div className="min-w-0 flex-1">
+                <h2 className="font-bold text-lg leading-none truncate" style={{color:'var(--gold)'}}>{job.job_name}</h2>
+                <p className="text-xs mt-0.5" style={{color:'rgba(255,255,255,0.4)'}}>{job.pc_name} · {reviewedCount}/{qcClips.length} reviewed</p>
+              </div>
+              {reviewedCount > 0 && (
+                <button
+                  onClick={async () => {
+                    try {
+                      await qcApi('command', {}, { pc_name: job.pc_name, command: 'sync_corrections', payload: { job_id: job.id, folder: job.footage_path || '' } });
+                      window.dispatchEvent(new CustomEvent('eyecon-toast', { detail: { msg: 'Sync queued for PC', type: 'success' } }));
+                    } catch {}
+                  }}
+                  className="px-2 py-1.5 rounded-lg text-xs font-semibold flex-shrink-0"
+                  style={{background:'rgba(96,165,250,0.15)', color:'#60a5fa', border:'1px solid rgba(96,165,250,0.2)'}}>
+                  Sync→PC
+                </button>
+              )}
+            </div>
+            {qcLoading ? (
+              <p className="text-center py-8" style={{color:'rgba(255,255,255,0.4)'}}>Loading clips…</p>
+            ) : qcClips.length === 0 ? (
+              <p className="text-center py-8" style={{color:'rgba(255,255,255,0.4)'}}>No clips uploaded yet</p>
+            ) : (
+              <div className="space-y-3">
+                {qcClips.map(clip => {
+                  const thumb = clip.thumbnail_url || null;
+                  const edited = qcClipEdits[clip.id];
+                  const label = edited !== undefined ? edited : (clip.corrected_label || clip.ai_label || '');
+                  const isReviewed = !!clip.reviewed_at;
+                  return (
+                    <div key={clip.id} className="rounded-xl overflow-hidden"
+                      style={{background:'rgba(255,255,255,0.05)', border:`1px solid ${isReviewed ? 'rgba(74,222,128,0.3)' : 'rgba(255,255,255,0.08)'}`}}>
+                      <div className="flex gap-3 p-3">
+                        <div className="w-20 h-14 rounded-lg flex-shrink-0 overflow-hidden" style={{background:'#000'}}>
+                          {thumb ? (
+                            <img src={thumb} alt="" className="w-full h-full object-cover"
+                              onError={e => { e.currentTarget.style.display='none'; e.currentTarget.nextSibling.style.display='flex'; }}
+                            />
+                          ) : null}
+                          <div className="w-full h-full items-center justify-center" style={{display: thumb ? 'none' : 'flex', color:'rgba(255,255,255,0.15)', fontSize:11}}>no preview</div>
+                        </div>
+                        <div className="flex-1 min-w-0">
+                          <p className="text-xs font-semibold truncate mb-0.5" style={{color:'rgba(255,255,255,0.4)'}}>{clip.section || '—'}</p>
+                          <p className="text-sm font-medium truncate mb-2" style={{color:'rgba(255,255,255,0.8)'}}>{clip.clip_name}</p>
+                          <div className="flex gap-2 items-center">
+                            <input
+                              value={label}
+                              onChange={e => setQcClipEdits(prev => ({...prev, [clip.id]: e.target.value}))}
+                              placeholder="Label…"
+                              className="flex-1 rounded-lg px-2 py-1 text-sm"
+                              style={{background:'rgba(255,255,255,0.08)', color:'white', border:'1px solid rgba(255,255,255,0.1)', minWidth:0}}
+                            />
+                            <button
+                              onClick={async () => {
+                                const finalLabel = qcClipEdits[clip.id] !== undefined ? qcClipEdits[clip.id] : (clip.corrected_label || clip.ai_label || '');
+                                await saveQcCorrection(clip.id, finalLabel);
+                                setQcClipEdits(prev => { const n = {...prev}; delete n[clip.id]; return n; });
+                              }}
+                              className="px-3 py-1 rounded-lg text-sm font-semibold flex-shrink-0"
+                              style={{background: isReviewed ? 'rgba(74,222,128,0.2)' : 'rgba(193,167,106,0.2)', color: isReviewed ? '#4ade80' : 'var(--gold)'}}>
+                              {isReviewed ? '✓' : 'Save'}
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+      );
+    }
+
+    if (qcSubView === 'browse' && qcBrowsePc) {
+      const pc = qcPcStatus.find(p => p.pc_name === qcBrowsePc);
+      const tree = pc?.folder_tree || {};
+      const renderTree = (node, depth = 0) => {
+        if (!node || typeof node !== 'object') return null;
+        return Object.entries(node).map(([name, children]) => (
+          <div key={name} style={{paddingLeft: depth * 14}}>
+            <div className="flex items-center gap-2 py-1.5" style={{borderBottom:'1px solid rgba(255,255,255,0.04)'}}>
+              <span style={{color:'rgba(193,167,106,0.6)', fontSize:12}}>📁</span>
+              <span className="text-sm" style={{color:'rgba(255,255,255,0.75)'}}>{name}</span>
+            </div>
+            {children && typeof children === 'object' && Object.keys(children).length > 0 && renderTree(children, depth + 1)}
+          </div>
+        ));
+      };
+      return (
+        <div className="min-h-screen" style={{background:'#111827'}}>
+          <NavBar />
+          <div className="p-4 space-y-4">
+            <div className="flex items-center gap-3">
+              <button onClick={() => { setQcSubView('jobs'); setQcBrowsePc(null); }}
+                className="p-2 rounded-lg text-lg" style={{background:'rgba(255,255,255,0.08)', color:'rgba(255,255,255,0.7)'}}>←</button>
+              <div className="flex-1 min-w-0">
+                <h2 className="font-bold text-lg leading-none" style={{color:'var(--gold)'}}>{qcBrowsePc}</h2>
+                <p className="text-xs mt-0.5" style={{color:'rgba(255,255,255,0.4)'}}>
+                  {pc?.last_seen_at ? `Updated ${new Date(pc.last_seen_at).toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit'})}` : 'No data yet'}
+                </p>
+              </div>
+              <button onClick={() => requestFolderRefresh(qcBrowsePc)}
+                className="px-3 py-1.5 rounded-lg text-sm font-semibold flex-shrink-0"
+                style={{background:'rgba(96,165,250,0.15)', color:'#60a5fa', border:'1px solid rgba(96,165,250,0.3)'}}>
+                Refresh
+              </button>
+            </div>
+            {Object.keys(tree).length === 0 ? (
+              <div className="text-center py-10">
+                <p className="mb-3" style={{color:'rgba(255,255,255,0.4)'}}>No folder data yet</p>
+                <button onClick={() => requestFolderRefresh(qcBrowsePc)}
+                  className="px-4 py-2 rounded-lg font-semibold text-sm"
+                  style={{background:'rgba(96,165,250,0.15)', color:'#60a5fa'}}>
+                  Request refresh from PC
+                </button>
+              </div>
+            ) : (
+              <div className="rounded-xl overflow-hidden p-3" style={{background:'rgba(255,255,255,0.03)', border:'1px solid rgba(255,255,255,0.08)'}}>
+                {renderTree(tree)}
+              </div>
+            )}
+          </div>
+        </div>
+      );
+    }
+
+    return (
+      <div className="min-h-screen" style={{background:'#111827'}}>
+        <NavBar />
+        <div className="p-4 space-y-4">
+          <div className="flex items-center justify-between">
+            <h2 className="font-bold text-xl" style={{color:'var(--gold)'}}>QC Review</h2>
+            <button onClick={loadQcData} className="p-2 rounded-lg text-sm"
+              style={{background:'rgba(255,255,255,0.08)', color:'rgba(255,255,255,0.5)'}}>🔄</button>
+          </div>
+
+          {qcPcStatus.length > 0 && (
+            <div className="rounded-xl p-3 space-y-2.5" style={{background:'rgba(255,255,255,0.04)', border:'1px solid rgba(255,255,255,0.08)'}}>
+              <p className="text-xs font-bold uppercase tracking-wider" style={{color:'rgba(255,255,255,0.3)'}}>PCs</p>
+              {qcPcStatus.map(pc => {
+                const online = isOnline(pc);
+                return (
+                  <div key={pc.pc_name} className="flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <span style={{width:8,height:8,borderRadius:'50%',background:online?'#4ade80':'#6b7280',display:'inline-block'}} />
+                      <span className="text-sm font-medium" style={{color:'rgba(255,255,255,0.8)'}}>{pc.pc_name}</span>
+                      <span className="text-xs" style={{color:'rgba(255,255,255,0.3)'}}>{online?'Online':'Offline'}</span>
+                    </div>
+                    <button onClick={() => { setQcBrowsePc(pc.pc_name); setQcSubView('browse'); }}
+                      className="text-xs px-2 py-1 rounded"
+                      style={{background:'rgba(255,255,255,0.08)', color:'rgba(255,255,255,0.5)'}}>
+                      Browse folders
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {qcLoading ? (
+            <p className="text-center py-8" style={{color:'rgba(255,255,255,0.4)'}}>Loading…</p>
+          ) : qcJobs.length === 0 ? (
+            <div className="text-center py-12">
+              <p className="text-4xl mb-3">🎬</p>
+              <p className="font-semibold mb-1" style={{color:'rgba(255,255,255,0.6)'}}>No jobs uploaded yet</p>
+              <p className="text-sm" style={{color:'rgba(255,255,255,0.3)'}}>Process a job in the QC app on your PC to see it here</p>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {qcJobs.map(job => {
+                const pct = job.clip_count > 0 ? Math.round((job.reviewed_count / job.clip_count) * 100) : 0;
+                const done = job.clip_count > 0 && job.reviewed_count >= job.clip_count;
+                return (
+                  <div key={job.id} className="relative">
+                    <button
+                      onClick={async () => { setQcSelectedJob(job); setQcSubView('clips'); await loadQcClips(job.id); }}
+                      className="w-full text-left rounded-xl p-4"
+                      style={{background:'rgba(255,255,255,0.05)', border:`1px solid ${done?'rgba(74,222,128,0.25)':'rgba(255,255,255,0.08)'}`}}>
+                      <div className="flex justify-between items-start mb-2">
+                        <div className="min-w-0 flex-1 mr-3">
+                          <p className="font-semibold truncate pr-6" style={{color:'white'}}>{job.job_name}</p>
+                          <p className="text-xs mt-0.5" style={{color:'rgba(255,255,255,0.4)'}}>{job.pc_name} · {job.clip_count} clips</p>
+                        </div>
+                        <span className="text-xs px-2 py-0.5 rounded-full font-semibold flex-shrink-0"
+                          style={{background:done?'rgba(74,222,128,0.15)':'rgba(193,167,106,0.15)', color:done?'#4ade80':'var(--gold)'}}>
+                          {done ? 'Done' : job.clip_count > 0 ? `${pct}%` : 'Ready'}
+                        </span>
+                      </div>
+                      {!done && job.clip_count > 0 && (
+                        <div className="w-full h-1 rounded-full" style={{background:'rgba(255,255,255,0.08)'}}>
+                          <div className="h-1 rounded-full" style={{width:`${pct}%`, background:'var(--gold)'}} />
+                        </div>
+                      )}
+                    </button>
+                    <button
+                      onClick={async (e) => {
+                        e.stopPropagation();
+                        if (!window.confirm(`Delete "${job.job_name}" and all its previews?`)) return;
+                        try {
+                          await qcApi('delete', {}, { job_id: job.id });
+                          setQcJobs(prev => prev.filter(j => j.id !== job.id));
+                        } catch {}
+                      }}
+                      className="absolute top-3 right-3 p-1 rounded"
+                      style={{color:'rgba(255,255,255,0.2)', fontSize:14, background:'transparent', zIndex:1}}
+                      title="Delete job">🗑</button>
+                  </div>
+                );
+              })}
             </div>
           )}
         </div>
