@@ -25764,10 +25764,14 @@ Eyecon Moments
                       <span className="text-xs" style={{color:'rgba(255,255,255,0.3)'}}>{online?'Online':'Offline'}</span>
                     </div>
                     <div className="flex items-center gap-2">
-                      <button onClick={() => { setQcBrowsePc(pc.pc_name); setQcSubView('browse'); }}
-                        className="text-xs px-2 py-1 rounded"
-                        style={{background:'rgba(255,255,255,0.08)', color:'rgba(255,255,255,0.5)'}}>
-                        Browse folders
+                      <button onClick={() => {
+                        sessionStorage.setItem('eyecon_qc_proxy_token', qcToken);
+                        sessionStorage.setItem('eyecon_qc_proxy_pc', pc.pc_name);
+                        window.location.href = '/qc/';
+                      }}
+                        className="text-xs px-2 py-1 rounded font-semibold"
+                        style={{background: online ? 'rgba(193,167,106,0.2)' : 'rgba(255,255,255,0.06)', color: online ? 'var(--gold)' : 'rgba(255,255,255,0.3)'}}>
+                        Open App
                       </button>
                       <button onClick={async () => {
                         if (!window.confirm(`Remove ${pc.pc_name}? It will need to re-pair.`)) return;
