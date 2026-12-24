@@ -204,6 +204,10 @@ exports.handler = async (event) => {
     const { name, pin } = body;
     if (!name || !pin) return err('name and pin required');
 
+    const nameLc = name.toLowerCase().trim();
+    const attempts = await checkRateLimit(`__name__${nameLc}`);
+    if (attempts === Infinity) return err('Too many attempts — wait 10 minutes', 429);
+
     let rows;
     try {
       rows = await sbFetch(
@@ -214,9 +218,10 @@ exports.handler = async (event) => {
     }
 
     const row = Array.isArray(rows)
-      ? rows.find(r => r.name?.toLowerCase() === name.toLowerCase().trim() && r.pin === String(pin))
+      ? rows.find(r => r.name?.toLowerCase() === nameLc && r.pin === String(pin))
       : null;
     if (!row) {
+      await recordFailure(`__name__${nameLc}`);
       return err('Invalid credentials', 401);
     }
 
@@ -315,6 +320,90 @@ exports.handler = async (event) => {
       });
     } catch (e) {
       return err(`Failed to update role: ${e.message}`, 500);
+    }
+    return ok({ updated: true });
+  }
+
+  // ── DELETE EMPLOYEE (admin only) ─────────────────────────────────────────
+  if (action === 'delete-employee') {
+    const authHeader = event.headers['authorization'] || event.headers['Authorization'] || '';
+    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const session = verifyToken(token);
+    if (!session || (session.role !== 'admin' && session.role !== 'manager')) {
+      return err('Admin session required', 403);
+    }
+    const { employeeId } = body;
+    if (!employeeId) return err('employeeId required');
+    if (session.id === employeeId) return err('Cannot delete your own account', 403);
+    try {
+      await sbFetch(`/rest/v1/employees?id=eq.${encodeURIComponent(employeeId)}`, {
+        method: 'DELETE',
+        headers: { Prefer: 'return=minimal' },
+      });
+    } catch (e) {
+      return err(`Failed to delete employee: ${e.message}`, 500);
+    }
+    return ok({ deleted: true });
+  }
+
+  // ── UPDATE PAY RATE (admin only) ──────────────────────────────────────────
+  if (action === 'update-pay-rate') {
+    const authHeader = event.headers['authorization'] || event.headers['Authorization'] || '';
+    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const session = verifyToken(token);
+    if (!session || (session.role !== 'admin' && session.role !== 'manager')) {
+      return err('Admin session required', 403);
+    }
+    const { employeeId, hourlyRate } = body;
+    if (!employeeId || hourlyRate === undefined) return err('employeeId and hourlyRate required');
+    const rate = parseFloat(hourlyRate);
+    if (isNaN(rate) || rate < 0) return err('Invalid hourly rate');
+    try {
+      await sbFetch(`/rest/v1/employees?id=eq.${encodeURIComponent(employeeId)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ hourly_rate: rate }),
+        headers: { Prefer: 'return=minimal' },
+      });
+    } catch (e) {
+      return err(`Failed to update pay rate: ${e.message}`, 500);
+    }
+    return ok({ updated: true });
+  }
+
+  // ── CHANGE PIN (self with current PIN, or admin for any employee) ─────────
+  if (action === 'change-pin') {
+    const authHeader = event.headers['authorization'] || event.headers['Authorization'] || '';
+    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const session = verifyToken(token);
+    if (!session) return err('Valid session required', 403);
+
+    const { currentPin, newPin, targetEmployeeId } = body;
+    if (!newPin || !/^\d{4,8}$/.test(newPin)) return err('New PIN must be 4–8 digits');
+
+    const isAdmin = session.role === 'admin' || session.role === 'manager';
+    const empId = isAdmin && targetEmployeeId ? targetEmployeeId : session.id;
+
+    // Non-admins must provide their current PIN
+    if (!isAdmin || empId === session.id) {
+      if (!currentPin) return err('Current PIN required');
+      let rows;
+      try {
+        rows = await sbFetch(`/rest/v1/employees?id=eq.${encodeURIComponent(empId)}&select=pin`);
+      } catch (e) {
+        return err(`PIN check failed: ${e.message}`, 500);
+      }
+      const row = Array.isArray(rows) ? rows[0] : null;
+      if (!row || row.pin !== String(currentPin)) return err('Current PIN is incorrect', 401);
+    }
+
+    try {
+      await sbFetch(`/rest/v1/employees?id=eq.${encodeURIComponent(empId)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ pin: String(newPin) }),
+        headers: { Prefer: 'return=minimal' },
+      });
+    } catch (e) {
+      return err(`Failed to update PIN: ${e.message}`, 500);
     }
     return ok({ updated: true });
   }
