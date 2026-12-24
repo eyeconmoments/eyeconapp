@@ -701,6 +701,7 @@
     <!-- Same fallback as the Footage card: the native dialog opens on the
          screen of the machine running the app, so it's no use from a phone. -->
     <div class="row hide" id="s0fallback" style="margin-top:8px">
+      <button class="ghost" onclick="s0ShowDrives()">Drives</button>
       <button class="ghost" onclick="s0Browse()">List subfolders</button>
       <button class="ghost" onclick="s0Up()">Up one level</button>
     </div>
@@ -786,6 +787,7 @@
     <!-- Fallback only. The native dialog can't work from a phone or another PC,
          since it opens on the screen of the machine running the app. -->
     <div class="row hide" id="fallbackNav" style="margin-top:8px">
+      <button class="ghost" onclick="showDrives()">Drives</button>
       <button class="ghost" onclick="browse()">List subfolders</button>
       <button class="ghost" onclick="up()">Up one level</button>
     </div>
@@ -2479,7 +2481,7 @@ async function pickFolder(){
     if(r.remote) document.getElementById('fallbackNav').className = 'row';
     b.className='';
     b.innerHTML = `<div class="note${r.remote?'':' warn'}">${r.error}</div>`;
-    if(r.remote) browse();
+    if(r.remote) showDrives();
     return;
   }
   document.getElementById('folder').value = r.path;
@@ -2511,11 +2513,26 @@ async function s0Pick(){
     if(r.remote) document.getElementById('s0fallback').className = 'row';
     const b = document.getElementById('s0browser');
     b.className=''; b.innerHTML = `<div class="note">${esc(r.error)}</div>`;
-    if(r.remote) s0Browse();
+    if(r.remote) s0ShowDrives();
     return;
   }
   document.getElementById('s0folder').value = r.path;
   s0Scan();
+}
+
+async function s0ShowDrives(){
+  const b = document.getElementById('s0browser');
+  b.className=''; b.innerHTML='<div class="note">Loading drives…</div>';
+  try{
+    const r = await s0Post('/api/drives',{});
+    if(!r.ok){ b.innerHTML=`<div class="note warn">${esc(r.error||'Could not list drives.')}</div>`; return; }
+    b.innerHTML = '<div class="sec">' + r.drives.map(d=>
+      `<span style="cursor:pointer" onclick="s0IntoRoot('${jsq(d.path)}')">${esc(d.letter)}:\\</span>`
+    ).join('') + '</div>';
+  }catch(e){ b.innerHTML=`<div class="note warn">Could not reach PC.</div>`; }
+}
+function s0IntoRoot(path){
+  document.getElementById('s0folder').value = path; s0Browse();
 }
 
 async function s0Browse(){
@@ -2915,6 +2932,22 @@ async function removeSection(nm){
   SECTIONS = r.sections; ALL_SECTIONS = r.sections;
   loadSections();
   if(GRID) renderGrid();
+}
+
+async function showDrives(){
+  const b = document.getElementById('browser');
+  b.className=''; b.innerHTML='<div class="note">Loading drives…</div>';
+  try{
+    const r = await (await fetch('/api/drives',{method:'POST',
+      headers:{'Content-Type':'application/json'},body:'{}'})).json();
+    if(!r.ok){ b.innerHTML=`<div class="note warn">${esc(r.error||'Could not list drives.')}</div>`; return; }
+    b.innerHTML = '<div class="sec">' + r.drives.map(d=>
+      `<span style="cursor:pointer" onclick="intoRoot('${jsq(d.path)}')">${esc(d.letter)}:\\</span>`
+    ).join('') + '</div>';
+  }catch(e){ b.innerHTML=`<div class="note warn">Could not reach PC.</div>`; }
+}
+function intoRoot(path){
+  document.getElementById('folder').value = path; browse();
 }
 
 async function browse(){
