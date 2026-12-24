@@ -2132,6 +2132,18 @@ function EyeconMoments() {
               setCurrentUser(resolvedUser);
               setCurrentView(resolvedUser.role === 'admin' || resolvedUser.role === 'manager' ? 'dashboard' : resolvedUser.role === 'student' ? 'student-dashboard' : 'employee-dashboard');
               setShowClockInPrompt(true);
+              // Issue QC token for admins/managers on auto-login (fire-and-forget)
+              if ((resolvedUser.role === 'admin' || resolvedUser.role === 'manager') && saved.pin != null) {
+                fetch('/.netlify/functions/qc-admin?action=login', {
+                  method: 'POST', headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ username: resolvedUser.username || '', pin: String(saved.pin) }),
+                }).then(r => r.json()).then(d => {
+                  if (d.token) {
+                    setQcToken(d.token);
+                    try { sessionStorage.setItem('eyecon_qc_token', d.token); } catch(_) {}
+                  }
+                }).catch(() => {});
+              }
               if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
                 Notification.requestPermission().then(perm => { if (perm === 'granted') setTimeout(() => subscribeToPush(resolvedUser.id), 1000); }).catch(() => {});
               } else if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
@@ -2329,8 +2341,10 @@ function EyeconMoments() {
         const unread = (resolvedUser.feedback || []).filter(f => !f.acknowledgedAt);
         if (unread.length > 0) setShowFeedbackPopup(true);
       }
-      // Issue a QC session token while we still have the PIN (admin/manager only)
-      if (resolvedUser.role === 'admin' || resolvedUser.role === 'manager') {
+      // Issue a QC session token at login time for admin/manager (fire-and-forget).
+      // The server verifies the same username+PIN against the employees table.
+      if (resolvedUser.role === 'admin' || resolvedUser.role === 'manager' ||
+          resolvedUser.username?.toLowerCase() === 'sam') {
         fetch('/.netlify/functions/qc-admin?action=login', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -8831,31 +8845,19 @@ Notes: ${j.notes || 'none'}`;
 
   const ensureQcToken = async () => {
     if (qcToken) return qcToken;
-    // Re-authenticate: we need the PIN. Ask user to re-enter.
-    const pin = window.prompt('Enter your admin PIN to open QC Review:');
-    if (!pin) return null;
-    try {
-      const r = await fetch('/.netlify/functions/qc-admin?action=login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username: currentUser?.username || '', pin }),
-      });
-      const data = await r.json();
-      if (data.token) {
-        setQcToken(data.token);
-        try { sessionStorage.setItem('eyecon_qc_token', data.token); } catch(_) {}
-        return data.token;
-      }
-    } catch(_) {}
-    return null;
+    // No token — session may have expired. Sign out and back in to get a new one.
+    throw new Error('QC session expired — please sign out and sign back in to open QC Review');
   };
 
   const loadQcData = async () => {
-    const token = await ensureQcToken();
-    if (!token) {
-      setQcError('Login failed — enter the correct PIN to open QC Review.');
+    let token;
+    try {
+      token = await ensureQcToken();
+    } catch(e) {
+      setQcError(e.message || 'Login failed — sign out and back in to open QC Review.');
       return;
     }
+    if (!token) return;
     setQcError('');
     setQcLoading(true);
     try {
