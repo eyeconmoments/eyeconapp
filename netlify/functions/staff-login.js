@@ -25,6 +25,13 @@
 'use strict';
 const crypto = require('crypto');
 
+// Returns true only when p is a non-empty string/number of digits.
+// Number(null), Number(''), Number(' ') are all 0, so we must reject them
+// before any Number() comparison to prevent a blank pin matching a "0" PIN.
+function isNumericPin(p) {
+  return p != null && /^\d+$/.test(String(p).trim());
+}
+
 const CORS = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'Content-Type, Authorization',
@@ -161,6 +168,7 @@ exports.handler = async (event) => {
   if (action === 'login') {
     const { username, pin } = body;
     if (!username || !pin) return err('username and pin required');
+    if (!isNumericPin(pin)) return err('Invalid credentials', 401);
     if (/[%_\\]/.test(username)) return err('Invalid credentials', 401);
 
     const usernameLc = username.toLowerCase().trim();
@@ -177,7 +185,7 @@ exports.handler = async (event) => {
     }
 
     const row = Array.isArray(rows) ? rows.find(r => r.username?.toLowerCase() === usernameLc) : null;
-    if (!row || Number(row.pin) !== Number(pin)) {
+    if (!row || !isNumericPin(row.pin) || Number(row.pin) !== Number(pin)) {
       await recordFailure(usernameLc);
       return err('Invalid credentials', 401);
     }
@@ -203,6 +211,7 @@ exports.handler = async (event) => {
   if (action === 'login-by-name') {
     const { name, pin } = body;
     if (!name || !pin) return err('name and pin required');
+    if (!isNumericPin(pin)) return err('Invalid credentials', 401);
 
     const nameLc = name.toLowerCase().trim();
     const attempts = await checkRateLimit(`__name__${nameLc}`);
@@ -218,7 +227,7 @@ exports.handler = async (event) => {
     }
 
     const row = Array.isArray(rows)
-      ? rows.find(r => r.name?.toLowerCase() === nameLc && Number(r.pin) === Number(pin))
+      ? rows.find(r => r.name?.toLowerCase() === nameLc && isNumericPin(r.pin) && Number(r.pin) === Number(pin))
       : null;
     if (!row) {
       await recordFailure(`__name__${nameLc}`);
@@ -385,7 +394,7 @@ exports.handler = async (event) => {
 
     // Non-admins must provide their current PIN
     if (!isAdmin || empId === session.id) {
-      if (!currentPin) return err('Current PIN required');
+      if (!isNumericPin(currentPin)) return err('Current PIN required');
       let rows;
       try {
         rows = await sbFetch(`/rest/v1/employees?id=eq.${encodeURIComponent(empId)}&select=pin`);
@@ -393,7 +402,7 @@ exports.handler = async (event) => {
         return err(`PIN check failed: ${e.message}`, 500);
       }
       const row = Array.isArray(rows) ? rows[0] : null;
-      if (!row || Number(row.pin) !== Number(currentPin)) return err('Current PIN is incorrect', 401);
+      if (!row || !isNumericPin(row.pin) || Number(row.pin) !== Number(currentPin)) return err('Current PIN is incorrect', 401);
     }
 
     try {
