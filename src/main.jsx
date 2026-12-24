@@ -20644,7 +20644,13 @@ Eyecon Moments
             <button onClick={async () => {
               const sam = employees.find(e => e.username?.toLowerCase() === 'sam');
               if (!sam) return;
-              await db.from('employees').update({ role: 'admin' }).eq('id', sam.id);
+              if (!staffToken) { alert('Please log out and log back in to change roles.'); return; }
+              const r = await fetch('/.netlify/functions/staff-login?action=update-role', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${staffToken}` },
+                body: JSON.stringify({ employeeId: sam.id, role: 'admin' }),
+              });
+              if (!r.ok) { alert('Could not update role.'); return; }
               setEmployees(prev => prev.map(e => e.id === sam.id ? { ...e, role: 'admin' } : e));
               alert('Sam\'s role updated to admin. She will get full access on next login.');
             }} className="w-full py-3 bg-yellow-500 text-white rounded-lg font-semibold hover:bg-yellow-600">
@@ -20753,7 +20759,13 @@ Eyecon Moments
                       <div className="flex gap-1 mt-1">
                         {['employee','manager','admin'].map(r => (
                           <button key={r} onClick={async () => {
-                            await db.from('employees').update({ role: r }).eq('id', employee.id);
+                            if (!staffToken) { alert('Please log out and log back in to change roles.'); return; }
+                            const res = await fetch('/.netlify/functions/staff-login?action=update-role', {
+                              method: 'POST',
+                              headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${staffToken}` },
+                              body: JSON.stringify({ employeeId: employee.id, role: r }),
+                            });
+                            if (!res.ok) { alert('Could not update role.'); return; }
                             setEmployees(prev => prev.map(emp => emp.id === employee.id ? { ...emp, role: r } : emp));
                           }} className={`text-xs px-2 py-1 rounded font-medium border ${employee.role === r ? 'bg-blue-500 text-white border-blue-500' : darkMode ? 'bg-gray-700 text-gray-300 border-gray-600' : 'bg-white text-gray-600 border-gray-300'}`}>
                             {r === 'admin' ? 'Admin' : r === 'manager' ? 'Mgr' : 'Emp'}

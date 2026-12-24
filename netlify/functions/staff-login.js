@@ -95,10 +95,15 @@ function verifyToken(token) {
 async function checkRateLimit(usernameLc) {
   const tenMinAgo = new Date(Date.now() - 10 * 60 * 1000).toISOString();
   try {
-    const rows = await sbFetch(
-      `/rest/v1/qc_login_attempts?username_lc=eq.${encodeURIComponent(usernameLc)}&attempted_at=gt.${encodeURIComponent(tenMinAgo)}&select=id`
-    );
-    return Array.isArray(rows) ? rows.length : 0;
+    const [perUser, global] = await Promise.all([
+      sbFetch(`/rest/v1/qc_login_attempts?username_lc=eq.${encodeURIComponent(usernameLc)}&attempted_at=gt.${encodeURIComponent(tenMinAgo)}&select=id`),
+      sbFetch(`/rest/v1/qc_login_attempts?attempted_at=gt.${encodeURIComponent(tenMinAgo)}&select=id`),
+    ]);
+    const perUserCount = Array.isArray(perUser) ? perUser.length : 0;
+    const globalCount = Array.isArray(global) ? global.length : 0;
+    // Per-user: 10 per 10 min. Global: 50 per 10 min (avoid locking all staff).
+    if (perUserCount >= 10 || globalCount >= 50) return Infinity;
+    return perUserCount;
   } catch {
     return 0; // fail-open: table missing or unreachable
   }
@@ -160,7 +165,7 @@ exports.handler = async (event) => {
 
     const usernameLc = username.toLowerCase().trim();
     const attempts = await checkRateLimit(usernameLc);
-    if (attempts >= 10) return err('Too many attempts — wait 10 minutes', 429);
+    if (attempts === Infinity) return err('Too many attempts — wait 10 minutes', 429);
 
     let rows;
     try {
@@ -284,6 +289,34 @@ exports.handler = async (event) => {
 
     const created = Array.isArray(rows) ? rows[0] : rows;
     return ok({ employee: safeEmployee(created) });
+  }
+
+  // ── UPDATE ROLE (admin only) ──────────────────────────────────────────────
+  if (action === 'update-role') {
+    const authHeader = event.headers['authorization'] || event.headers['Authorization'] || '';
+    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const session = verifyToken(token);
+    if (!session || (session.role !== 'admin' && session.role !== 'manager')) {
+      return err('Admin session required', 403);
+    }
+
+    const { employeeId, role } = body;
+    if (!employeeId || !role) return err('employeeId and role required');
+    const allowed = ['employee', 'manager', 'admin'];
+    if (!allowed.includes(role)) return err('Invalid role');
+    // Admins cannot demote themselves
+    if (session.id === employeeId) return err('Cannot change your own role', 403);
+
+    try {
+      await sbFetch(`/rest/v1/employees?id=eq.${encodeURIComponent(employeeId)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ role }),
+        headers: { Prefer: 'return=minimal' },
+      });
+    } catch (e) {
+      return err(`Failed to update role: ${e.message}`, 500);
+    }
+    return ok({ updated: true });
   }
 
   return err(`Unknown action: ${action}`);
