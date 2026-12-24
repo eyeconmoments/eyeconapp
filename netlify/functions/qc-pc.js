@@ -3,9 +3,13 @@
 // The PC helper (qc_uploader.py) talks only to this endpoint.
 // It never holds the Supabase service role key.
 //
-// Auth: every request must carry  Authorization: Bearer <QC_PC_TOKEN>
-//       where QC_PC_TOKEN is a Netlify env var Rupon sets once.
-//       The same value goes in .env on each PC.
+// Auth: two modes:
+//   Static token: Authorization: Bearer <QC_PC_TOKEN>  (Netlify env var)
+//   Pair hash:    Authorization: Bearer <SHA-256 hex of QC_PC_SECRET>
+//                 — only works after Rupon has approved the PC in QC Review.
+//
+// Unauthenticated actions: pair_request, pair_status
+//   (the PC is trying to get authorised; can't send a valid token yet)
 //
 // Allowed commands (enforced here):
 //   heartbeat      update pc_status.last_seen_at
@@ -14,11 +18,14 @@
 //   thumb_done     store thumbnail_path after PC uploaded directly
 //   poll           return pending pc_commands for this PC
 //   done           mark a command completed
+//   get_corrections return corrected labels for a job
+//   pair_request   register a new PC (no auth — receives id + short_code)
+//   pair_status    poll until approved (no auth)
 //
 // Netlify env vars required:
 //   SUPABASE_URL               (already set)
 //   SUPABASE_SERVICE_ROLE_KEY  (already set)
-//   QC_PC_TOKEN                (new — set a long random string, copy to each PC .env)
+//   QC_PC_TOKEN                (optional if pairing is used instead)
 
 const CORS = {
   'Access-Control-Allow-Origin': '*',
@@ -56,12 +63,28 @@ function err(msg, code = 400) {
   return { statusCode: code, headers: CORS, body: JSON.stringify({ error: msg }) };
 }
 
-function checkAuth(event) {
-  const pcToken = (process.env.QC_PC_TOKEN || '').trim();
-  if (!pcToken || pcToken.length < 16) return false;
+async function checkAuth(event) {
   const h = event.headers['authorization'] || event.headers['Authorization'] || '';
   const provided = h.startsWith('Bearer ') ? h.slice(7).trim() : '';
-  return provided.length > 0 && provided === pcToken;
+  if (!provided) return null;
+
+  // Static QC_PC_TOKEN (existing path)
+  const pcToken = (process.env.QC_PC_TOKEN || '').trim();
+  if (pcToken.length >= 16 && provided === pcToken) return { type: 'token', pc_name: null };
+
+  // Approved pair hash (SHA-256 hex = exactly 64 lowercase hex chars)
+  if (/^[0-9a-f]{64}$/.test(provided)) {
+    try {
+      const rows = await sbFetch(
+        `/rest/v1/pc_commands?command=eq.pair_request&status=eq.approved&payload->>hash=eq.${encodeURIComponent(provided)}&select=pc_name,id&limit=1`
+      );
+      if (Array.isArray(rows) && rows.length > 0) {
+        return { type: 'pair', pc_name: rows[0].pc_name };
+      }
+    } catch {}
+  }
+
+  return null;
 }
 
 // ── Bucket management ────────────────────────────────────────────────────────
@@ -134,14 +157,18 @@ exports.handler = async (event) => {
   if (!sbUrl || !process.env.SUPABASE_SERVICE_ROLE_KEY) {
     return err('Supabase env vars missing', 500);
   }
-  const configuredToken = (process.env.QC_PC_TOKEN || '').trim();
-  if (!configuredToken || configuredToken.length < 16) return err('QC_PC_TOKEN not configured', 500);
-  if (!checkAuth(event)) return err('Unauthorized', 401);
-
   const params = new URLSearchParams(event.queryStringParameters || {});
   const action = params.get('action') || '';
   let body = {};
   try { body = JSON.parse(event.body || '{}'); } catch (_) {}
+
+  // pair_request and pair_status are unauthenticated — the PC has no token yet
+  const unauthActions = ['pair_request', 'pair_status'];
+  let authResult = null;
+  if (!unauthActions.includes(action)) {
+    authResult = await checkAuth(event);
+    if (!authResult) return err('Unauthorized', 401);
+  }
 
   const now = new Date().toISOString();
 
@@ -297,6 +324,76 @@ exports.handler = async (event) => {
       headers: { Prefer: 'return=minimal' },
     });
     return ok({ ok: true });
+  }
+
+  // ── PAIR REQUEST (no auth) ─────────────────────────────────────────────────
+  if (action === 'pair_request') {
+    const { pc_name, hash, short_code } = body;
+    if (!pc_name || !hash || !short_code) return err('pc_name, hash, short_code required');
+    if (!/^[0-9a-f]{64}$/.test(hash)) return err('invalid hash format');
+    if (!/^[0-9A-F]{6}$/.test(short_code)) return err('invalid short_code format');
+
+    // Reject if this PC already has an approved pair
+    const existing = await sbFetch(
+      `/rest/v1/pc_commands?command=eq.pair_request&status=eq.approved&pc_name=eq.${encodeURIComponent(pc_name)}&select=id&limit=1`
+    );
+    if (Array.isArray(existing) && existing.length > 0) {
+      return err('PC already paired — remove it in QC Review first', 409);
+    }
+
+    // Rate-limit: no more than 5 pending requests globally
+    const pending = await sbFetch(
+      `/rest/v1/pc_commands?command=eq.pair_request&status=eq.pending&select=id`
+    );
+    if (Array.isArray(pending) && pending.length >= 5) {
+      return err('Too many pending pair requests', 429);
+    }
+
+    // Don't allow duplicate hash in pending requests
+    const dupHash = await sbFetch(
+      `/rest/v1/pc_commands?command=eq.pair_request&status=eq.pending&payload->>hash=eq.${encodeURIComponent(hash)}&select=id&limit=1`
+    );
+    if (Array.isArray(dupHash) && dupHash.length > 0) {
+      return err('Pair request already pending for this PC', 409);
+    }
+
+    const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
+    const rows = await sbFetch('/rest/v1/pc_commands', {
+      method: 'POST',
+      body: JSON.stringify({
+        pc_name,
+        command: 'pair_request',
+        status: 'pending',
+        payload: { hash, short_code, expires_at: expiresAt },
+      }),
+      headers: { Prefer: 'return=representation' },
+    });
+    const id = Array.isArray(rows) && rows.length ? rows[0].id : null;
+    return ok({ ok: true, id, short_code, expires_at: expiresAt });
+  }
+
+  // ── PAIR STATUS (no auth) ──────────────────────────────────────────────────
+  if (action === 'pair_status') {
+    const id = params.get('id') || body.id || '';
+    if (!id) return err('id required');
+    const rows = await sbFetch(
+      `/rest/v1/pc_commands?id=eq.${encodeURIComponent(id)}&command=eq.pair_request&select=status,payload`
+    );
+    if (!Array.isArray(rows) || rows.length === 0) return err('Not found', 404);
+    const row = rows[0];
+    // Check expiry for pending requests
+    if (row.status === 'pending') {
+      const expiresAt = row.payload && row.payload.expires_at;
+      if (expiresAt && new Date(expiresAt) < new Date()) {
+        await sbFetch(`/rest/v1/pc_commands?id=eq.${encodeURIComponent(id)}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ status: 'expired', completed_at: now }),
+          headers: { Prefer: 'return=minimal' },
+        });
+        return ok({ status: 'expired' });
+      }
+    }
+    return ok({ status: row.status });
   }
 
   return err(`Unknown action: ${action}`);

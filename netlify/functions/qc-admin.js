@@ -325,5 +325,75 @@ exports.handler = async (event) => {
     return ok({ folder_tree: data.folder_tree || {}, footage_roots: data.footage_roots || [] });
   }
 
+  // ── PAIR REQUESTS ─────────────────────────────────────────────────────────
+  if (action === 'pair_requests') {
+    // Expire stale pending requests before returning
+    const stale = await sbFetch(
+      `/rest/v1/pc_commands?command=eq.pair_request&status=eq.pending&select=id,payload`
+    );
+    if (Array.isArray(stale) && stale.length > 0) {
+      const expiredIds = stale
+        .filter(r => r.payload && r.payload.expires_at && new Date(r.payload.expires_at) < new Date())
+        .map(r => r.id);
+      if (expiredIds.length > 0) {
+        await sbFetch(`/rest/v1/pc_commands?id=in.(${expiredIds.map(id => encodeURIComponent(id)).join(',')})`, {
+          method: 'PATCH',
+          body: JSON.stringify({ status: 'expired', completed_at: new Date().toISOString() }),
+          headers: { Prefer: 'return=minimal' },
+        });
+      }
+    }
+    const rows = await sbFetch(
+      `/rest/v1/pc_commands?command=eq.pair_request&status=eq.pending&order=created_at.asc&select=id,pc_name,payload,created_at`
+    );
+    return ok({ pair_requests: (rows || []).map(r => ({
+      id: r.id,
+      pc_name: r.pc_name,
+      short_code: r.payload && r.payload.short_code,
+      expires_at: r.payload && r.payload.expires_at,
+      created_at: r.created_at,
+    })) });
+  }
+
+  // ── APPROVE PC ────────────────────────────────────────────────────────────
+  if (action === 'approve_pc') {
+    const { id } = body;
+    if (!id) return err('id required');
+    const rows = await sbFetch(
+      `/rest/v1/pc_commands?id=eq.${encodeURIComponent(id)}&command=eq.pair_request&status=eq.pending&select=id,pc_name,payload`
+    );
+    if (!Array.isArray(rows) || rows.length === 0) return err('Pair request not found or already handled', 404);
+    const row = rows[0];
+    // Check not expired
+    const expiresAt = row.payload && row.payload.expires_at;
+    if (expiresAt && new Date(expiresAt) < new Date()) {
+      await sbFetch(`/rest/v1/pc_commands?id=eq.${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ status: 'expired', completed_at: new Date().toISOString() }),
+        headers: { Prefer: 'return=minimal' },
+      });
+      return err('Pair request has expired', 410);
+    }
+    // Approve it
+    await sbFetch(`/rest/v1/pc_commands?id=eq.${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status: 'approved', completed_at: new Date().toISOString() }),
+      headers: { Prefer: 'return=minimal' },
+    });
+    return ok({ ok: true, pc_name: row.pc_name });
+  }
+
+  // ── REMOVE PC ─────────────────────────────────────────────────────────────
+  if (action === 'remove_pc') {
+    const { pc_name } = body;
+    if (!pc_name) return err('pc_name required');
+    // Delete all pair records for this PC (pending or approved)
+    await sbFetch(
+      `/rest/v1/pc_commands?command=eq.pair_request&pc_name=eq.${encodeURIComponent(pc_name)}`,
+      { method: 'DELETE', headers: { Prefer: 'return=minimal' } }
+    );
+    return ok({ ok: true });
+  }
+
   return err(`Unknown action: ${action}`);
 };
