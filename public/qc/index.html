@@ -13,22 +13,76 @@
     });
     return;
   }
+
   var _orig=window.fetch;
+  var _ready=false,_failed=false,_q=[];
+
+  function _pu(u){ return '/.netlify/functions/qc-proxy?path='+encodeURIComponent(u); }
+  function _ph(h){ return Object.assign({},h||{},{'Authorization':'Bearer '+_t,'X-QC-PC':_p}); }
+
+  // Patch fetch: queue /api/* calls until the PC has responded to the wake ping.
   window.fetch=function(url,opts){
     var u=typeof url==='string'?url:(url&&url.url?url.url:'');
-    if(u.startsWith('/api/')){
-      opts=Object.assign({},opts);
-      var h=Object.assign({},opts.headers,{'Authorization':'Bearer '+_t,'X-QC-PC':_p});
-      opts.headers=h;
-      var newUrl='/.netlify/functions/qc-proxy?path='+encodeURIComponent(u);
-      return _orig.call(window,newUrl,opts);
-    }
-    return _orig.apply(window,arguments);
+    if(!u.startsWith('/api/')) return _orig.apply(window,arguments);
+    if(_failed) return Promise.reject(new Error('PC offline'));
+    opts=Object.assign({},opts||{});
+    opts.headers=_ph(opts.headers);
+    var nu=_pu(u);
+    if(_ready) return _orig.call(window,nu,opts);
+    return new Promise(function(res,rej){ _q.push({res:res,rej:rej,nu:nu,opts:opts}); });
   };
-  // Show which PC is active in page title
+
+  function _flush(){ var q=_q;_q=[];q.forEach(function(r){_orig.call(window,r.nu,r.opts).then(r.res).catch(r.rej);}); }
+
+  var _ov=null,_msg=null;
+  function _showOv(){
+    var s=document.createElement('style');
+    s.textContent='@keyframes _qcspin{to{transform:rotate(360deg)}}';
+    document.head.appendChild(s);
+    _ov=document.createElement('div');
+    _ov.style.cssText='position:fixed;inset:0;background:#14161a;display:flex;flex-direction:column;align-items:center;justify-content:center;z-index:9999;font-family:system-ui,sans-serif;color:#e8eaed';
+    _ov.innerHTML='<div style="text-align:center"><div style="width:36px;height:36px;border:3px solid #2b5ea8;border-top-color:transparent;border-radius:50%;animation:_qcspin 0.8s linear infinite;margin:0 auto 20px"></div>'
+      +'<p style="font-size:16px;margin:0 0 8px">Connecting to '+_p+'…</p>'
+      +'<p id="_qcm" style="font-size:13px;color:#9aa3af;margin:0">Starting up</p></div>';
+    document.body.appendChild(_ov);
+    _msg=document.getElementById('_qcm');
+  }
+  function _hideOv(){ if(_ov){_ov.remove();_ov=null;} }
+  function _setMsg(m){ if(_msg)_msg.textContent=m; }
+  function _showErr(m){
+    if(_ov) _ov.innerHTML='<div style="text-align:center;max-width:320px;padding:24px">'
+      +'<p style="font-size:16px;margin:0 0 8px;color:#e8eaed">'+_p+' is not responding</p>'
+      +'<p style="font-size:13px;color:#9aa3af;margin:0 0 20px">'+m+'</p>'
+      +'<a href="/" style="color:#2b5ea8;font-size:14px">Back to Eyecon</a></div>';
+  }
+
+  // Wake the PC: retry until it answers /api/alive or we give up (~90 s).
+  function _wake(n){
+    if(n>10){
+      _failed=true;
+      _q.forEach(function(r){r.rej(new Error('PC offline'));});_q=[];
+      _showErr('Make sure the PC is on and QC Uploader is running.');
+      return;
+    }
+    _setMsg(n===1?'Starting up…':'Still waiting… ('+Math.round(n*9)+'s)');
+    _orig.call(window,_pu('/api/alive'),{headers:_ph()}).then(function(r){
+      if(r.ok||r.status===200){
+        _ready=true;_hideOv();_flush();
+      } else if(r.status===504){
+        setTimeout(function(){_wake(n+1);},1000);
+      } else {
+        setTimeout(function(){_wake(n+1);},3000);
+      }
+    }).catch(function(){
+      setTimeout(function(){_wake(n+1);},3000);
+    });
+  }
+
   document.addEventListener('DOMContentLoaded',function(){
     var t=document.querySelector('title');
-    if(t)t.textContent=t.textContent+' — '+_p;
+    if(t) t.textContent=t.textContent+' — '+_p;
+    _showOv();
+    _wake(1);
   });
 })();
 </script>
