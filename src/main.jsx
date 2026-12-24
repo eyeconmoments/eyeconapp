@@ -1722,6 +1722,7 @@ function EyeconMoments() {
   const [qcClipEdits, setQcClipEdits] = useState({});
   const [qcToken, setQcToken] = useState(() => { try { return sessionStorage.getItem('eyecon_qc_token') || ''; } catch(_) { return ''; } });
   const [qcPendingPairs, setQcPendingPairs] = useState([]);
+  const [qcError, setQcError] = useState('');
   const [showRecentPaid, setShowRecentPaid] = useState(false);
   const [paymentSearch, setPaymentSearch] = useState('');
   const [showImportedJobs, setShowImportedJobs] = useState(false);
@@ -8844,7 +8845,12 @@ Notes: ${j.notes || 'none'}`;
   };
 
   const loadQcData = async () => {
-    if (!(await ensureQcToken())) return;
+    const token = await ensureQcToken();
+    if (!token) {
+      setQcError('Login failed — enter the correct PIN to open QC Review.');
+      return;
+    }
+    setQcError('');
     setQcLoading(true);
     try {
       const [jobsData, pcData, pairData] = await Promise.all([
@@ -8855,7 +8861,10 @@ Notes: ${j.notes || 'none'}`;
       if (jobsData.jobs) setQcJobs(jobsData.jobs);
       if (pcData.pcs) setQcPcStatus(pcData.pcs);
       if (pairData.pair_requests) setQcPendingPairs(pairData.pair_requests);
-    } catch(e) { window.__toast && window.__toast(e.message, 'error'); }
+    } catch(e) {
+      setQcError(e.message || 'Failed to load QC data — tap 🔄 to retry');
+      window.__toast && window.__toast(e.message, 'error');
+    }
     setQcLoading(false);
   };
 
@@ -25734,6 +25743,13 @@ Eyecon Moments
             <button onClick={loadQcData} className="p-2 rounded-lg text-sm"
               style={{background:'rgba(255,255,255,0.08)', color:'rgba(255,255,255,0.5)'}}>🔄</button>
           </div>
+
+          {qcError && (
+            <div className="rounded-xl p-3 flex items-start gap-2" style={{background:'rgba(239,68,68,0.12)', border:'1px solid rgba(239,68,68,0.3)'}}>
+              <span style={{fontSize:16, flexShrink:0}}>⚠️</span>
+              <p className="text-sm" style={{color:'rgba(255,120,120,0.9)'}}>{qcError}</p>
+            </div>
+          )}
 
           {qcPcStatus.length > 0 && (
             <div className="rounded-xl p-3 space-y-2.5" style={{background:'rgba(255,255,255,0.04)', border:'1px solid rgba(255,255,255,0.08)'}}>

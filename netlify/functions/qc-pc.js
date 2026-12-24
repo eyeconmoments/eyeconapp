@@ -349,12 +349,12 @@ exports.handler = async (event) => {
       return err('Too many pending pair requests', 429);
     }
 
-    // Don't allow duplicate hash in pending requests
+    // If the same hash is already pending, return the existing request (idempotent restart)
     const dupHash = await sbFetch(
-      `/rest/v1/pc_commands?command=eq.pair_request&status=eq.pending&payload->>hash=eq.${encodeURIComponent(hash)}&select=id&limit=1`
+      `/rest/v1/pc_commands?command=eq.pair_request&status=eq.pending&payload->>hash=eq.${encodeURIComponent(hash)}&select=id,payload&limit=1`
     );
     if (Array.isArray(dupHash) && dupHash.length > 0) {
-      return err('Pair request already pending for this PC', 409);
+      return ok({ ok: true, id: dupHash[0].id, short_code, exists: true, expires_at: dupHash[0].payload?.expires_at });
     }
 
     const expiresAt = new Date(Date.now() + 60 * 60 * 1000).toISOString();
