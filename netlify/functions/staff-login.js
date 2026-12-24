@@ -111,7 +111,8 @@ async function checkRateLimit(usernameLc) {
     // Per-user: 10 per 10 min. Global: 50 per 10 min (avoid locking all staff).
     if (perUserCount >= 10 || globalCount >= 50) return Infinity;
     return perUserCount;
-  } catch {
+  } catch (e) {
+    console.warn('[staff-login] RATE LIMIT INACTIVE — qc_login_attempts unreachable:', e.message);
     return 0; // fail-open: table missing or unreachable
   }
 }
@@ -123,7 +124,18 @@ async function recordFailure(usernameLc) {
       body: JSON.stringify({ username_lc: usernameLc }),
       headers: { Prefer: 'return=minimal' },
     });
-  } catch { /* ignore */ }
+  } catch (e) {
+    console.warn('[staff-login] RATE LIMIT INACTIVE — could not record failure:', e.message);
+  }
+}
+
+async function checkRateLimitActive() {
+  try {
+    await sbFetch('/rest/v1/qc_login_attempts?limit=1&select=id');
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 // ── Safe employee shape ───────────────────────────────────────────────────────
@@ -415,6 +427,21 @@ exports.handler = async (event) => {
       return err(`Failed to update PIN: ${e.message}`, 500);
     }
     return ok({ updated: true });
+  }
+
+  // ── HEALTH (admin only) ───────────────────────────────────────────────────────
+  if (action === 'health') {
+    const authHeader = event.headers['authorization'] || event.headers['Authorization'] || '';
+    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const session = verifyToken(token);
+    if (!session || (session.role !== 'admin' && session.role !== 'manager')) {
+      return err('Admin session required', 403);
+    }
+    const rateLimitActive = await checkRateLimitActive();
+    if (!rateLimitActive) {
+      console.warn('[staff-login] HEALTH CHECK: qc_login_attempts table missing — rate limiting disabled');
+    }
+    return ok({ rateLimitActive, tableNeeded: 'qc_login_attempts' });
   }
 
   return err(`Unknown action: ${action}`);
