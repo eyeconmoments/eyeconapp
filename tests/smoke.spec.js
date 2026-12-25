@@ -23,7 +23,10 @@ const FETCH_MOCK_SCRIPT = `
     const url = typeof input === 'string' ? input : input.url;
     // Supabase REST
     if (url.includes('supabase.co')) {
-      const body = url.includes('/employees') ? JSON.stringify(EMPLOYEES) : '[]';
+      const method = (init && init.method) || 'GET';
+      if (method !== 'GET') (window.__dbWrites = window.__dbWrites || []).push({ method, url, body: init.body ? JSON.parse(init.body) : null });
+      const body = url.includes('/employees') ? JSON.stringify(EMPLOYEES)
+        : url.includes('/inquiries') && method === 'GET' ? JSON.stringify(window.__INQUIRIES || []) : '[]';
       return Promise.resolve(new Response(body, { status: 200, headers: { 'Content-Type': 'application/json' } }));
     }
     // Netlify functions
@@ -121,4 +124,47 @@ test('QC Review opens with pending PC', async ({ page }) => {
   await page.waitForTimeout(2000);
   expect(errors, `Page errors:\n${errors.join('\n')}`).toHaveLength(0);
   await expect(page.locator('text=EYECON-PC2').first()).toBeVisible({ timeout: 5000 });
+});
+
+test('CRM keeps freshly quoted leads live, newest first, and can reinstate declined ones', async ({ page }) => {
+  const errors = collectErrors(page);
+  await setup(page, { userId: 1 });
+  await page.addInitScript(() => {
+    const iso = days => new Date(Date.now() + days * 86400000).toISOString();
+    const lead = (id, customer_name, status, event_date, submitted, quoted) => ({
+      id, customer_name, status, email: `lead${id}@example.com`, phone: '', event_type: 'nikkah',
+      event_date, submitted_date: iso(submitted), quoted_date: quoted === null ? null : iso(quoted), notes: 'Original note',
+    });
+    window.__INQUIRIES = [
+      lead(1, 'Newer Enquiry', 'new', iso(200).slice(0, 10), -3, null),
+      lead(2, 'Wrong Year', 'quoted', iso(-330).slice(0, 10), -40, -1),   // quoted after its "event date"
+      lead(3, 'Event Gone', 'quoted', iso(-10).slice(0, 10), -90, -60),   // genuinely passed
+      lead(4, 'Declined Lead', 'declined', iso(-330).slice(0, 10), -40, -2),
+    ];
+  });
+  await page.goto('/');
+  await waitForLoad(page);
+  await expect(page.locator('text=Welcome back').first()).toBeVisible({ timeout: 15000 });
+  await dismissModal(page);
+
+  const writesFor = id => page.evaluate(i => (window.__dbWrites || []).filter(w => w.url.includes('/inquiries') && w.url.includes(`id=eq.${i}`)).map(w => w.body), id);
+  expect(await writesFor(2)).toEqual([]);
+  expect(await writesFor(3)).toEqual([{ status: 'declined' }]);
+
+  await page.getByRole('button', { name: /CRM/ }).first().click();
+  const names = page.locator('h3', { hasText: /^(Newer Enquiry|Wrong Year|Event Gone|Declined Lead)$/ });
+  await expect(names).toHaveText(['Wrong Year', 'Newer Enquiry']);
+
+  await page.getByRole('button', { name: /Archived/ }).click();
+  await page.getByRole('button', { name: /Reinstate/ }).first().click();
+  const dateInput = page.getByLabel(/What should it be/);
+  const newDate = await dateInput.inputValue();
+  expect(newDate >= new Date().toISOString().slice(0, 10)).toBe(true);
+  await page.getByRole('button', { name: /Reinstate/ }).first().click();
+  await expect(names).toHaveText(['Wrong Year', 'Declined Lead', 'Newer Enquiry', 'Event Gone']);
+  const [write] = await writesFor(4);
+  expect(write.status).toBe('quoted');
+  expect(write.event_date).toBe(newDate);
+  expect(write.notes.startsWith('Original note')).toBe(true);
+  expect(errors, `Page errors:\n${errors.join('\n')}`).toHaveLength(0);
 });
