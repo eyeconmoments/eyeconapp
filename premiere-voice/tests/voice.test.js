@@ -21,7 +21,7 @@ function premiere(opts = {}) {
   const state = { undo: 10, undone: 0, head: 0 };
   function clip(track, node, start, end, o = {}) {
     const c = {
-      projectItem: { nodeId: node }, start: time(start), end: time(end), disabled: false, sel: !!o.selected,
+      projectItem: { nodeId: node, getMediaPath: () => node }, inPoint: time(0), start: time(start), end: time(end), disabled: false, sel: !!o.selected,
       pos: prop('Position', o.pos || [0.5, 0.5], o.keyed), scale: prop('Scale', 100), level: prop('Level', 0.17782794), opacity: prop('Opacity', 100), name: node + ' "take" é.mp4',
       isSelected: () => c.sel, setSelected: (v) => { c.sel = v; },
       remove: () => { track.list.splice(track.list.indexOf(c), 1); state.undo++; }
@@ -61,10 +61,52 @@ function premiere(opts = {}) {
     undoStackIndex: () => state.undo, undo: () => { state.undone++; state.undo--; },
     getActiveSequence: () => ({ CTI: { get timecode() { return 'TC' + state.head; } }, getVideoTrackAt: (i) => v[i], getAudioTrackAt: (i) => a[i] })
   } };
-  const ctx = vm.createContext({ app: { enableQE() {}, project: { activeSequence: opts.closed ? null : seq } }, qe });
+  const media = [], imported = [];
+  const rootItem = { children: coll(media, 'numItems') };
+  const importFiles = ([file]) => {
+    if (opts.lost) { return; }
+    imported.push(file);
+    const item = { nodeId: file, in: '0', out: '0', getMediaPath: () => file, getInPoint: () => ({ ticks: item.in }), getOutPoint: () => ({ ticks: item.out }),
+      setInPoint: (t) => { item.in = t; }, setOutPoint: (t) => { item.out = t; } };
+    media.push(item);
+    coll(media, 'numItems');
+  };
+  a.forEach((t) => {
+    t.overwriteClip = (item, seconds) => {
+      const start = Math.round(seconds * SECOND);
+      const c = clip(t, item.nodeId, start, start + (item.out - item.in));
+      c.inPoint = time(Number(item.in));
+      t.list.push(c);
+    };
+  });
+  qe.project.getVideoEffectByName = (name) => (name === 'Lumetri Color' ? { name } : null);
+  v.forEach((t) => {
+    Object.defineProperty(t, 'numItems', { get: () => t.list.length + 1 });
+    t.getItemAt = (i) => (i === 0 ? { type: 'Empty', start: time(0) } : { type: 'Clip', start: t.list[i - 1].start, addVideoEffect: () => addColour(t.list[i - 1], 0) });
+  });
+  function addColour(c, exposure) {
+    coll(c.components, 'numItems').push({ matchName: 'AE.ADBE Lumetri', displayName: 'Lumetri Color', properties: coll([prop('Exposure', exposure), prop('Colour', 71776119061217280)], 'numItems') });
+    coll(c.components, 'numItems');
+  }
+  /* A setting that can be keyframed. value(t) gives the glide between keyframes. */
+  function keyed(value, ease = (x) => x) {
+    let keys = null;
+    const p = { displayName: 'Position', isTimeVarying: () => !!keys, getValue: () => value, setValue: (x) => { value = x; },
+      getKeys: () => keys && keys.map((k) => time(k[0])), getValueAtKey: (t) => keys.find((k) => k[0] === +t.ticks)[1],
+      setTimeVarying: (on) => { keys = on ? [[0, value]] : null; }, addKey: (t) => { keys.push([+t.ticks, value]); keys.sort((x, z) => x[0] - z[0]); },
+      setValueAtKey: (t, x) => { keys.find((k) => k[0] === +t.ticks)[1] = x; }, removeKey: (t) => { keys = keys.filter((k) => k[0] !== +t.ticks); },
+      getValueAtTime: (t) => {
+        const n = keys.findIndex((k) => k[0] > +t.ticks), [s, from] = keys[n - 1], [e, to] = keys[n];
+        const part = ease((+t.ticks - s) / (e - s));
+        return from.map((f, i) => f + (to[i] - f) * part);
+      } };
+    return p;
+  }
+  function Time() { this.ticks = '0'; }
+  const ctx = vm.createContext({ Time, app: { enableQE() {}, project: { activeSequence: opts.closed ? null : seq, rootItem, importFiles } }, qe });
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../panel/jsx/voice.jsx'), 'utf8'), ctx);
   const run = (name, ...args) => vm.runInContext(`VE.run(${[name, ...args].map((x) => JSON.stringify(x)).join(',')})`, ctx);
-  return { run, state, v, a, clip };
+  return { run, state, v, a, clip, addColour, keyed, imported, time };
 }
 const y = (c) => Math.round(c.pos.getValue()[1] * 1000) / 1000;
 
@@ -181,6 +223,50 @@ test('a sentence of several edits lands on the right clips and is undone in one 
   assert.strictEqual(p.state.undone, made);
 });
 
+test('a look from several clips keeps each move, the glide and the sound underneath', () => {
+  const from = premiere();
+  const [head] = from.v[0].list;
+  head.sel = true;
+  head.pos.setValue([0.5, 0.3]);
+  from.addColour(head, 1.5);
+  const roll = from.clip(from.v[1], 'roll', 2 * SECOND, 6 * SECOND, { selected: true });
+  roll.inPoint = from.time(100 * SECOND);
+  const glide = from.keyed([0.5, 1.2], (x) => x * x);
+  roll.components[0].properties[0] = glide;
+  glide.setTimeVarying(true);
+  for (const [t, at] of [[100, 1.2], [101, 0.8]]) { glide.addKey({ ticks: String(t * SECOND) }); glide.setValueAtKey({ ticks: String(t * SECOND) }, [0.5, at]); }
+  glide.removeKey({ ticks: '0' });
+  from.v[1].list.push(roll);
+  from.a[0].list[0].sel = true;   // the head's own sound, which stays behind
+  const whoosh = from.clip(from.a[1], 'C:\\fx\\whoosh é.wav', 61 * SECOND, 63 * SECOND, { selected: true });
+  whoosh.inPoint = from.time(SECOND);
+  whoosh.level.setValue(0.5);
+  from.a[1].list.push(whoosh);
+  const answer = from.run('readLook', null, null);
+  assert.match(answer, /^ok/);
+  const look = JSON.parse(answer.slice(3));
+  assert.deepStrictEqual([look.clips.length, look.sounds.length, look.sounds[0].at], [2, 1, 61 * SECOND]);
+
+  const to = premiere();
+  const more = to.clip(to.v[1], 'other', 3 * SECOND, 9 * SECOND);
+  more.inPoint = to.time(7 * SECOND);
+  more.components[0].properties[0] = to.keyed([0.5, 0.5]);
+  to.v[1].list.push(more);
+  assert.strictEqual(to.run('pasteLook', look, 0, 10 * SECOND), 'ok|Pasted on 2 clips');
+  const first = to.v[0].list[0];
+  assert.strictEqual(y(first), 0.3);
+  assert.strictEqual(first.components[2].properties[0].getValue(), 1.5);
+  const keys = more.components[0].properties[0].getKeys().map((k) => k.seconds);
+  assert.deepStrictEqual([keys[0], keys[keys.length - 1]], [7, 8]);
+  assert.ok(keys.length > 10);   // the ease is kept
+  const placed = to.a[0].list.find((c) => /whoosh/.test(c.projectItem.nodeId));
+  assert.deepStrictEqual([placed.start.seconds, placed.end.seconds, placed.inPoint.seconds, placed.level.getValue()], [61, 63, 1, 0.5]);
+  assert.deepStrictEqual(to.imported, ['C:\\fx\\whoosh é.wav']);
+  assert.match(premiere({ lost: true }).run('pasteLook', look, 0, 10 * SECOND), /not all of this came across: the sound whoosh é\.wav/);
+  assert.match(premiere().run('pasteLook', { clips: [[{ match: 'x', name: 'Fancy', settings: [] }]], sounds: [] }, 0, SECOND), /came across: Fancy/);
+  assert.match(premiere().run('readLook', 30 * SECOND, 40 * SECOND), /no video clips there/);
+});
+
 test('a named track is the one that changes', () => {
   const p = premiere();
   const broll = p.clip(p.v[1], 'broll', 0, 20 * SECOND);
@@ -209,7 +295,7 @@ test('bad plans are refused before anything runs', () => {
   assert.throws(() => planner.toCalls(Array(61).fill({ do: 'play' })), /too many/);
   const src = fs.readFileSync(path.join(__dirname, '../panel/jsx/voice.jsx'), 'utf8');
   for (const name of Object.keys(planner.STEPS)) {
-    for (const c of planner.toCalls([{ do: name, at: 1, x: 1, y: 1, value: 5, track: 'V1' }])[0].calls) {
+    for (const c of planner.toCalls([{ do: name, at: 1, x: 1, y: 1, value: 5, track: 'V1', text: 'a' }])[0].calls) {
       if (c.jsx) { assert.match(src, new RegExp(`^    ${c.jsx}: function`, 'm'), name); }
     }
   }
@@ -238,14 +324,15 @@ test('a slow or busy model does not hold up a request', async () => {
 function panel(answers) {
   const elements = {};
   const element = (id) => (elements[id] = elements[id] || { id, value: '', style: {}, appendChild() {}, setAttribute() {}, on: {}, addEventListener(e, f) { this.on[e] = f; } });
-  const ran = [], told = [], asked = [];
+  const ran = [], told = [], asked = [], files = {};
   let timeline = 1, hear;
   const nodeRequire = (name) => {
     if (name === 'child_process') {
       return { spawn: () => ({ stdout: { on: (e, f) => { hear = (m) => f(Buffer.from(JSON.stringify(m) + '\n')); } }, stderr: { on() {} }, stdin: { on() {}, end() {}, write: (t) => told.push(t.trim()) }, on() {} }) };
     }
     if (name === 'fs') {
-      return { readFileSync: (f) => { if (/key/.test(f)) { return 'k'; } throw new Error('none'); }, writeFileSync() {}, unlinkSync() {} };
+      return { readFileSync: (f) => { if (/key/.test(f)) { return 'k'; } if (f in files) { return files[f]; } throw new Error('none'); },
+        writeFileSync: (f, t) => { files[f] = t; }, renameSync: (f, t) => { files[t] = files[f]; }, existsSync: (f) => f in files, mkdirSync() {}, unlinkSync() {} };
     }
     if (name === 'https') {
       return { request: (o, done) => ({ on() {}, end: (body) => {
@@ -260,7 +347,7 @@ function panel(answers) {
     const name = /VE\.run\("(\w+)"/.exec(script)[1];
     ran.push(name);
     if (name === 'moveBy') { timeline++; }
-    setTimeout(done, 1, 'ok|' + ({ position: '5', describe: 'timeline ' + timeline }[name] || ''));
+    setTimeout(done, 1, 'ok|' + ({ position: '5', describe: 'timeline ' + timeline, readLook: '{"clips":[[],[]],"sounds":[{}]}', pasteLook: 'Pasted on 2 clips' }[name] || ''));
   };
   const window = { VoiceCommands: commands, VoicePlanner: planner, __adobe_cep__: { evalScript }, addEventListener() {}, location: { pathname: '/C:/panel/index.html' } };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../panel/js/main.js'), 'utf8'), {
@@ -297,4 +384,16 @@ test('it asks out loud when unsure, remembers, and keeps quiet when not spoken t
   p.hear({ type: 'sentence', text: 'what is for dinner' });
   await until(() => p.asked.length === 3 && p.status() === 'Listening.');
   assert.strictEqual(p.told.length, 2);
+});
+
+test('looks are saved by name, listed for the AI, pasted, and not replaced by accident', async () => {
+  const save = { do: 'save_look', text: 'TikTok style edit 1' };
+  const p = panel([plan({ steps: [save] }), plan({ steps: [{ do: 'paste_look', text: 'tiktok style edit 1' }] }), plan({ steps: [save] }), plan({ steps: [{ do: 'paste_look', text: 'Nope' }] })]);
+  const say = async (text, answer) => { p.hear({ type: 'sentence', text }); await until(() => p.told.some((t) => answer.test(t))); };
+  await say('save this as TikTok style edit 1', /DONE Saved TikTok style edit 1 from 2 clips and the sound underneath/);
+  await say('paste TikTok style edit 1', /DONE Pasted on 2 clips/);
+  assert.match(p.asked[1], /Saved looks: \["TikTok style edit 1"\]/);
+  await say('save this as TikTok style edit 1', /SORRY .*already have a look/);
+  await say('paste nope', /SORRY .*no saved look called Nope/);
+  assert.strictEqual(p.ran.filter((n) => n === 'pasteLook').length, 1);
 });

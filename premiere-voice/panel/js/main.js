@@ -124,9 +124,44 @@
     var key = readKey();
     if (!key) { return Promise.reject(new Error('Paste your Gemini key in the panel first.')); }
     var before = history.filter(function (h) { return Date.now() - h.at < 600000; }).map(function (h) { return h.text; }).join('\n');
+    timeline += '\nSaved looks: ' + (JSON.stringify(lookNames()));
     return planner.firstAnswer(function (model) {
       return ask(planner.request(model, said, timeline, picture, before, amount()), key);
     }, 2500, 10000);
+  }
+
+  // ---- saved looks, kept for every project
+  function looksFile() { return nodeRequire('path').join(nodeRequire('path').dirname(keyFile()), 'looks.json'); }
+  function readLooks() {
+    var fs = nodeRequire('fs');
+    if (!fs.existsSync(looksFile())) { return []; }
+    try { return JSON.parse(fs.readFileSync(looksFile(), 'utf8')); }
+    catch (e) { throw new Error('The file with your saved looks could not be read, so I left it alone.'); }
+  }
+  function lookNames() {
+    try { return readLooks().map(function (l) { return l.name; }); } catch (e) { return []; }
+  }
+
+  /* Saves or pastes a look. Gives what to tell them, if anything. */
+  function doLook(c) {
+    var looks = readLooks();
+    var old = looks.filter(function (l) { return l.name.toLowerCase() === c.name.toLowerCase(); })[0];
+    if (c.look === 'paste') {
+      if (!old) { throw new Error('There is no saved look called ' + c.name + '.'); }
+      return premiere('pasteLook', [{ clips: old.clips, sounds: old.sounds }].concat(c.range));
+    }
+    if (old && !c.replace) { throw new Error('You already have a look called ' + old.name + '. Say "replace it", or give another name.'); }
+    return premiere('readLook', c.range).then(function (text) {
+      var look = JSON.parse(text);
+      var count = look.clips.length;
+      looks = looks.filter(function (l) { return l !== old; }).concat({ name: c.name, clips: look.clips, sounds: look.sounds });
+      var fs = nodeRequire('fs');
+      fs.mkdirSync(nodeRequire('path').dirname(looksFile()), { recursive: true });
+      // Written beside it first, so a crash can't lose the looks already there.
+      fs.writeFileSync(looksFile() + '.new', JSON.stringify(looks));
+      fs.renameSync(looksFile() + '.new', looksFile());
+      return 'Saved ' + c.name + ' from ' + count + (count === 1 ? ' clip' : ' clips') + (look.sounds.length ? ' and the sound underneath' : '');
+    });
   }
 
   // So that "a bit more" means something.
@@ -163,7 +198,7 @@
 
   function runSteps(plan) {
     var steps = planner.toCalls(plan.steps);   // refuses the whole plan if any step is wrong
-    var done = 0;
+    var done = 0, notes = [];
     if (!steps.length) { throw new Error(plan.say || 'I could not turn that into edits.'); }
     if (document.hasFocus() && steps.some(function (s) { return s.calls.some(function (c) { return c.keys; }); })) {
       throw new Error('Click your timeline once, then say it again.');
@@ -172,11 +207,16 @@
       return steps.reduce(function (before, step) {
         return before.then(function () {
           return step.calls.reduce(function (p, c) {
-            return p.then(function () { return c.keys ? press(c.keys) : premiere(c.jsx, c.args); });
+            return p.then(function () {
+              if (c.look) { return Promise.resolve(doLook(c)).then(function (note) { notes.push(note); }); }
+              return c.keys ? press(c.keys) : premiere(c.jsx, c.args);
+            });
           }, Promise.resolve());
         }).then(function () { done++; });
       }, Promise.resolve());
-    }).then(function () { return premiere('finish', []); }, function (e) {
+    }).then(function () {
+      return premiere('finish', []).then(function () { return notes.join('. '); });
+    }, function (e) {
       return premiere('finish', []).then(function () {
         throw new Error('Did ' + done + ' of ' + steps.length + ' steps, then stopped at "' + steps[done].name + '": ' + e.message +
           (done ? ' Say "undo that" to take them back.' : ''));
@@ -227,7 +267,10 @@
       return inTurn(function () {
         return premiere('describe', [at]).then(function (now) {
           if (now !== seen) { return false; }
-          return Promise.resolve().then(function () { return runSteps(plan); }).then(function () { return true; });
+          return Promise.resolve().then(function () { return runSteps(plan); }).then(function (note) {
+            if (note) { plan.say = note; }   // what really happened, rather than what it meant to do
+            return true;
+          });
         });
       }).then(function (done) {
         if (!done) {
