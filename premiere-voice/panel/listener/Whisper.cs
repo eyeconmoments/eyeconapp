@@ -25,7 +25,7 @@ namespace EyeconVoice
         public readonly bool OnGraphicsCard;
         readonly Process server;
         readonly IntPtr job;
-        readonly HttpClient http = new HttpClient(new HttpClientHandler { UseProxy = false }) { Timeout = TimeSpan.FromSeconds(20) };
+        readonly HttpClient http = new HttpClient(new HttpClientHandler { UseProxy = false }) { Timeout = Timeout.InfiniteTimeSpan };
         readonly string address;
         readonly string prompt;
 
@@ -45,7 +45,7 @@ namespace EyeconVoice
             {
                 whisper = new Whisper(exe, model, prompt, graphicsCard);
                 // The first phrase is slow while everything loads, so get that over with on a second of silence.
-                if (whisper.WaitUntilReady() && whisper.Hear(Wave(new byte[32000])) != null) { return whisper; }
+                if (whisper.WaitUntilReady() && whisper.Ask(Wave(new byte[32000]), "", 60) != null) { return whisper; }
             }
             catch (System.ComponentModel.Win32Exception e) { Trouble = e.Message; }
             if (whisper != null)
@@ -106,17 +106,20 @@ namespace EyeconVoice
         }
 
         // What was said, or null if the engine didn't answer.
-        public string Hear(byte[] wav)
+        public string Hear(byte[] wav) { return Ask(wav, prompt, 10); }
+
+        string Ask(byte[] wav, string hints, int seconds)
         {
+            using (var limit = new CancellationTokenSource(TimeSpan.FromSeconds(seconds)))
             using (var form = new MultipartFormDataContent())
             {
                 form.Add(new ByteArrayContent(wav), "file", "speech.wav");
                 form.Add(new StringContent("text"), "response_format");
                 form.Add(new StringContent("0"), "temperature");
-                form.Add(new StringContent(prompt), "prompt");
+                form.Add(new StringContent(hints), "prompt");
                 try
                 {
-                    var reply = http.PostAsync(address + "/inference", form).Result;
+                    var reply = http.PostAsync(address + "/inference", form, limit.Token).Result;
                     if (!reply.IsSuccessStatusCode) { return null; }
                     string text = reply.Content.ReadAsStringAsync().Result;
                     // Sounds that aren't speech come back as "[MUSIC]" or "(coughing)".
