@@ -163,12 +163,98 @@ const rowToInquiry = (r) => ({
   contactPhoto: r.contact_photo || null,
   quotedAmount: r.quoted_amount ? Number(r.quoted_amount) : null,
   quoteSnapshot: r.quote_snapshot || null,
+  quotedDate: r.quoted_date ? new Date(r.quoted_date) : null,
 });
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+// Local calendar date as YYYY-MM-DD, `offsetDays` from today
+const localISODate = (offsetDays = 0) => {
+  const d = new Date();
+  d.setDate(d.getDate() + offsetDays);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
+const isPastISODate = (iso) => !!iso && iso < localISODate();
+
+// Enquiries are always for upcoming events, so a past date means the year was guessed wrong:
+// move it to the next time that day comes round.
+const nextOccurrenceISO = (iso) => {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(iso || '') || !isPastISODate(iso)) return iso || '';
+  const year = new Date().getFullYear();
+  const thisYear = `${year}${iso.slice(4)}`;
+  return isPastISODate(thisYear) ? `${year + 1}${iso.slice(4)}` : thisYear;
+};
+
+// Has a lead's event been and gone? A quote sent after the event date means the
+// date itself is wrong (usually the year), so that lead still counts as live.
+const inquiryDatePassed = (i) => {
+  if (!i.eventDate) return false;
+  const today = new Date(); today.setHours(0, 0, 0, 0);
+  if (new Date(i.eventDate) >= today) return false;
+  return !(i.quotedDate && new Date(i.quotedDate) - new Date(i.eventDate) >= DAY_MS);
+};
+
+// Newest activity first: a freshly sent quote counts as much as a new enquiry
+const inquiryLastActivity = (i) => Math.max(+new Date(i.submittedDate) || 0, +new Date(i.quotedDate || 0) || 0);
+const byLatestActivity = (a, b) => inquiryLastActivity(b) - inquiryLastActivity(a);
+
+const confirmPastQuoteDates = (dates) => {
+  const past = (dates || []).map(d => d.date).filter(isPastISODate);
+  if (past.length === 0) return true;
+  const list = past.map(d => new Date(d + 'T12:00:00').toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' })).join(', ');
+  return window.confirm(`⚠️ The event date has already passed: ${list}.\n\nIs the year right? Press Cancel to fix the date, or OK to send anyway.`);
+};
+
+// Finds the lead a quote belongs to. Falls back to the same name plus the same phone
+// or event date, so a typo in the email doesn't create a second lead.
+const findInquiryForQuote = (inquiries, quote) => {
+  const norm = v => (v || '').trim().toLowerCase();
+  const digits = v => (v || '').replace(/\D/g, '').slice(-10);
+  const email = norm(quote.clientEmail), name = norm(quote.clientName), phone = digits(quote.clientPhone);
+  const date = quote.dates?.[0]?.date;
+  return inquiries.find(i => email && norm(i.email) === email)
+    || inquiries.find(i => name && norm(i.customerName) === name && (
+      (phone.length >= 7 && digits(i.phone) === phone) ||
+      (date && i.eventDate && i.eventDate.toISOString().split('T')[0] === date)
+    ));
+};
 
 // Duration helper — supports legacy `duration` (slots × 15 min) and new `durationMins` (actual minutes)
 const getItemMins = (item) => item.durationMins !== undefined ? item.durationMins : (item.duration || 2) * 15;
 
 const { useState, useEffect } = React;
+
+// Brings a declined or archived lead back. If its event date has passed, asks for the right one first.
+const ReinstateInquiry = ({ inquiry, darkMode, onReinstate }) => {
+  const savedDate = inquiry.eventDate ? inquiry.eventDate.toISOString().split('T')[0] : '';
+  const needsDate = isPastISODate(savedDate);
+  const [open, setOpen] = useState(false);
+  const [date, setDate] = useState(nextOccurrenceISO(savedDate));
+  const [saving, setSaving] = useState(false);
+  const submit = async () => {
+    setSaving(true);
+    await onReinstate(inquiry, date);
+    setSaving(false);
+  };
+  if (!open) return (
+    <button disabled={saving} onClick={() => needsDate ? setOpen(true) : submit()}
+      className="text-xs px-3 py-1.5 bg-green-600 text-white rounded-lg font-semibold hover:bg-green-700 disabled:opacity-50">↩️ Reinstate</button>
+  );
+  return (
+    <div className={`w-full rounded-lg p-3 space-y-2 ${darkMode ? 'bg-gray-700' : 'bg-gray-100'}`}>
+      <label className={`block text-xs ${darkMode ? 'text-gray-300' : 'text-gray-700'}`}>
+        The saved event date has passed. What should it be?
+        <input type="date" value={date} min={localISODate()} onChange={e => setDate(e.target.value)}
+          className={`mt-1 w-full px-3 py-2 border rounded-lg text-sm ${darkMode ? 'bg-gray-800 border-gray-600 text-white' : 'bg-white border-gray-300'}`} />
+      </label>
+      <div className="flex gap-2">
+        <button disabled={saving || !date || isPastISODate(date)} onClick={submit}
+          className="text-xs px-3 py-1.5 bg-green-600 text-white rounded-lg font-semibold hover:bg-green-700 disabled:opacity-50">{saving ? 'Saving…' : '↩️ Reinstate'}</button>
+        <button onClick={() => setOpen(false)}
+          className={`text-xs px-3 py-1.5 rounded-lg ${darkMode ? 'bg-gray-600 text-gray-200' : 'bg-gray-200 text-gray-700'}`}>Cancel</button>
+      </div>
+    </div>
+  );
+};
 
 // Icons
 const Clock = () => <span>⏰</span>;
@@ -3540,15 +3626,49 @@ function EyeconMoments() {
     if (newStatus === 'contacted') updates.contacted_date = new Date().toISOString();
     if (newStatus === 'quoted') updates.quoted_date = new Date().toISOString();
     await db.from('inquiries').update(updates).eq('id', inquiryId);
-    setInquiries(prev => prev.map(inq => inq.id === inquiryId ? { ...inq, status: newStatus } : inq));
+    setInquiries(prev => prev.map(inq => inq.id === inquiryId ? {
+      ...inq, status: newStatus,
+      ...(updates.contacted_date ? { contactedDate: new Date(updates.contacted_date) } : {}),
+      ...(updates.quoted_date ? { quotedDate: new Date(updates.quoted_date) } : {}),
+    } : inq));
+  };
+
+  // Bring a declined/archived lead back at the stage it had reached, correcting its event date if needed
+  const reinstateInquiry = async (inquiry, newDate) => {
+    const current = inquiries.find(i => i.id === inquiry.id) || inquiry;
+    const oldDate = current.eventDate ? current.eventDate.toISOString().split('T')[0] : '';
+    const wasQuoted = current.quotedDate || current.quotedAmount || current.quoteSnapshot || /\[Quote sent /.test(current.notes || '');
+    const status = current.status !== 'declined' ? current.status : wasQuoted ? 'quoted' : current.contactedDate ? 'contacted' : 'new';
+    const dateChanged = !!newDate && newDate !== oldDate;
+
+    const { original, entries } = parseInquiryLog(current.notes);
+    const logText = `Reinstated as ${status}${dateChanged ? ` — event date ${oldDate ? `changed from ${oldDate} to` : 'set to'} ${newDate}` : ''}`;
+    const newEntry = `${new Date().toISOString()}|${currentUser?.name || 'Unknown'}|${logText}`;
+    const updates = { status, notes: original + LOG_SEP + [newEntry, ...entries.map(e => `${e.ts}|${e.by}|${e.text}`)].join('\n') };
+
+    let snapshot = current.quoteSnapshot;
+    if (dateChanged) {
+      updates.event_date = newDate;
+      // Move the saved quote's days along too, so a requote doesn't bring the old date back
+      if (snapshot?.dates && oldDate) {
+        const shift = new Date(newDate) - new Date(oldDate);
+        snapshot = { ...snapshot, dates: snapshot.dates.map(d => isPastISODate(d.date)
+          ? { ...d, date: new Date(+new Date(d.date) + shift).toISOString().split('T')[0] } : d) };
+        updates.quote_snapshot = snapshot;
+      }
+    }
+    const { error } = await db.from('inquiries').update(updates).eq('id', current.id);
+    if (error) { alert('Could not reinstate: ' + error.message); return; }
+    if (dateChanged) localStorage.removeItem(`quote_snap_${current.id}`);
+    setInquiries(prev => prev.map(i => i.id === current.id ? {
+      ...i, status, notes: updates.notes, quoteSnapshot: snapshot,
+      eventDate: dateChanged ? new Date(newDate) : i.eventDate,
+    } : i));
   };
 
   // Auto-mark quoted inquiries as declined when their event date has passed
   useEffect(() => {
-    const today = new Date(); today.setHours(0, 0, 0, 0);
-    const passed = inquiries.filter(i =>
-      i.status === 'quoted' && i.eventDate && new Date(i.eventDate) < today
-    );
+    const passed = inquiries.filter(i => i.status === 'quoted' && inquiryDatePassed(i));
     passed.forEach(i => updateInquiryStatus(i.id, 'declined'));
   }, [inquiries.length]);
 
@@ -3651,7 +3771,7 @@ function EyeconMoments() {
               role: 'user',
               content: [
                 { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: base64Data } },
-                { type: 'text', text: 'This is a screenshot of an enquiry message (Instagram DM, WhatsApp, email, etc.). Extract the customer details. Reply ONLY with JSON: { "customerName": "", "phone": "", "email": "", "eventDate": "YYYY-MM-DD or empty", "eventType": "wedding/mehndi/engagement/party/other", "notes": "full message text" }. If a field is not visible, use an empty string.' }
+                { type: 'text', text: 'This is a screenshot of an enquiry message (Instagram DM, WhatsApp, email, etc.). Extract the customer details. Reply ONLY with JSON: { "customerName": "", "phone": "", "email": "", "eventDate": "YYYY-MM-DD or empty", "eventType": "wedding/mehndi/engagement/party/other", "notes": "full message text" }. If a field is not visible, use an empty string. The event is always in the future: today is ' + localISODate() + ', so if no year is shown, use the next time that day and month comes round.' }
               ]
             }],
           }),
@@ -3671,7 +3791,7 @@ function EyeconMoments() {
           email: data.email || (emailMatch ? emailMatch[0] : ''),
         };
         setCrmAIExtracted(parsed);
-        setCrmAIEditForm({ name: parsed.name, phone: parsed.phone, email: parsed.email, eventDate: data.eventDate || '', eventType: data.eventType || 'wedding', notes: notesText });
+        setCrmAIEditForm({ name: parsed.name, phone: parsed.phone, email: parsed.email, eventDate: nextOccurrenceISO(data.eventDate), eventType: data.eventType || 'wedding', notes: notesText });
       } catch (err) { alert('Could not extract details — ' + (err.message || 'try a clearer screenshot, or enter manually.')); setCrmAIImage(null); }
       setIsExtractingCRM(false);
     };
@@ -3699,7 +3819,7 @@ function EyeconMoments() {
               role: 'user',
               content: [
                 { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: base64Data } },
-                { type: 'text', text: 'This is a screenshot of an enquiry message (Instagram DM, WhatsApp, email, etc.). Extract the customer details. Reply ONLY with JSON: { "customerName": "", "phone": "", "email": "", "eventDate": "YYYY-MM-DD or empty", "eventType": "wedding/mehndi/engagement/party/other" }. If a field is not visible, use an empty string. For eventDate, use the current year (' + new Date().getFullYear() + ') if only a day/month is shown.' }
+                { type: 'text', text: 'This is a screenshot of an enquiry message (Instagram DM, WhatsApp, email, etc.). Extract the customer details. Reply ONLY with JSON: { "customerName": "", "phone": "", "email": "", "eventDate": "YYYY-MM-DD or empty", "eventType": "wedding/mehndi/engagement/party/other" }. If a field is not visible, use an empty string. The event is always in the future: today is ' + localISODate() + ', so if no year is shown, use the next time that day and month comes round.' }
               ]
             }],
           }),
@@ -3716,7 +3836,7 @@ function EyeconMoments() {
           clientPhone: data.phone || prev.clientPhone,
           clientEmail: data.email || prev.clientEmail,
           eventType: data.eventType || prev.eventType,
-          dates: data.eventDate ? prev.dates.map((d, i) => i === 0 ? { ...d, date: data.eventDate } : d) : prev.dates,
+          dates: data.eventDate ? prev.dates.map((d, i) => i === 0 ? { ...d, date: nextOccurrenceISO(data.eventDate) } : d) : prev.dates,
         }));
         alert('✅ Details filled from screenshot — please review and adjust.');
       } catch (err) {
@@ -4052,11 +4172,7 @@ function EyeconMoments() {
 
   const isArchivedInquiry = (i) => {
     if (i.status === 'declined') return true;
-    if (i.status !== 'booked' && i.eventDate) {
-      const today = new Date(); today.setHours(0, 0, 0, 0);
-      return new Date(i.eventDate) < today;
-    }
-    return false;
+    return i.status !== 'booked' && inquiryDatePassed(i);
   };
   const getFilteredInquiries = () => {
     const active = inquiries.filter(i => !isArchivedInquiry(i));
@@ -18237,8 +18353,8 @@ The Eyecon Moments Team
   if (currentView === 'crm') {
     const filteredInquiries = getFilteredInquiries();
     const bookedInquiries = inquiries.filter(i => i.status === 'booked');
-    const archivedInquiries = inquiries.filter(i => isArchivedInquiry(i));
-    const pipelineInquiries = filteredInquiries.filter(i => i.status !== 'booked');
+    const archivedInquiries = inquiries.filter(i => isArchivedInquiry(i)).sort(byLatestActivity);
+    const pipelineInquiries = filteredInquiries.filter(i => i.status !== 'booked').sort(byLatestActivity);
 
     // Calculate CRM response stats
     const crmStats = {
@@ -18867,7 +18983,7 @@ This booking is covered by our standard terms and conditions: www.eyeconmoments.
                 (i.email || '').toLowerCase().includes(q) ||
                 (i.phone || '').toLowerCase().includes(q)
               )
-              .sort((a, b) => new Date(b.submittedDate) - new Date(a.submittedDate));
+              .sort(byLatestActivity);
             if (results.length === 0) return (
               <div className={`${darkMode ? 'bg-gray-800 text-gray-400' : 'bg-white text-gray-500'} rounded-lg shadow p-6 text-center text-sm`}>
                 No customers found for "{crmSearch}"
@@ -18919,6 +19035,7 @@ This booking is covered by our standard terms and conditions: www.eyeconmoments.
                           )}
                           {inquiry.notes && <p className={darkMode ? 'text-gray-300' : 'text-gray-700'}>📝 {inquiry.notes}</p>}
                           <div className="flex gap-2 flex-wrap pt-1">
+                            {isArchivedInquiry(inquiry) && <ReinstateInquiry inquiry={inquiry} darkMode={darkMode} onReinstate={reinstateInquiry} />}
                             <button
                               onClick={() => {
                                 const snap = inquiry.quoteSnapshot || (() => { try { const s = localStorage.getItem(`quote_snap_${inquiry.id}`); return s ? JSON.parse(s) : null; } catch { return null; } })();
@@ -19471,8 +19588,7 @@ www.eyeconmoments.co.uk`;
               {showArchivedSection && (
                 <div className={`border-t ${darkMode ? 'border-gray-700' : 'border-gray-100'} divide-y ${darkMode ? 'divide-gray-700' : 'divide-gray-100'}`}>
                   {archivedInquiries.map(inquiry => {
-                    const today = new Date(); today.setHours(0,0,0,0);
-                    const datePassed = inquiry.status !== 'booked' && inquiry.eventDate && new Date(inquiry.eventDate) < today;
+                    const datePassed = inquiry.status !== 'booked' && inquiryDatePassed(inquiry);
                     const archiveReason = inquiry.status === 'declined' ? 'Declined' : datePassed ? 'Date passed' : 'Archived';
                     return (
                       <div key={inquiry.id} className={`p-4 ${darkMode ? 'bg-gray-800' : 'bg-white'}`}>
@@ -19512,6 +19628,7 @@ www.eyeconmoments.co.uk`;
                         {inquiry.notes && parseInquiryLog(inquiry.notes).original && (
                           <p className={`text-xs mt-2 line-clamp-2 ${darkMode ? 'text-gray-500' : 'text-gray-400'}`}>{parseInquiryLog(inquiry.notes).original}</p>
                         )}
+                        <div className="mt-2"><ReinstateInquiry inquiry={inquiry} darkMode={darkMode} onReinstate={reinstateInquiry} /></div>
                       </div>
                     );
                   })}
@@ -19555,6 +19672,7 @@ www.eyeconmoments.co.uk`;
             const crmServiceBase = priceOverride > 0 ? priceOverride : (q.total - (quoteData.discount || 0) + (quoteData.adminPriceAdjustment || 0));
             const finalTotal = crmServiceBase;
             const sendEmailAndMarkQuoted = () => {
+              if (!confirmPastQuoteDates(quoteData.dates)) return;
               const crmAnyPhoto = quoteData.dates.some(d => d.photo ?? quoteData.wantPhoto ?? true);
               const crmAnyVideo = quoteData.dates.some(d => d.video ?? quoteData.wantVideo ?? true);
               const qType = crmAnyPhoto && crmAnyVideo ? 'Photography & Cinematography' : crmAnyPhoto ? 'Photography' : 'Cinematography';
@@ -19633,8 +19751,9 @@ Eyecon Moments
                 const newNotes = [prevNotes, ...additions].filter(Boolean).join('\n');
                 const snapData = { ...quoteData, _finalTotal: finalTotal, _savedAt: new Date().toISOString() };
                 localStorage.setItem(`quote_snap_${crmQuoteInquiry.id}`, JSON.stringify(snapData));
-                db.from('inquiries').update({ notes: newNotes, quoted_amount: finalTotal, quote_snapshot: snapData }).eq('id', crmQuoteInquiry.id).then(() => {
-                  setInquiries(prev => prev.map(i => i.id === crmQuoteInquiry.id ? { ...i, notes: newNotes, quotedAmount: finalTotal, quoteSnapshot: snapData } : i));
+                const eventDateUpdate = crmEventDateRaw ? { event_date: crmEventDateRaw } : {};
+                db.from('inquiries').update({ notes: newNotes, quoted_amount: finalTotal, quote_snapshot: snapData, ...eventDateUpdate }).eq('id', crmQuoteInquiry.id).then(() => {
+                  setInquiries(prev => prev.map(i => i.id === crmQuoteInquiry.id ? { ...i, notes: newNotes, quotedAmount: finalTotal, quoteSnapshot: snapData, eventDate: crmEventDateRaw ? new Date(crmEventDateRaw) : i.eventDate } : i));
                 });
               }
               setShowCRMQuoteModal(false);
@@ -23347,6 +23466,7 @@ Eyecon Moments
 
     // Email Quote - Opens Gmail compose + saves to CRM
     const emailQuote = async () => {
+      if (!confirmPastQuoteDates(quoteData.dates)) return;
       const subjectText = `Your ${quoteType} Quote — Eyecon Moments`;
       const eventDateRaw = quoteData.dates[0]?.date;
       const payRef = eventDateRaw ? new Date(eventDateRaw + 'T12:00:00').toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' }) : (quoteData.clientName || 'your event date');
@@ -23398,21 +23518,26 @@ Eyecon Moments
         const dayCount = quoteData.dates.length;
         const teamNoteStr = quoteData.teamNotes ? ` | Team note: ${quoteData.teamNotes}` : '';
         const qNotes = `[Quote sent ${new Date().toLocaleDateString('en-GB')}] £${finalTotal.toFixed(2)} — ${quoteType}, ${dayCount} day${dayCount > 1 ? 's' : ''}. Follow up by ${followUpDate.toLocaleDateString('en-GB')}.${teamNoteStr}`;
-        const existing = inquiries.find(i => i.email?.toLowerCase() === quoteData.clientEmail.toLowerCase());
+        const existing = findInquiryForQuote(inquiries, quoteData);
+        const quoteEventDate = quoteData.dates[0]?.date || null;
+        const quotedAt = new Date().toISOString();
         if (existing) {
           const updatedNotes = existing.notes ? existing.notes + '\n' + qNotes : qNotes;
           const snapData = { ...quoteData, _finalTotal: finalTotal, _savedAt: new Date().toISOString() };
           localStorage.setItem(`quote_snap_${existing.id}`, JSON.stringify(snapData));
           await db.from('inquiries').update({
             status: 'quoted',
-            quoted_date: new Date().toISOString(),
+            quoted_date: quotedAt,
+            email: quoteData.clientEmail,
+            ...(quoteEventDate ? { event_date: quoteEventDate } : {}),
             follow_up_date: followUpDate.toISOString(),
             notes: updatedNotes,
             quoted_amount: finalTotal,
             quote_snapshot: snapData,
           }).eq('id', existing.id);
           setInquiries(prev => prev.map(i => i.id === existing.id ? {
-            ...i, status: 'quoted', followUpDate, notes: updatedNotes, quotedAmount: finalTotal, quoteSnapshot: snapData
+            ...i, status: 'quoted', quotedDate: new Date(quotedAt), email: quoteData.clientEmail,
+            eventDate: quoteEventDate ? new Date(quoteEventDate) : i.eventDate, followUpDate, notes: updatedNotes, quotedAmount: finalTotal, quoteSnapshot: snapData
           } : i));
           alert('✅ Existing CRM record updated to "Quoted" with a 7-day follow-up reminder.\n\nYour mail app will open — remember to attach the PDF!');
         } else {
