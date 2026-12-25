@@ -17,9 +17,6 @@ namespace EyeconVoice
     {
         static readonly object OutputLock = new object();
         static string outputFile = "";
-        // Commands heard with less confidence than this are not acted on. Real voices score well below the
-        // computer voice in the tests: "activate exposure" from Rupon came in at 0.47 and "up" at 0.59.
-        const float SureFrom = 0.35f;
 
         static void Print(string json)
         {
@@ -94,6 +91,15 @@ namespace EyeconVoice
             return new Regex("^(" + string.Join("|", parts) + ")$");
         }
 
+        // How sure Windows must be before a command is acted on. A command has already beaten free dictation to
+        // get here, so for longer phrases that is nearly enough: Rupon's voice gets the right words at under
+        // 0.35. Short words like "up" are easier to hear by mistake, so they need more. Repeats count once.
+        static float SureFrom(string text)
+        {
+            int letters = Plain(text).Split(' ').Distinct().Sum(word => word.Length);
+            return letters >= 8 ? 0.1f : 0.3f;
+        }
+
         static void SayStopped()
         {
             Subtitles.Show("Not listening", Subtitles.NotUnderstood);
@@ -148,12 +154,12 @@ namespace EyeconVoice
                         // out of everything that could have been said, is good evidence by itself.
                         isCommand = true;
                         text = Plain(text);
-                        confidence = Math.Max(confidence, SureFrom);
+                        confidence = Math.Max(confidence, SureFrom(text));
                     }
-                    bool accepted = isSentence || (isCommand && confidence >= SureFrom);
+                    bool accepted = isSentence || (isCommand && confidence >= SureFrom(text));
                     Subtitles.Show(isCommand && !accepted ? text + "?  Say it again" : text,
                         accepted ? Subtitles.Accepted : Subtitles.NotUnderstood);
-                    if (!accepted) { return; }
+                    if (!accepted && !isCommand) { return; }
                     double age = e.Result.Audio == null ? 0 : (DateTime.Now - e.Result.Audio.StartTime).TotalMilliseconds;
                     if (waveFile.Length > 0 || age < 0 || age > 15000) { age = 0; }
                     if (isSentence)
@@ -165,8 +171,8 @@ namespace EyeconVoice
                         return;
                     }
                     Print(string.Format(CultureInfo.InvariantCulture,
-                        "{{\"type\":\"heard\",\"text\":\"{0}\",\"confidence\":{1:0.000},\"ageMs\":{2:0}}}",
-                        text, confidence, age));
+                        "{{\"type\":\"{3}\",\"text\":\"{0}\",\"confidence\":{1:0.000},\"ageMs\":{2:0}}}",
+                        text, confidence, age, accepted ? "heard" : "unsure"));   // "unsure" is only there to look back at
                 };
                 engine.SpeechHypothesized += (s, e) => Subtitles.Show(e.Result.Text, Subtitles.Hearing);
                 engine.RecognizeCompleted += (s, e) => finished.Set();
