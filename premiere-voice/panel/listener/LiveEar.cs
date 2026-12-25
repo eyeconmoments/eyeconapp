@@ -11,6 +11,14 @@ using System.Threading.Tasks;
 
 namespace EyeconVoice
 {
+    // Sound that is still coming in. Positions count bytes from when it was opened.
+    public interface ISoundSource
+    {
+        long Written { get; }
+        bool Closed { get; }
+        byte[] Copy(long from, long to);
+    }
+
     public sealed class LiveEar : IDisposable
     {
         const string Model = "gemini-transcribe-live-1";
@@ -22,8 +30,18 @@ namespace EyeconVoice
         readonly CancellationTokenSource closing = new CancellationTokenSource();
         readonly DateTime opened = DateTime.Now;
         readonly object gate = new object();
-        string final;
-        bool set, broken;
+        // Google answers each phrase once, in order. A phrase can be acted on before its final answer arrives, so
+        // count them, or that answer would be taken for the next phrase's.
+        int begun, answered;
+        string final, interim = "";
+        bool answerSeen, set, broken;
+
+        // The words so far, for the captions. Called on a background thread.
+        public Action<string> Hearing = text => { };
+
+        // The last few kinds of message, for the installer's check.
+        readonly Queue<string> kinds = new Queue<string>();
+        public string Kinds { get { lock (gate) { return string.Join(" ", kinds); } } }
 
         // Why the last one failed, for the installer's check and the log.
         public static string Trouble = "";
@@ -63,7 +81,7 @@ namespace EyeconVoice
         // A phrase is Begin, Sound as often as you like, then End.
         public void Begin()
         {
-            lock (gate) { final = null; }
+            lock (gate) { begun++; final = null; interim = ""; }
             Send(Input("activityStart", new Dictionary<string, object>()));
         }
 
@@ -77,15 +95,42 @@ namespace EyeconVoice
 
         // What was said, or null if no answer came. After that it is no use any more: a late answer would be taken
         // for the next phrase's.
-        public string End(int ms)
+        // enough: whether the words so far will do, before Google is sure that they are final.
+        public string End(int ms, Func<string, bool> enough)
         {
             Send(Input("activityEnd", new Dictionary<string, object>()));
             var until = DateTime.Now.AddMilliseconds(ms);
             lock (gate)
             {
-                while (final == null && !broken && DateTime.Now < until) { Monitor.Wait(gate, 50); }
+                while (final == null && !broken && DateTime.Now < until)
+                {
+                    if (interim.Length > 0 && enough(interim)) { return interim; }
+                    Monitor.Wait(gate, 50);
+                }
                 if (final == null) { if (!broken) { Trouble = "no answer in time"; } broken = true; }
                 return final;
+            }
+        }
+
+        // Sends a phrase while it is being spoken: from a place in the sound until `end` says where it stopped (-1
+        // until then). Null if there was no answer.
+        public string Follow(ISoundSource source, long from, Func<long> end, int ms, Func<string, bool> enough)
+        {
+            Begin();
+            long start = from;
+            while (true)
+            {
+                long stop = end(), upTo = stop < 0 ? source.Written : Math.Min(stop, source.Written);
+                if (upTo > from)
+                {
+                    var part = source.Copy(from, upTo);
+                    Sound(part, 0, part.Length);
+                    from = upTo;
+                }
+                if (stop >= 0 && from >= stop) { return End(ms, enough); }
+                // A phrase that never ends is a conversation, or music.
+                if (source.Closed || !Usable || from - start > 15 * 32000) { Break("given up on"); return null; }
+                Thread.Sleep(30);
             }
         }
 
@@ -135,16 +180,36 @@ namespace EyeconVoice
         void Take(string message)
         {
             var reply = Assistant.Read(message);
+            string soFar = null;
             lock (gate)
             {
                 if (reply.ContainsKey("setupComplete")) { set = true; }
                 var content = Part(reply, "serverContent");
-                var heard = Part(content, "inputTranscription");
-                if (heard != null && heard.ContainsKey("text")) { final = Convert.ToString(heard["text"]).Trim(); }
-                // A cough: the turn is over and nothing was written down.
-                else if (content != null && content.ContainsKey("turnComplete") && final == null) { final = ""; }
+                foreach (string kind in content != null ? content.Keys : reply.Keys) { kinds.Enqueue(kind); if (kinds.Count > 12) { kinds.Dequeue(); } }
+                string words = Text(content, "inputTranscription"), guess = Text(content, "interimInputTranscription");
+                if (words != null) { Answer(words); answerSeen = true; }
+                else if (guess != null && answered == begun - 1) { interim = soFar = guess; }
+                if (content != null && content.ContainsKey("turnComplete"))
+                {
+                    if (!answerSeen) { Answer(""); }   // a cough: nothing was written down
+                    answerSeen = false;
+                }
                 Monitor.PulseAll(gate);
             }
+            if (soFar != null) { Hearing(soFar); }
+        }
+
+        void Answer(string words)
+        {
+            if (answered >= begun) { return; }
+            answered++;
+            if (answered == begun) { final = words; }
+        }
+
+        static string Text(Dictionary<string, object> content, string name)
+        {
+            var part = Part(content, name);
+            return part != null && part.ContainsKey("text") ? Convert.ToString(part["text"]).Trim() : null;
         }
 
         static Dictionary<string, object> Part(Dictionary<string, object> map, string name)

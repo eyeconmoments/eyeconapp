@@ -10,7 +10,7 @@ using System.Threading;
 
 namespace EyeconVoice
 {
-    public sealed class ClearMic : Stream
+    public sealed class ClearMic : Stream, ISoundSource
     {
         const int BytesPerSecond = 32000;
         readonly byte[] ring = new byte[BytesPerSecond * 10];
@@ -122,6 +122,20 @@ namespace EyeconVoice
                 Monitor.PulseAll(gate);
             }
             firstSound.Set();
+        }
+
+        // For sending a phrase to Google while Windows is still reading it.
+        public long Written { get { lock (gate) { return written; } } }
+        public bool Closed { get { return closed; } }
+        public byte[] Copy(long from, long to)
+        {
+            lock (gate)
+            {
+                from = Math.Max(from, written - ring.Length);
+                var part = new byte[Math.Max(0, to - from)];
+                for (int i = 0; i < part.Length; i++) { part[i] = ring[(from + i) % ring.Length]; }
+                return part;
+            }
         }
 
         public override int Read(byte[] to, int offset, int count)

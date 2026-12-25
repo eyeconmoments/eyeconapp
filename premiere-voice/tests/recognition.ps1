@@ -100,6 +100,13 @@ if (-not (Test-Path $keyFile)) {
     $voice.Dispose()
     $list = [string[]]('cull these pictures', 'cull these photos', 'exposure', 'highlights', 'select next five', 'select next nine', 'up|down*10')
     $console = [Console]::Out
+    [EyeconVoice.LiveEar]::Server = 'ws://127.0.0.1:18999'
+    $printed = New-Object IO.StringWriter
+    [Console]::SetOut($printed)
+    try { [EyeconVoice.Listener]::CheckLive([byte[]](,40 * 64000), $list) } finally { [Console]::SetOut($console) }
+    "$printed"
+    # Google's answers must not slip to the next phrase, even after one was acted on early.
+    if (([regex]::Matches("$printed", 'heard "Cull these images\.?" in') | Measure-Object).Count -ne 8) { throw 'phrases sent while speaking were not heard properly' }
     foreach ($server in '127.0.0.1:18999', '127.0.0.1:18998') {
         $said = New-Object IO.StringWriter
         [EyeconVoice.Assistant]::Server = "http://$server"

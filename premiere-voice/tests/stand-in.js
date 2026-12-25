@@ -3,6 +3,7 @@
 const http = require('http');
 const crypto = require('crypto');
 
+// Each connection starts from the top. The steady hum of the timing check is always the first one.
 const LIVE = ['Cull these images.', 'Zebra crossing.', ''];
 const CLOSER = { words: 'Make it all a bit warmer', kind: 'request', command: '' };
 
@@ -20,7 +21,7 @@ server.on('upgrade', (request, socket) => {
     const body = Buffer.from(JSON.stringify(message));
     socket.write(Buffer.concat([body.length < 126 ? Buffer.from([0x82, body.length]) : Buffer.from([0x82, 126, body.length >> 8, body.length & 255]), body]));
   };
-  let waiting = Buffer.alloc(0), heard = 0, sound = 0;
+  let waiting = Buffer.alloc(0), heard = 0, sound = 0, hinted = false, hum = false;
   socket.on('data', (data) => {
     waiting = Buffer.concat([waiting, data]);
     while (waiting.length >= 6) {
@@ -36,10 +37,16 @@ server.on('upgrade', (request, socket) => {
       const message = JSON.parse(body.toString());
       if (message.setup) { send({ setupComplete: {} }); }
       const input = message.realtimeInput || {};
-      if (input.activityStart) { sound = 0; }
-      if (input.audio) { sound += Buffer.from(input.audio.data, 'base64').length; }
+      if (input.activityStart) { sound = 0; hinted = false; hum = false; }
+      if (input.audio) {
+        const part = Buffer.from(input.audio.data, 'base64');
+        sound += part.length;
+        hum = part.every((b) => b === 40);
+      }
+      // Not finished, but already right.
+      if (hum && sound > 48000 && !hinted) { hinted = true; send({ serverContent: { interimInputTranscription: { text: LIVE[0] } } }); }
       if (input.activityEnd) {
-        const text = sound > 16000 ? LIVE[heard++] || '' : 'not enough sound arrived';
+        const text = hum ? LIVE[0] : sound > 16000 ? LIVE[heard++] || '' : 'not enough sound arrived';
         if (text) { send({ serverContent: { interimInputTranscription: { text: text.slice(0, 4) } } }); send({ serverContent: { inputTranscription: { text } } }); }
         send({ serverContent: { turnComplete: true } });
       }

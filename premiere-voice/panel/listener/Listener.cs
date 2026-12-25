@@ -209,6 +209,7 @@ namespace EyeconVoice
             public string Grammar;
             public RecognizedAudio Audio;
             public byte[] Wav;
+            public Turn Turn;     // being sent to Google while it was spoken
             public Task<Assistant.Hearing> Google;
             public bool Forced;   // the "Say a whole sentence" button was pressed
         }
@@ -245,7 +246,8 @@ namespace EyeconVoice
             try
             {
                 h.Wav = Wav(h.Audio);
-                string live = h.Audio.Format.SamplesPerSecond == 16000 ? HearLive(h.Wav) : null;
+                string live = h.Turn != null ? h.Turn.Answer.Result : h.Audio.Format.SamplesPerSecond == 16000 ? HearLive(h) : null;
+                if (live == null && h.Grammar == "none") { live = ""; }   // a noise, most likely
                 if (live != null) { Note("live", live, windows, clock.ElapsedMilliseconds); }
                 var heard = (live == null ? null : Understand(live)) ?? Assistant.Listen(h.Wav, wakeWordOnly ? allPhrasesAsGiven : allPhrasesAsGiven.Where(p => !p.StartsWith("premiere ")).ToArray());
                 // Only to look back at. The Lightroom file is deleted when voice control closes.
@@ -288,19 +290,65 @@ namespace EyeconVoice
             if (ear == null || !ear.Usable) { Task.Run(() => { try { OpenEar(); } catch (Exception) { } }); }   // the phrase itself reports any problem
         }
 
+        const int AnswerMs = 2000;
+
         // Null if the line isn't working.
-        static string HearLive(byte[] wav)
+        static string HearLive(Heard h)
         {
             lock (EarGate)
             {
                 var line = OpenEar();
                 if (line == null) { return null; }
-                int start = SoundStart(wav);
+                int start = SoundStart(h.Wav);
                 line.Begin();
-                line.Sound(wav, start, wav.Length - start);
-                string text = line.End(2000);
+                line.Sound(h.Wav, start, h.Wav.Length - start);
+                string text = line.End(AnswerMs, soFar => SameCommand(soFar, h));
                 if (text == null) { Note("liveProblem", LiveEar.Trouble, "", 0); }
                 return text;
+            }
+        }
+
+        // Google's unfinished words and Windows' guess are the same command, so there is nothing left to wait for.
+        static bool SameCommand(string soFar, Heard h)
+        {
+            return h != null && h.Grammar == "commands" && Meant(Plain(soFar)) == Plain(h.Text);
+        }
+
+        // One phrase, sent while it is spoken. Windows says when it begins and ends.
+        class Turn
+        {
+            public Task<string> Answer;
+            long end = -1;
+            volatile Heard heard;
+
+            public static Turn Start(ISoundSource source, long from, Task before)
+            {
+                var turn = new Turn();
+                turn.Answer = Task.Run(() =>
+                {
+                    if (before != null) { before.Wait(); }
+                    lock (EarGate)
+                    {
+                        try
+                        {
+                            var line = OpenEar();
+                            if (line == null) { return null; }
+                            line.Hearing = text => Subtitles.Show(text, Subtitles.Hearing);
+                            string words = line.Follow(source, from, () => Interlocked.Read(ref turn.end), AnswerMs, soFar => SameCommand(soFar, turn.heard));
+                            line.Hearing = text => { };
+                            if (words == null) { Note("liveProblem", LiveEar.Trouble, "", 0); }
+                            return words;
+                        }
+                        catch (Exception e) { Note("liveProblem", e.GetBaseException().Message, "", 0); return null; }
+                    }
+                });
+                return turn;
+            }
+
+            public void Stop(long position, Heard h)
+            {
+                heard = h;
+                Interlocked.Exchange(ref end, position);
             }
         }
 
@@ -545,8 +593,22 @@ namespace EyeconVoice
             return "Commands: " + (all.Length > 400 ? all.Substring(0, all.LastIndexOf(',', 400)) : all) + ".";
         }
 
+        // A recording that arrives as fast as it would be spoken.
+        class Spoken : ISoundSource
+        {
+            readonly byte[] sound;
+            readonly int length;
+            readonly bool slowly;
+            readonly Stopwatch clock = Stopwatch.StartNew();
+            public Spoken(byte[] sound, int length, bool slowly) { this.sound = sound; this.length = length; this.slowly = slowly; }
+            public long Milliseconds { get { return clock.ElapsedMilliseconds; } }
+            public long Written { get { return slowly ? Math.Min(length, clock.ElapsedMilliseconds * 32) : length; } }
+            public bool Closed { get { return false; } }
+            public byte[] Copy(long from, long to) { return sound.Skip((int)from).Take((int)(to - from)).ToArray(); }
+        }
+
         // How long after the last word the open line answers, sent all at once or while speaking.
-        static void CheckLive(byte[] sound, string[] phrases)
+        public static void CheckLive(byte[] sound, string[] phrases)
         {
             if (!Assistant.HasKey) { return; }
             int end = sound.Length;
@@ -560,18 +622,20 @@ namespace EyeconVoice
                 for (int i = 0; i < 8; i++)
                 {
                     bool whileSpeaking = i % 2 == 1;
-                    line.Begin();
-                    clock.Restart();
-                    for (int at = 0; at < end; at += 3200)
-                    {
-                        line.Sound(sound, at, Math.Min(3200, end - at));
-                        if (whileSpeaking) { Thread.Sleep(Math.Max(0, (at + 3200) / 32 - (int)clock.ElapsedMilliseconds)); }
-                    }
-                    clock.Restart();
-                    string text = line.End(6000);
+                    bool early = i % 4 == 3;
+                    var spoken = new Spoken(sound, end, whileSpeaking);
+                    string text = line.Follow(spoken, 0, () => spoken.Written >= end ? end : -1, 6000, soFar => early && Plain(soFar) == "cull these images");
+                    long took = whileSpeaking ? spoken.Milliseconds - end / 32 : spoken.Milliseconds;
                     if (text == null) { Console.WriteLine("Live check: " + LiveEar.Trouble); return; }
-                    Console.WriteLine("Live check: heard \"{0}\" in {1} ms, sent {2} (ready after {3} ms).", text, clock.ElapsedMilliseconds, whileSpeaking ? "while speaking" : "at once", ready);
+                    Console.WriteLine("Live check: heard \"{0}\" in {1} ms, sent {2} (ready after {3} ms).", text, took,
+                        early ? "while speaking, taken as soon as it agreed" : whileSpeaking ? "while speaking" : "at once", ready);
                 }
+                Thread.Sleep(1000);
+                Console.WriteLine("Live check: messages were " + line.Kinds);
+                clock.Restart();
+                line.Begin();
+                line.Sound(new byte[32000], 0, 32000);
+                Console.WriteLine("Live check: silence gave \"{0}\" in {1} ms, messages {2}", line.End(4000, soFar => false), clock.ElapsedMilliseconds, line.Kinds);
             }
         }
 
@@ -681,17 +745,42 @@ namespace EyeconVoice
                 Action<Heard> add = h => { h.Google = Task.Run(() => AskGoogle(h)); queue.Add(h); };
                 Func<bool> ignore = () => live && (!listening || !Front.Is(app));
                 var known = phrases.SelectMany(p => p.Split('*')[0].Split('|')).ToArray();
+                Turn turn = null;
+                ClearMic turnMic = null;
+                long lastEnd = 0;
+                Task lastAnswer = null;
+                engine.SpeechDetected += (s, e) =>
+                {
+                    var mic = clearMic;
+                    if (mic != turnMic) { turn = null; lastEnd = 0; turnMic = mic; }   // stopped and started again
+                    if (turn != null || mic == null || ignore() || !GoogleReady) { return; }
+                    // From a little before, as Windows takes a moment to notice.
+                    turn = Turn.Start(mic, Math.Max(lastEnd, mic.Written - 25600), lastAnswer);
+                    lastAnswer = turn.Answer;
+                };
+                // The phrase is over. h is null if it isn't for us.
+                Action<Heard> finish = h =>
+                {
+                    var mic = clearMic;
+                    if (turn == null) { return; }
+                    lastEnd = mic == null ? 0 : mic.Written;
+                    turn.Stop(lastEnd, h);
+                    if (h != null) { h.Turn = turn; }
+                    turn = null;
+                };
                 engine.SpeechHypothesized += (s, e) =>
                 {
                     if (!ignore()) { GetReady(); }
                     // Early guesses at free speech are mostly wrong, so only show ones on the way to a command.
-                    if (!ignore()) { Subtitles.Show(known.Any(k => k.StartsWith(Words(e.Result.Text)[0])) ? e.Result.Text : "...", Subtitles.Hearing); }
+                    if (!ignore() && turn == null) { Subtitles.Show(known.Any(k => k.StartsWith(Words(e.Result.Text)[0])) ? e.Result.Text : "...", Subtitles.Hearing); }
                 };
                 engine.SpeechRecognized += (s, e) =>
                 {
-                    if (ignore()) { return; }
-                    add(new Heard { Text = e.Result.Text, Confidence = e.Result.Confidence, Grammar = e.Result.Grammar.Name,
-                        Audio = e.Result.Audio, Forced = sentenceNext });
+                    if (ignore()) { finish(null); return; }
+                    var h = new Heard { Text = e.Result.Text, Confidence = e.Result.Confidence, Grammar = e.Result.Grammar.Name,
+                        Audio = e.Result.Audio, Forced = sentenceNext };
+                    finish(h);
+                    add(h);
                     sentenceNext = false;
                 };
                 engine.SpeechRecognitionRejected += (s, e) =>
@@ -699,8 +788,11 @@ namespace EyeconVoice
                     // Windows made nothing of it; the others may.
                     if ((whisper != null || Assistant.HasKey) && !ignore() && e.Result != null && e.Result.Audio != null)
                     {
-                        add(new Heard { Text = "", Grammar = "none", Audio = e.Result.Audio });
+                        var h = new Heard { Text = "", Grammar = "none", Audio = e.Result.Audio };
+                        finish(h);
+                        add(h);
                     }
+                    else { finish(null); }
                 };
                 engine.RecognizeCompleted += (s, e) => engineIdle.Set();
                 var worker = new Thread(() => { foreach (var h in queue.GetConsumingEnumerable()) { Decide(h, queue.Count > 0); } });
