@@ -39,21 +39,26 @@ jobs:
         run: |
           Add-Type -AssemblyName System.Windows.Forms, System.Drawing
           Add-Type -Path premiere-voice/panel/listener/Subtitles.cs -ReferencedAssemblies System.Windows.Forms, System.Drawing
-          function Snap($name) {
-            $b = [Windows.Forms.Screen]::PrimaryScreen.Bounds
-            $img = New-Object Drawing.Bitmap $b.Width, $b.Height
-            [Drawing.Graphics]::FromImage($img).CopyFromScreen(0, 0, 0, 0, $b.Size)
-            $img.Save("$PWD\$name.png")
+          # The bottom left of the screen, where captions go. Fails unless it holds text of the given colour.
+          function Check($name, $color) {
+            $area = [Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+            $img = New-Object Drawing.Bitmap 560, 120
+            [Drawing.Graphics]::FromImage($img).CopyFromScreen(0, $area.Bottom - 120, 0, 0, $img.Size)
+            $count = 0
+            for ($x = 0; $x -lt 560; $x++) { for ($y = 0; $y -lt 120; $y++) {
+              $p = $img.GetPixel($x, $y)
+              if ([math]::Abs($p.R - $color.R) + [math]::Abs($p.G - $color.G) + [math]::Abs($p.B - $color.B) -lt 90) { $count++ }
+            } }
+            $file = New-Object IO.MemoryStream
+            $img.Save($file, [Drawing.Imaging.ImageFormat]::Png)
+            "$name $count $([Convert]::ToBase64String($file.ToArray()))"
+            if ($count -lt 60) { throw "$name caption not visible" }
           }
           [EyeconVoice.Subtitles]::Start()
-          [EyeconVoice.Subtitles]::Show('activate exposure', [EyeconVoice.Subtitles]::Accepted); Start-Sleep -Milliseconds 700; Snap 'subtitle-good'
-          [EyeconVoice.Subtitles]::Show('activate exposure?  Say it again', [EyeconVoice.Subtitles]::NotUnderstood); Start-Sleep -Milliseconds 700; Snap 'subtitle-unsure'
-          Start-Sleep 4; Snap 'subtitle-listening'
-      - uses: actions/upload-artifact@v4
-        with:
-          name: subtitles
-          path: subtitle-*.png
-          retention-days: 3
+          $green = [EyeconVoice.Subtitles]::Accepted; $red = [EyeconVoice.Subtitles]::NotUnderstood
+          [EyeconVoice.Subtitles]::Show('activate exposure', $green); Start-Sleep -Milliseconds 700; Check 'accepted' $green
+          [EyeconVoice.Subtitles]::Show('activate exposure?  Say it again', $red); Start-Sleep -Milliseconds 700; Check 'not-understood' $red
+          Start-Sleep 4; Check 'listening-sign' $green
 
   lightroom:
     runs-on: ubuntu-latest
