@@ -320,6 +320,7 @@ namespace EyeconVoice
         {
             using (var engine = Whisper.Start(Prompt(phrases)))
             {
+                if (Whisper.Trouble.Length > 0) { Console.WriteLine("Speech check: a speech engine would not start. " + Whisper.Trouble); }
                 if (engine == null) { Console.WriteLine("Speech check: only Windows' own recognition is available."); return 1; }
                 using (var voice = new System.Speech.Synthesis.SpeechSynthesizer())
                 using (var sound = new MemoryStream())
@@ -332,6 +333,10 @@ namespace EyeconVoice
                     Console.WriteLine("Speech check: heard \"{0}\" in {1} ms on the {2}.", text, clock.ElapsedMilliseconds,
                         engine.OnGraphicsCard ? "graphics card" : "processor");
                 }
+            }
+            using (var mic = ClearMic.Open())
+            {
+                Console.WriteLine("Microphone check: " + (mic != null ? "speaker sound is taken out." : "speaker sound can't be taken out here (" + ClearMic.Problem.Trim() + ")."));
             }
             return 0;
         }

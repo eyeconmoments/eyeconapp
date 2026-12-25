@@ -17,11 +17,15 @@ namespace EyeconVoice
         static readonly string Home = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "EyeconVoice");
 
+        // What the last engine that failed to start had to say, for the installer to show.
+        public static string Trouble = "";
+        readonly System.Collections.Generic.Queue<string> said = new System.Collections.Generic.Queue<string>();
+
         // The much better model, which only a good graphics card can run quickly enough.
         public readonly bool OnGraphicsCard;
         readonly Process server;
         readonly IntPtr job;
-        readonly HttpClient http = new HttpClient(new HttpClientHandler { UseProxy = false }) { Timeout = TimeSpan.FromSeconds(10) };
+        readonly HttpClient http = new HttpClient(new HttpClientHandler { UseProxy = false }) { Timeout = TimeSpan.FromSeconds(20) };
         readonly string address;
         readonly string prompt;
 
@@ -43,8 +47,12 @@ namespace EyeconVoice
                 // The first phrase is slow while everything loads, so get that over with on a second of silence.
                 if (whisper.WaitUntilReady() && whisper.Hear(Wave(new byte[32000])) != null) { return whisper; }
             }
-            catch (System.ComponentModel.Win32Exception) { }
-            if (whisper != null) { whisper.Dispose(); }
+            catch (System.ComponentModel.Win32Exception e) { Trouble = e.Message; }
+            if (whisper != null)
+            {
+                lock (whisper.said) { Trouble = string.Format("{0}. {1}", whisper.server.HasExited ? "It closed with 0x" + whisper.server.ExitCode.ToString("X8") : "It never answered", string.Join(" / ", whisper.said)); }
+                whisper.Dispose();
+            }
             return null;
         }
 
@@ -61,7 +69,12 @@ namespace EyeconVoice
             string speed = graphicsCard ? "" : "-ac 512 ";
             server = Process.Start(new ProcessStartInfo(exe, string.Format(
                 "-m \"{0}\" --host 127.0.0.1 --port {1} -nt -sns -nf {2}-t {3}", model, port, speed, Math.Min(4, Environment.ProcessorCount)))
-                { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = Path.GetDirectoryName(exe) });
+                { UseShellExecute = false, CreateNoWindow = true, RedirectStandardError = true, RedirectStandardOutput = true, WorkingDirectory = Path.GetDirectoryName(exe) });
+            // Both have to be read, or the engine stops when they fill up.
+            server.OutputDataReceived += (s, e) => { };
+            server.ErrorDataReceived += (s, e) => { lock (said) { said.Enqueue(e.Data ?? ""); if (said.Count > 12) { said.Dequeue(); } } };
+            server.BeginOutputReadLine();
+            server.BeginErrorReadLine();
             job = CreateJobObject(IntPtr.Zero, null);
             var limits = new JobLimits { Flags = 0x2000 };   // end the server when our handle to the job closes
             SetInformationJobObject(job, 9, ref limits, Marshal.SizeOf(typeof(JobLimits)));
@@ -71,7 +84,7 @@ namespace EyeconVoice
         bool WaitUntilReady()
         {
             int port = new Uri(address).Port;
-            for (int i = 0; i < 80 && !server.HasExited; i++)
+            for (int i = 0; i < 240 && !server.HasExited; i++)
             {
                 try { using (new TcpClient("127.0.0.1", port)) { return true; } }
                 catch (SocketException) { Thread.Sleep(250); }
