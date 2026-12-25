@@ -1,0 +1,152 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const commands = require('../panel/js/commands.js');
+
+const SECOND = 254016000000;
+const FRAME = SECOND / 25;
+
+/* A small stand-in for Premiere: tracks, clips, Motion, razor and an undo history. */
+function premiere(opts = {}) {
+  const time = (t) => ({ ticks: String(t), seconds: t / SECOND });
+  const coll = (items, count) => { items[count] = items.length; return items; };
+  const prop = (displayName, value, keyed) => ({
+    displayName, isTimeVarying: () => !!keyed, getValue: () => value,
+    setValue: (v) => { value = v; state.undo++; }
+  });
+  const state = { undo: 10, undone: 0, head: 0 };
+  function clip(track, node, start, end, o = {}) {
+    const c = {
+      projectItem: { nodeId: node }, start: time(start), end: time(end), disabled: false, sel: !!o.selected,
+      pos: prop('Position', o.pos || [0.5, 0.5], o.keyed), scale: prop('Scale', 100), level: prop('Level', 0.17782794),
+      isSelected: () => c.sel, setSelected: (v) => { c.sel = v; },
+      remove: () => { track.list.splice(track.list.indexOf(c), 1); state.undo++; }
+    };
+    c.components = track.video
+      ? coll([{ matchName: 'AE.ADBE Motion', displayName: 'Motion', properties: coll([c.pos, c.scale], 'numItems') }], 'numItems')
+      : coll([{ matchName: 'internalVolume', displayName: 'Volume', properties: coll([prop('Bypass', false), c.level], 'numItems') }], 'numItems');
+    return c;
+  }
+  function track(video, o = {}) {
+    const t = { video, list: [], isTargeted: () => !!o.targeted, isLocked: () => !!o.locked };
+    Object.defineProperty(t, 'clips', { get: () => coll(t.list.slice(), 'numItems') });
+    t.razor = (tc) => {
+      if (opts.razorFails) { return; }
+      assert.strictEqual(tc, 'TC' + state.head);
+      const c = t.list.find((x) => +x.start.ticks < state.head && state.head < +x.end.ticks);
+      if (!c) { return; }
+      const right = clip(t, c.projectItem.nodeId, state.head, +c.end.ticks, { pos: c.pos.getValue() });
+      c.end = time(state.head);
+      t.list.push(right);
+      state.undo++;
+    };
+    return t;
+  }
+  const v = [track(true, { targeted: true }), track(true), track(true, { locked: true })];
+  const a = [track(false, { targeted: true }), track(false)];
+  v[0].list.push(clip(v[0], 'head', 0, 20 * SECOND, opts.head));
+  a[0].list.push(clip(a[0], 'head', 0, 20 * SECOND));
+  a[1].list.push(clip(a[1], 'music', 0, 60 * SECOND));
+  const seq = {
+    timebase: String(FRAME), end: String(60 * SECOND),
+    videoTracks: coll(v, 'numTracks'), audioTracks: coll(a, 'numTracks'),
+    getPlayerPosition: () => time(state.head), setPlayerPosition: (t) => { state.head = Number(t); }
+  };
+  const qe = { project: {
+    undoStackIndex: () => state.undo, undo: () => { state.undone++; state.undo--; },
+    getActiveSequence: () => ({ CTI: { get timecode() { return 'TC' + state.head; } }, getVideoTrackAt: (i) => v[i], getAudioTrackAt: (i) => a[i] })
+  } };
+  const ctx = vm.createContext({ app: { enableQE() {}, project: { activeSequence: opts.closed ? null : seq } }, qe });
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../panel/jsx/voice.jsx'), 'utf8'), ctx);
+  const run = (name, ...args) => vm.runInContext(`VE.run(${[name, ...args].map((x) => JSON.stringify(x)).join(',')})`, ctx);
+  return { run, state, v, a, clip };
+}
+const y = (c) => Math.round(c.pos.getValue()[1] * 1000) / 1000;
+
+test('split here move up cuts picture and sound, and moves only the part after the cut', () => {
+  const p = premiere();
+  assert.match(p.run('splitMoveUp', 5 * SECOND + 100, 0.25), /^ok/);
+  assert.deepStrictEqual(p.v[0].list.map(y), [0.5, 0.25]);
+  assert.strictEqual(Number(p.v[0].list[1].start.ticks), 5 * SECOND);
+  assert.strictEqual(p.a[0].list.length, 2);
+  assert.strictEqual(p.a[1].list.length, 1, 'music is not cut');
+});
+
+test('move back returns to the earlier framing', () => {
+  const p = premiere({ head: { pos: [0.4, 0.55] } });
+  p.run('splitMoveUp', 5 * SECOND, 0.25);
+  assert.match(p.run('splitMoveBack', 9 * SECOND, 0.4), /^ok/);
+  assert.deepStrictEqual(p.v[0].list.map(y), [0.55, 0.3, 0.55]);
+});
+
+test('undo takes back the whole voice edit, then single steps', () => {
+  const p = premiere();
+  p.run('splitMoveUp', 5 * SECOND, 0.25);
+  p.run('undo');
+  assert.strictEqual(p.state.undone, 3);
+  p.run('undo');
+  assert.strictEqual(p.state.undone, 4);
+});
+
+test('on an existing cut, move up moves without cutting again', () => {
+  const p = premiere();
+  p.run('split', 5 * SECOND, false);
+  assert.match(p.run('split', 5 * SECOND, false), /already a cut/);
+  assert.match(p.run('splitMoveUp', 5 * SECOND, 0.25), /^ok/);
+  assert.deepStrictEqual(p.v[0].list.map(y), [0.5, 0.25]);
+});
+
+test('problems are reported and nothing is changed', () => {
+  assert.match(premiere({ closed: true }).run('split', 0, false), /^error\|Open a sequence/);
+  assert.match(premiere({ razorFails: true }).run('split', SECOND, false), /^error\|Premiere did not make the cut/);
+  assert.match(premiere().run('split', 40 * SECOND, false), /^error\|There is no video clip/);
+  const keyed = premiere({ head: { keyed: true } });
+  assert.match(keyed.run('splitMoveUp', SECOND, 0.25), /^error\|That clip has keyframes/);
+  assert.strictEqual(keyed.v[0].list.length, 1);
+});
+
+test('the talking head is picked under B-roll unless the B-roll is selected', () => {
+  const p = premiere();
+  const broll = p.clip(p.v[1], 'broll', 0, 20 * SECOND);
+  p.v[1].list.push(broll);
+  p.run('splitMoveUp', 5 * SECOND, 0.25);
+  assert.strictEqual(p.v[1].list.length, 1);
+  broll.sel = true;
+  p.run('moveBy', 0, -0.05);
+  assert.strictEqual(y(broll), 0.45);
+});
+
+test('everyday commands', () => {
+  const p = premiere();
+  p.run('split', 5 * SECOND, true);
+  assert.strictEqual(p.a[1].list.length, 2);
+  p.run('jump', -10);
+  assert.strictEqual(p.state.head, 0);
+  p.run('goToCut', 1);
+  assert.strictEqual(p.state.head, 5 * SECOND);
+  p.run('stepFrames', -1);
+  assert.strictEqual(p.state.head, 5 * SECOND - FRAME);
+  p.run('volumeBy', -3);
+  assert.ok(Math.abs(p.a[0].list[0].level.getValue() - 0.12589) < 0.0001);
+  p.run('muteClip', true);
+  assert.strictEqual(p.a[0].list[0].disabled, true);
+  p.run('deleteClip');
+  assert.deepStrictEqual([p.v[0].list.length, p.a[0].list.length, p.a[1].list.length], [1, 1, 2]);
+});
+
+test('every phrase leads to something that exists', () => {
+  const src = fs.readFileSync(path.join(__dirname, '../panel/jsx/voice.jsx'), 'utf8');
+  const all = commands.phrases(false);
+  assert.strictEqual(all.length, commands.GROUPS.flatMap((g) => g.commands.flatMap((c) => c.say)).length, 'no phrase used twice');
+  for (const phrase of all) {
+    const { command: c } = commands.resolve('Premiere ' + phrase, 0.25);
+    assert.ok(c.jsx || c.keys || c.panel, phrase);
+    if (c.jsx) { assert.match(src, new RegExp(`^    ${c.jsx}: function`, 'm'), phrase); }
+  }
+  assert.deepStrictEqual(commands.resolve('back fifteen seconds').args, [-15]);
+  assert.deepStrictEqual(commands.resolve('split here move up', 0.3).args, [0.3]);
+  assert.strictEqual(commands.resolve('hello there'), null);
+});

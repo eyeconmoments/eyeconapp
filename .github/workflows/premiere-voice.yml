@@ -1,0 +1,27 @@
+name: Premiere Voice Editor
+
+on:
+  pull_request:
+    paths: ['premiere-voice/**', '.github/workflows/premiere-voice.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Edit logic
+        run: node --test premiere-voice/tests/voice.test.js
+      - name: Installer
+        shell: powershell
+        run: |
+          & premiere-voice/install.ps1
+          if (-not (Test-Path "$env:APPDATA\Adobe\CEP\extensions\com.eyecon.voiceeditor.panel\CSXS\manifest.xml")) { throw 'panel not installed' }
+          if ((Get-ItemProperty 'HKCU:\Software\Adobe\CSXS.11').PlayerDebugMode -ne '1') { throw 'debug mode not set' }
+      - name: Speech recognition
+        shell: powershell
+        run: premiere-voice/tests/recognition.ps1
