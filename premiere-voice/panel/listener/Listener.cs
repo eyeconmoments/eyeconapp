@@ -317,13 +317,13 @@ namespace EyeconVoice
             else { Subtitles.Button("\u25CF  Listening  \u25A0 Stop", Subtitles.Accepted); }
         }
 
-        // Words the better engine should expect, most used first.
+        // Words the better engine should expect, most used first. Much over 400 letters makes it ten times slower.
         static string Prompt(string[] phrases)
         {
             var repeated = phrases.Where(p => p.Contains("*")).SelectMany(p => p.Substring(0, p.IndexOf('*')).Split('|')).Select(w => w + " " + w);
-            var rest = phrases.Where(p => !p.Contains("*") && !Regex.IsMatch(p, "^(premiere|activate) | stars?$"));
+            var rest = phrases.Where(p => !p.Contains("*") && !Regex.IsMatch(p, "^(premiere|activate) | stars?$|^select (next|previous) (?!ten$)"));
             string all = string.Join(", ", repeated.Concat(rest));
-            return "Commands: " + (all.Length > 800 ? all.Substring(0, all.LastIndexOf(',', 800)) : all) + ".";
+            return "Commands: " + (all.Length > 400 ? all.Substring(0, all.LastIndexOf(',', 400)) : all) + ".";
         }
 
         // For the installer: which speech engine this PC ended up with, and how quick it is.
