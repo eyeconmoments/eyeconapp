@@ -5,6 +5,7 @@ local LrDevelopController = import 'LrDevelopController'
 local LrSelection = import 'LrSelection'
 local LrTasks = import 'LrTasks'
 local LrUndo = import 'LrUndo'
+local Cull = require 'Cull'
 
 -- quick: after "quick edit", sliders change every selected picture and stay in the Library.
 -- pressKeys: set by Session; has the helper press a Lightroom shortcut.
@@ -276,6 +277,10 @@ local ACTIONS = {
     end,
 }
 
+for _, words in ipairs({ 'cull these pictures', 'cull these', 'cull the pictures', 'cull these photos', 'start culling' }) do
+    ACTIONS[words] = Cull.start
+end
+ACTIONS['stop culling'] = Cull.stop
 ACTIONS['undo'] = ACTIONS['undo that']
 ACTIONS['redo'] = ACTIONS['redo that']
 for _, colour in ipairs({ 'red', 'yellow', 'green', 'blue', 'purple' }) do

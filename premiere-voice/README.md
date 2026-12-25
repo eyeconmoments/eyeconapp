@@ -3,7 +3,7 @@
 A docked panel that edits when you speak. Set phrases are recognised on the PC by Windows and by
 [whisper.cpp](https://github.com/ggml-org/whisper.cpp), which the installer downloads (about 70 MB, or 1 GB on a PC with a good NVIDIA card, where a far more accurate model runs), so they are free, work
 offline and never leave it. A floating button starts and stops listening, and speech counts only while Premiere is in front.
-What the speakers play is taken out of the microphone. Whole sentences ("Premiere, split here, move it up 30 percent, then ...")
+What the speakers play is taken out of the microphone. Requests in your own words ("move this up so I can put something at the bottom", or anything after "Premiere")
 are sent to Gemini with your own key, along with nearby clip names, and come back as a list of steps from
 `panel/js/planner.js`. Anything not on that list is refused.
 

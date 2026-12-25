@@ -28,6 +28,7 @@ local catalog = {
         for i = LR.index, LR.index + LR.count - 1 do out[#out + 1] = LR.photos[i] end
         return out
     end,
+    getMultipleSelectedOrAllPhotos = function() return LR.cull end,
     withWriteAccessDo = function(_, _, fn) LR.writing = true; fn(); LR.writing = false; return 'executed' end,
 }
 local function current() return LR.photos[LR.index].settings end
@@ -56,10 +57,11 @@ local modules = {
         selectNone = function() end, flagAsPick = function() end, flagAsReject = function() end, removeFlag = function() end,
         setColorLabel = function(c) LR.label = c end,
     },
-    LrTasks = { sleep = function() end, pcall = pcall },
+    LrTasks = { sleep = function() if LR.whileWaiting then LR.whileWaiting() end end, pcall = pcall, startAsyncTask = function(fn) fn() end },
     LrUndo = { canRedo = function() return true end, redo = function() end, canUndo = function() return true end, undo = function() LR.undone = LR.undone + 1 end },
-    LrDialogs = { showBezel = function() end, message = function() end },
-    LrFileUtils = {}, LrPathUtils = {},
+    LrDialogs = { showBezel = function(t) LR.shown = t end, confirm = function() return 'ok' end, message = function() end },
+    LrFileUtils = { createAllDirectories = function(p) os.execute('mkdir -p ' .. p) end, delete = os.remove, exists = function(p) local f = io.open(p); if f then f:close() end return f ~= nil end },
+    LrPathUtils = { child = function(a, b) return a .. '/' .. b end },
 }
 function import(name) return assert(modules[name], name) end
 
@@ -139,10 +141,44 @@ reset(); Voice.act('straighten'); assert(current().PerspectiveUpright == 3 and c
 
 Voice.act('undo that'); assert(LR.undone == 1)
 
+-- Culling: verdicts land on the right pictures, your own flags are kept, groups break at a pause.
+local Cull = require 'Cull'
+LR.cull = {}
+for i = 1, 40 do
+    LR.cull[i] = { flag = i == 3 and 1 or 0, time = i <= 15 and 1000 + i or 2000 + i,
+        getRawMetadata = function(self, k) if k == 'pickStatus' then return self.flag elseif k == 'dateTimeOriginal' then return self.time end end,
+        setRawMetadata = function(self, _, v) assert(LR.writing); self.flag = v end,
+        requestJpegThumbnail = function(_, _, _, fn) fn('jpeg' .. i) return {} end }
+end
+local sizes = {}
+Cull.requestFile = os.tmpname()
+LR.whileWaiting = function()
+    local f = io.open(Cull.requestFile, 'rb')
+    local text = f and f:read('*a') or ''
+    if f then f:close() end
+    if not text:find('\nend$') then return end
+    os.remove(Cull.requestFile)
+    local verdicts = {}
+    for path in text:gmatch('([^\r\n]+%.jpg)') do
+        local n = tonumber(io.open(path):read('*a'):match('%d+'))
+        verdicts[#verdicts + 1] = n % 5 == 0 and -1 or n % 4 == 0 and 1 or 0
+    end
+    sizes[#sizes + 1] = #verdicts
+    Cull.reply(table.concat(verdicts, ' '), nil)
+end
+assert(Voice.act('cull these pictures') == 'Culling 39 pictures')
+assert(table.concat(sizes, ' ') == '14 24 1', table.concat(sizes, ' '))
+assert(LR.cull[3].flag == 1 and LR.cull[4].flag == 1 and LR.cull[5].flag == -1 and LR.cull[6].flag == 0 and LR.cull[40].flag == -1)
+assert(LR.shown == '39 culled: 8 picks, 8 rejects', LR.shown)
+LR.cull[1].flag = 0
+LR.whileWaiting = function() Cull.reply(nil, 'Gemini did not accept the key') end
+Voice.act('cull these'); assert(LR.shown == 'Gemini did not accept the key. 0 culled: 0 picks, 0 rejects', LR.shown)
+LR.whileWaiting = nil; LR.cull = { LR.cull[1] }; Cull.start = function() return 'Culling' end
+
 -- Everything the helper listens for does something, except "stop listening", which Session handles.
 for line in io.lines(root .. 'phrases.txt') do
     if line:find('^up') then line = 'up down plus minus' elseif line:find('%*') then line = 'next next previous' end
-    if line ~= 'stop listening' then
+    if line ~= 'stop listening' and not line:find('cull') then
         reset(); LR.index = 2; Voice.currentPhoto = LR.photos[2]; Voice.lastPhoto = LR.photos[1]; Voice.slider = 'tint'
         if line == 'copy to selected' then LR.count = 2 end
         local good, why = pcall(Voice.act, line)

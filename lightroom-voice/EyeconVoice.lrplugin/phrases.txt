@@ -110,3 +110,9 @@ quick edit
 auto
 straighten
 auto straighten
+cull these pictures
+cull these
+cull the pictures
+cull these photos
+start culling
+stop culling
