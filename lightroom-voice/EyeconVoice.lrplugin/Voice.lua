@@ -4,18 +4,20 @@ local LrApplicationView = import 'LrApplicationView'
 local LrDevelopController = import 'LrDevelopController'
 local LrSelection = import 'LrSelection'
 local LrTasks = import 'LrTasks'
+local LrDate = import 'LrDate'
 local LrUndo = import 'LrUndo'
 local Cull = require 'Cull'
 
 -- quick: after "quick edit", sliders change every selected picture and stay in the Library.
+-- both: to begin with, and after "temperature and exposure", plus and minus move exposure, up and down temperature. Naming one slider ends it.
 -- pressKeys: set by Session; has the helper press a Lightroom shortcut.
-local Voice = { slider = nil, currentPhoto = nil, lastPhoto = nil, quick = false, pressKeys = nil }
+local Voice = { slider = 'exposure', currentPhoto = nil, lastPhoto = nil, quick = false, both = true, pressKeys = nil }
 
 -- One "up" moves the slider by step. Temperature is in kelvin for raw files, so it has its own step there.
 local SLIDERS = {
     temperature = { param = 'Temperature', step = 5, rawStep = 200 },
     tint = { param = 'Tint', step = 5 },
-    exposure = { param = 'Exposure', step = 0.1 },
+    exposure = { param = 'Exposure', step = 0.2 },
     contrast = { param = 'Contrast', step = 5 },
     highlights = { param = 'Highlights', step = 5 },
     shadows = { param = 'Shadows', step = 5 },
@@ -204,11 +206,37 @@ local function straighten()
     return 'Straightened ' .. pictures(#photos)
 end
 
+local function bothSliders()
+    if not quickEditing() then ensureDevelop() end
+    Voice.both = true
+    Voice.slider = 'exposure'
+    return 'Plus and minus: exposure.  Up and down: temperature'
+end
+
+-- "Reset that" is then for whichever of the two moved last.
+local function nudgeBoth(exposure, temperature)
+    local messages = {}
+    if exposure ~= 0 then Voice.slider = 'exposure' messages[#messages + 1] = nudge(exposure) end
+    if temperature ~= 0 then Voice.slider = 'temperature' messages[#messages + 1] = nudge(temperature) end
+    return table.concat(messages, ', ')
+end
+
+-- When "same again" last moved on by itself, so that a "next" said out of habit doesn't skip a picture.
+local movedOn = 0
+
 local ACTIONS = {
+    ['temperature and exposure'] = bothSliders,
+    ['exposure and temperature'] = bothSliders,
+    ['temperature exposure'] = bothSliders,
     ['same again'] = function()
         local from = lastPhoto()
         selectedPhotos()
         copyLook(from, { LrApplication.activeCatalog():getTargetPhoto() }, 'Same again')
+        -- As with stars, moving on would lose a selection of several.
+        if #selectedPhotos() == 1 then
+            changePicture(1)
+            movedOn = LrDate.currentTime()
+        end
         return 'Same again'
     end,
     ['batch edit'] = function()
@@ -289,6 +317,12 @@ for _, colour in ipairs({ 'red', 'yellow', 'green', 'blue', 'purple' }) do
 end
 ACTIONS['no label'] = function() LrSelection.setColorLabel('none') return 'No label' end
 
+-- For the floating button: what plus and minus are moving.
+function Voice.mode()
+    if Voice.both then return 'Temperature + Exposure' end
+    return Voice.slider:sub(1, 1):upper() .. Voice.slider:sub(2)
+end
+
 -- Carries out a phrase and returns the text to show, if any. Problems you can fix are raised as {message = ...}.
 function Voice.act(phrase)
     Voice.track()
@@ -298,6 +332,7 @@ function Voice.act(phrase)
     local side, more = phrase:match('^select (%a+) (%a+)$')
     if slider and SLIDERS[slider] then
         Voice.slider = slider
+        Voice.both = false
         if quickEditing() then return slider .. ' on ' .. pictures(#selectedPhotos()) .. '  (say plus or minus)' end
         ensureDevelop()
         message = describe(slider, LrDevelopController.getValue(SLIDERS[slider].param)) .. '  (say plus or minus)'
@@ -317,20 +352,26 @@ function Voice.act(phrase)
             LrTasks.sleep(0.1)   -- so the stars land on this picture, not the next
             changePicture(1)
         end
+    elseif phrase == 'next' and LrDate.currentTime() - movedOn < 1.5 then
+        movedOn = 0
+        message = 'Already on the next picture'
     elseif ACTIONS[phrase] then
         message = ACTIONS[phrase]()
     else
-        local steps, moves, words = 0, 0, 0
+        local steps, ups, moves, words = 0, 0, 0, 0   -- ups: how much of steps was "up" and "down"
         for word in phrase:gmatch('%a+') do
             if word == 'up' or word == 'plus' then steps = steps + 1
-            elseif word == 'down' or word == 'minus' then steps = steps - 1
+            elseif word == 'down' or word == 'minus' or word == 'drop' then steps = steps - 1
             elseif word == 'next' then moves = moves + 1
             elseif word == 'previous' then moves = moves - 1
             else return nil end
+            if word == 'up' then ups = ups + 1 elseif word == 'down' then ups = ups - 1 end
             words = words + 1
         end
         if words == 0 then return nil end
-        if phrase:find('next') or phrase:find('previous') then message = changePicture(moves) else message = nudge(steps) end
+        if phrase:find('next') or phrase:find('previous') then message = changePicture(moves)
+        elseif Voice.both then message = nudgeBoth(steps - ups, ups)
+        else message = nudge(steps) end
     end
     Voice.track()
     return message

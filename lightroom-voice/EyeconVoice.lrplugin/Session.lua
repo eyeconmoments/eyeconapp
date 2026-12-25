@@ -75,6 +75,7 @@ function Session.start(paused)
             .. LrPathUtils.child(_PLUGIN.path, 'listen.ps1') .. '" -PhraseFile "'
             .. LrPathUtils.child(_PLUGIN.path, 'phrases.txt') .. '" -OutFile "' .. path .. '" -App Lightroom' .. (paused and ' -Paused' or '') .. '"')
         local position, lines = 0, nil
+        local shownMode
         local waited, heardFromHelper = 0, false
         while _G.eyeconVoiceSession == path do
             position, lines = Session.readNew(path, position)
@@ -83,6 +84,15 @@ function Session.start(paused)
                 if _G.eyeconVoiceSession == path then handle(line) end
             end
             LrTasks.pcall(Voice.track)
+            -- The helper shows this on the floating button, then deletes the file.
+            if Voice.mode() ~= shownMode then
+                local mode = io.open(path .. '.mode', 'wb')
+                if mode then
+                    shownMode = Voice.mode()
+                    mode:write(shownMode)
+                    mode:close()
+                end
+            end
             LrTasks.sleep(0.05)
             waited = waited + 0.05
             if not heardFromHelper and waited > 60 then

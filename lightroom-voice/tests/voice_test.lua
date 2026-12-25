@@ -19,7 +19,7 @@ local function photo(id, settings)
     }
 end
 
-LR = { module = 'library', raw = true, undone = 0 }
+LR = { module = 'library', raw = true, undone = 0, time = 1000 }
 local function reset()
     LR.photos = {}
     for i = 1, 8 do LR.photos[i] = photo(i, { Exposure = 0, Temperature = 5000, CropLeft = i / 10, MaskGroupBasedCorrections = i }) end
@@ -56,7 +56,7 @@ local modules = {
     },
     LrSelection = {
         selectFirstPhoto = function() LR.index, LR.count = 1, 1 end,
-        nextPhoto = function() LR.index, LR.count = LR.index + 1, 1 end,
+        nextPhoto = function() LR.index, LR.count = math.min(LR.index + 1, #LR.photos), 1 end,
         previousPhoto = function() LR.index, LR.count = LR.index - 1, 1 end,
         setRating = function(n) LR.photos[LR.index].stars = n end,
         extendSelection = function(side, n) LR.count = LR.count + n; if side == 'left' then LR.index = LR.index - n end end,
@@ -65,6 +65,7 @@ local modules = {
         setColorLabel = function(c) LR.label = c end,
     },
     LrTasks = { sleep = function() if LR.whileWaiting then LR.whileWaiting() end end, pcall = pcall, startAsyncTask = function(fn) fn() end },
+    LrDate = { currentTime = function() return LR.time end },
     LrUndo = { canRedo = function() return true end, redo = function() end, canUndo = function() return true end, undo = function() LR.undone = LR.undone + 1 end },
     LrDialogs = { showBezel = function(t) LR.shown = t end, confirm = function() return 'ok' end, message = function() end },
     LrFileUtils = { createAllDirectories = function(p) os.execute('mkdir -p ' .. p) end, delete = os.remove, exists = function(p) local f = io.open(p); if f then f:close() end return f ~= nil end },
@@ -75,25 +76,37 @@ function import(name) return assert(modules[name], name) end
 local Voice = require 'Voice'
 local function near(a, b) assert(math.abs(a - b) < 1e-6, tostring(a) .. ' is not ' .. tostring(b)) end
 
--- Nothing chosen yet: explains itself and changes nothing.
-local ok, err = pcall(Voice.act, 'up')
-assert(not ok and err.message:find('activate'))
+-- To begin with, plus and minus move exposure, up and down temperature.
+assert(Voice.mode() == 'Temperature + Exposure')
+local wasTemperature = current().Temperature
+Voice.act('plus plus'); Voice.act('drop'); near(current().Exposure, 0.2)
+Voice.act('up'); near(current().Temperature, wasTemperature + 200)
+Voice.act('down'); Voice.act('minus'); near(current().Exposure, 0); near(current().Temperature, wasTemperature)
 
 -- Sliders: one step per word, within the slider's limits.
 assert(Voice.act('activate exposure') == 'Exposure +0.00  (say plus or minus)')
 assert(LR.module == 'develop')
-assert(Voice.act('up up up up up') == 'Exposure +0.50')
-Voice.act('down'); near(current().Exposure, 0.4)
+assert(Voice.act('up up up up up') == 'Exposure +1.00')
+assert(Voice.mode() == 'Exposure')
+Voice.act('down'); near(current().Exposure, 0.8)
 Voice.act('activate temperature'); Voice.act('up up'); near(current().Temperature, 5400)
-near(current().Exposure, 0.4)
+near(current().Exposure, 0.8)
 LR.raw = false; current().Temperature = 98; Voice.act('up'); near(current().Temperature, 100)
 LR.raw = true; current().Temperature = 5400
 
 -- Same again copies the last picture's look but not its crop or masks.
 Voice.act('next')
 assert(LR.index == 2)
-Voice.act('same again')
-near(current().Exposure, 0.4); near(current().Temperature, 5400)
+-- Then it goes to the next picture, and a "next" said straight after out of habit doesn't skip one.
+Voice.act('same again'); assert(LR.index == 3)
+Voice.act('next'); assert(LR.index == 3)
+Voice.act('next'); assert(LR.index == 4)
+LR.time = LR.time + 10
+Voice.act('same again'); assert(LR.index == 5); near(LR.photos[4].settings.Exposure, 0)
+LR.time = LR.time + 10
+Voice.act('next'); assert(LR.index == 6)
+LR.index = 2; Voice.track()
+near(current().Exposure, 0.8); near(current().Temperature, 5400)
 near(current().CropLeft, 0.2); assert(current().MaskGroupBasedCorrections == 2)
 
 -- Batch edit: the last picture's look onto everything selected, and nothing else.
@@ -110,7 +123,7 @@ near(LR.photos[4].settings.Exposure, 2); near(LR.photos[2].settings.Exposure, 1)
 
 -- Clicking to another picture (not by voice) also updates what "last" means.
 LR.index, LR.count = 8, 1; Voice.track()
-Voice.act('same again'); near(current().Exposure, 2)
+Voice.act('same again'); near(LR.photos[8].settings.Exposure, 2)
 
 -- Choosing in the Library: "next" leaves pictures unrated and never leaves the Library.
 reset(); LR.module = 'library'
@@ -122,9 +135,9 @@ Voice.act('previous'); Voice.act('no stars'); assert(LR.photos[5].stars == 0 and
 assert(LR.module == 'library')
 
 -- A slider stays chosen on the next picture, with no "activate".
-Voice.act('exposure'); Voice.act('plus plus'); near(current().Exposure, 0.2)
+Voice.act('exposure'); Voice.act('plus plus'); near(current().Exposure, 0.4)
 assert(Voice.act('next') == 'Exposure +0.00')
-Voice.act('minus'); near(current().Exposure, -0.1)
+Voice.act('minus'); near(current().Exposure, -0.2)
 
 -- Everyday selecting. Stars on several pictures keep the selection.
 reset(); LR.module = 'library'
