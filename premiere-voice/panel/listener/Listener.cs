@@ -315,7 +315,7 @@ namespace EyeconVoice
                 int start = SoundStart(h.Wav);
                 line.Begin();
                 line.Sound(h.Wav, start, h.Wav.Length - start);
-                string text = line.End(AnswerMs, AnswerMs, soFar => SameCommand(soFar, h));
+                string text = line.End(AnswerMs, 1500, soFar => SameCommand(soFar, h));
                 if (text == null) { Note("liveProblem", LiveEar.Trouble, "", 0); }
                 return text;
             }
