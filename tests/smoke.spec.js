@@ -26,7 +26,8 @@ const FETCH_MOCK_SCRIPT = `
       const method = (init && init.method) || 'GET';
       if (method !== 'GET') (window.__dbWrites = window.__dbWrites || []).push({ method, url, body: init.body ? JSON.parse(init.body) : null });
       const body = url.includes('/employees') ? JSON.stringify(EMPLOYEES)
-        : url.includes('/inquiries') && method === 'GET' ? JSON.stringify(window.__INQUIRIES || []) : '[]';
+        : url.includes('/inquiries') && method === 'GET' ? JSON.stringify(window.__INQUIRIES || [])
+        : url.includes('/jobs') && method === 'GET' ? JSON.stringify(window.__JOBS || []) : '[]';
       return Promise.resolve(new Response(body, { status: 200, headers: { 'Content-Type': 'application/json' } }));
     }
     // Netlify functions
@@ -167,4 +168,53 @@ test('CRM keeps freshly quoted leads live, newest first, and can reinstate decli
   expect(write.event_date).toBe(newDate);
   expect(write.notes.startsWith('Original note')).toBe(true);
   expect(errors, `Page errors:\n${errors.join('\n')}`).toHaveLength(0);
+});
+
+// A 5-minute item is stored as durationMins with no `duration`; the live views used to count it as 30 minutes.
+const TODAY_JOB = {
+  id: 50, job_name: 'Tonight Wedding', shoot_date: '2027-03-10', stages: [],
+  itinerary: {
+    startTime: '20:15', endTime: '22:15', venue: '', notes: '', isLive: true,
+    scheduleItems: [
+      { id: 'food', name: 'Food', color: '#84cc16', duration: 6, groupId: 'g1' },
+      { id: 'couple', name: 'Couple Shots', color: '#a855f7', duration: 6, groupId: 'g1' },
+      { id: 'cake', name: 'Cake', color: '#14b8a6', durationMins: 5 },
+      { id: 'stage', name: 'Stage Shots', color: '#8b5cf6', duration: 4 },
+      { id: 'rukhsati', name: 'Rukhsati', color: '#e11d48', duration: 2 },
+    ],
+  },
+};
+
+async function openWithJob(page, userId, job) {
+  await setup(page, { userId });
+  await page.clock.setFixedTime(new Date('2027-03-10T20:20:00'));
+  await page.addInitScript(j => { window.__JOBS = [j]; }, job);
+  await page.goto('/');
+  await page.waitForTimeout(3000); // the live badge pulses too, so waitForLoad can't be used here
+  await dismissModal(page);
+}
+
+const row = (page, name) => page.locator('button, div.rounded-xl').filter({ hasText: name }).filter({ hasText: /\d\d:\d\d/ }).last();
+
+test('live itinerary keeps 5-minute items at 5 minutes for staff', async ({ page }) => {
+  await openWithJob(page, 3, TODAY_JOB);
+  await expect(row(page, 'Cake')).toContainText('21:45');
+  await expect(row(page, 'Stage Shots')).toContainText('21:50');
+  await expect(row(page, 'Rukhsati')).toContainText('22:50');
+});
+
+test('live itinerary keeps 5-minute items at 5 minutes for admin', async ({ page }) => {
+  await openWithJob(page, 1, TODAY_JOB);
+  await page.getByRole('button', { name: /Upcoming/ }).first().click();
+  await expect(page.getByRole('heading', { name: /Itinerary Builder/ })).toBeVisible();
+  await expect(row(page, 'Stage Shots')).toContainText('21:50');
+  await expect(row(page, 'Rukhsati')).toContainText('22:50');
+});
+
+test('itinerary builder warns when the schedule runs past the finish', async ({ page }) => {
+  await openWithJob(page, 1, { ...TODAY_JOB, itinerary: { ...TODAY_JOB.itinerary, isLive: false } });
+  await page.getByRole('button', { name: /Upcoming/ }).first().click();
+  await expect(page.getByRole('heading', { name: /Itinerary Builder/ })).toBeVisible();
+  await page.getByRole('button', { name: '▼ Expand' }).click();
+  await expect(page.getByText('Runs until 23:20, 65 min past the 22:15 finish')).toBeVisible();
 });

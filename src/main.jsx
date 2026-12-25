@@ -219,7 +219,38 @@ const findInquiryForQuote = (inquiries, quote) => {
 };
 
 // Duration helper — supports legacy `duration` (slots × 15 min) and new `durationMins` (actual minutes)
-const getItemMins = (item) => item.durationMins !== undefined ? item.durationMins : (item.duration || 2) * 15;
+const getItemMins = (item) => item.durationMins ?? (item.duration || 2) * 15;
+
+const timeToMins = (t) => { if (!t) return 0; const [h, m] = t.split(':').map(Number); return h * 60 + (m || 0); };
+const minsToTime = (mins) => `${String(Math.floor(mins / 60) % 24).padStart(2, '0')}:${String(mins % 60).padStart(2, '0')}`;
+
+// Works out when each itinerary item starts. Every view must use this, so they all show the same times.
+// Neighbouring items sharing a groupId run side by side, and the longest one decides when the next item starts.
+const buildSchedule = (scheduleItems, startTime) => {
+  const items = scheduleItems || [];
+  const timed = [];
+  let cum = timeToMins(startTime || '10:00');
+  let i = 0;
+  while (i < items.length) {
+    const groupId = items[i].groupId;
+    let j = i + 1;
+    if (groupId) while (j < items.length && items[j].groupId === groupId) j++;
+    const group = items.slice(i, j);
+    const start = !groupId && items[i].time ? timeToMins(items[i].time) : cum;
+    group.forEach((item, k) => timed.push({ ...item, _origIdx: i + k, computedTime: minsToTime(start), computedMins: start }));
+    cum = start + Math.max(...group.map(getItemMins));
+    i = j;
+  }
+  return { timed, endMins: cum };
+};
+
+// Minutes the schedule runs past the finish time (0 if it fits). A finish before the start means after midnight.
+const getOverrunMins = (itinerary) => {
+  const start = timeToMins(itinerary.startTime || '10:00');
+  let finish = timeToMins(itinerary.endTime || '22:00');
+  if (finish <= start) finish += 24 * 60;
+  return Math.max(0, buildSchedule(itinerary.scheduleItems, itinerary.startTime).endMins - finish);
+};
 
 const { useState, useEffect } = React;
 
@@ -706,30 +737,7 @@ function ClientPortalView({ token, readOnly }) {
 
   // ── Read-only shared view (family & friends link) ─────────────────────────
   if (readOnly && itin) {
-    const roTimes = (() => {
-      const times = []; let cur = itin.startTime || '10:00';
-      const items = itin.scheduleItems || [];
-      let i = 0;
-      while (i < items.length) {
-        const it = items[i];
-        if (it.groupId) {
-          let j = i; const grp = [];
-          while (j < items.length && items[j].groupId === it.groupId) { grp.push(items[j]); j++; }
-          const maxMins = Math.max(...grp.map(g => getItemMins(g)));
-          grp.forEach(() => times.push(cur));
-          const [h, m] = cur.split(':').map(Number);
-          cur = `${String(Math.floor((h*60+m+maxMins)/60)).padStart(2,'0')}:${String((h*60+m+maxMins)%60).padStart(2,'0')}`;
-          i = j;
-        } else {
-          times.push(cur);
-          const [h, m] = cur.split(':').map(Number);
-          const tot = h * 60 + m + getItemMins(it);
-          cur = `${String(Math.floor(tot/60)).padStart(2,'0')}:${String(tot%60).padStart(2,'0')}`;
-          i++;
-        }
-      }
-      return times;
-    })();
+    const roTimes = buildSchedule(itin.scheduleItems, itin.startTime).timed.map(it => it.computedTime);
     const toggleExpand = (idx) => setExpandedItems(prev => ({ ...prev, [idx]: !prev[idx] }));
     return (
       <div style={{minHeight:'100vh',background:navy,fontFamily:'system-ui,-apple-system,sans-serif'}}>
@@ -813,17 +821,8 @@ function ClientPortalView({ token, readOnly }) {
       { label: 'Celebrations', items: ['Cake & Rings','Couple Shots','Stage Shots','First Dance','Speeches','Rukhsati','Reception'] },
       { label: 'Other', items: ['Family Photos','Group Photos','Food','Fireworks','Send-Off','End'] },
     ];
-    const addMins2 = (t, m) => {
-      const [h, mn] = t.split(':').map(Number);
-      const tot = h * 60 + mn + m;
-      return `${String(Math.floor(tot / 60)).padStart(2, '0')}:${String(tot % 60).padStart(2, '0')}`;
-    };
     const itemDurMins = (item) => getItemMins(item);
-    const itemTimes = (() => {
-      const times = []; let cur = itin.startTime || '10:00';
-      (itin.scheduleItems || []).forEach(it => { times.push(cur); cur = addMins2(cur, itemDurMins(it)); });
-      return times;
-    })();
+    const itemTimes = buildSchedule(itin.scheduleItems, itin.startTime).timed.map(it => it.computedTime);
     const addItem = (name) => {
       setItin(p => ({ ...p, scheduleItems: [...p.scheduleItems, { id: Date.now() + Math.random(), name, color: '#C1A76A', duration: 2 }] }));
     };
@@ -893,22 +892,7 @@ function ClientPortalView({ token, readOnly }) {
           </div>
         )}
         {itin.scheduleItems.length > 0 && (() => {
-          const addM2 = (t, m) => { const [h,mn] = t.split(':').map(Number); const tot = h*60+mn+m; return `${String(Math.floor(tot/60)).padStart(2,'0')}:${String(tot%60).padStart(2,'0')}`; };
-          const times2 = []; let cur2 = itin.startTime || '10:00';
-          const _si2 = itin.scheduleItems; let _ii2 = 0;
-          while (_ii2 < _si2.length) {
-            const _it2 = _si2[_ii2];
-            if (_it2.groupId) {
-              let _jj2 = _ii2; const _grp2 = [];
-              while (_jj2 < _si2.length && _si2[_jj2].groupId === _it2.groupId) { _grp2.push(_si2[_jj2]); _jj2++; }
-              const _mxM2 = Math.max(..._grp2.map(g => getItemMins(g)));
-              _grp2.forEach(() => times2.push(cur2));
-              cur2 = addM2(cur2, _mxM2);
-              _ii2 = _jj2;
-            } else {
-              times2.push(cur2); cur2 = addM2(cur2, getItemMins(_it2)); _ii2++;
-            }
-          }
+          const times2 = buildSchedule(itin.scheduleItems, itin.startTime).timed.map(it => it.computedTime);
           return (
             <div style={card}>
               <span style={label}>Your schedule ({itin.scheduleItems.length} moments)</span>
@@ -981,8 +965,7 @@ function ClientPortalView({ token, readOnly }) {
         {/* Wizard for adding moments */}
         {wizardStep !== null && (() => {
           const insertIdx = wizardInsertIdx !== null ? wizardInsertIdx : itin.scheduleItems.length;
-          let wizTime = itin.startTime || '10:00';
-          for (let i = 0; i < insertIdx; i++) wizTime = addMins2(wizTime, itemDurMins(itin.scheduleItems[i]));
+          const wizTime = minsToTime(buildSchedule(itin.scheduleItems.slice(0, insertIdx), itin.startTime).endMins);
           const confirmAdd = (dur) => {
             const newItem = {id:Date.now()+Math.random(), name:wizardMoment, color:gold, duration:dur, clientAdded:true};
             const logEntry = {timestamp:new Date().toISOString(), type:'added', itemName:wizardMoment};
@@ -7996,28 +7979,7 @@ Notes: ${j.notes || 'none'}`;
                     notes: job.itinerary?.notes || '',
                   };
                   const isLive = liveItineraryJob === job.id;
-                  const toMins2 = (t) => { if (!t) return 0; const [h,m] = t.split(':').map(Number); return h*60+(m||0); };
-                  const schedItems = itin.scheduleItems || [];
-                  let cum2 = toMins2(itin.startTime || '10:00');
-                  const itemsT2 = [];
-                  let si2 = 0;
-                  while (si2 < schedItems.length) {
-                    const it2 = schedItems[si2];
-                    if (it2.groupId) {
-                      const grp2 = [];
-                      let gj2 = si2;
-                      while (gj2 < schedItems.length && schedItems[gj2].groupId === it2.groupId) { grp2.push(schedItems[gj2]); gj2++; }
-                      const maxD2 = Math.max(...grp2.map(g => g.duration || 2));
-                      const ct2 = `${String(Math.floor(cum2/60)%24).padStart(2,'0')}:${String(cum2%60).padStart(2,'0')}`;
-                      grp2.forEach(g => itemsT2.push({ ...g, computedTime: ct2, computedMins: cum2 }));
-                      cum2 += maxD2 * 15; si2 = gj2;
-                    } else {
-                      const im2 = it2.time ? toMins2(it2.time) : cum2;
-                      if (!it2.time) cum2 += (it2.duration || 2) * 15; else cum2 = im2 + (it2.duration || 2) * 15;
-                      itemsT2.push({ ...it2, computedTime: `${String(Math.floor(im2/60)%24).padStart(2,'0')}:${String(im2%60).padStart(2,'0')}`, computedMins: im2 });
-                      si2++;
-                    }
-                  }
+                  const itemsT2 = buildSchedule(itin.scheduleItems, itin.startTime).timed;
                   const now2 = new Date();
                   const nowM2 = now2.getHours() * 60 + now2.getMinutes();
                   let curIdx2 = -1;
@@ -8095,10 +8057,10 @@ Notes: ${j.notes || 'none'}`;
                               const isCur2 = curM2 >= 0 && item2.computedMins === curM2;
                               const isPst2 = !isCur2 && curM2 >= 0 && item2.computedMins < curM2;
                               const isNxt2 = !isCur2 && !isPst2 && item2.computedMins === nxtM2;
-                              const grpDur2 = Math.max(...itemsT2.filter(it => it.computedMins === item2.computedMins).map(it => (it.duration||2))) * 15;
+                              const grpDur2 = Math.max(...itemsT2.filter(it => it.computedMins === item2.computedMins).map(getItemMins));
                               const expKey2 = `top-${job.id}-${idx2}`;
                               const isExp2 = liveExpandedItems.has(expKey2);
-                              const hasDet2 = item2.notes || item2.location || item2.duration;
+                              const hasDet2 = item2.notes || item2.location || getItemMins(item2);
                               return (
                                 <div key={idx2} className={`rounded-xl transition-all ${
                                   isCur2 ? 'p-4 border-2' : isPst2 ? 'p-2 opacity-40' : isNxt2 ? 'p-3 border' : 'p-2.5'
@@ -8117,7 +8079,7 @@ Notes: ${j.notes || 'none'}`;
                                           {isCur2 ? <span className="text-orange-500 font-semibold"> — NOW · {grpDur2}min</span>
                                            : isNxt2 ? <span className="text-blue-500 font-semibold"> — up next</span>
                                            : isPst2 ? ' — done'
-                                           : item2.duration ? ` · ${item2.duration * 15}min` : ''}
+                                           : ` · ${getItemMins(item2)}min`}
                                         </p>
                                       </div>
                                       <div className="flex items-center gap-1.5 flex-shrink-0">
@@ -8303,40 +8265,6 @@ Notes: ${j.notes || 'none'}`;
             localStorage.setItem('eyecon_parked_itins', JSON.stringify(updated));
           };
 
-          // Compute times cumulatively — duration units are × 15 min (matches admin builder)
-          const toMins = (t) => { if (!t) return 0; const [h,m] = t.split(':').map(Number); return h*60+(m||0); };
-          const computeTimes = (scheduleItems, startTime) => {
-            let cum = toMins(startTime || '10:00');
-            const result = [];
-            let i = 0;
-            while (i < scheduleItems.length) {
-              const item = scheduleItems[i];
-              const gid = item.groupId;
-              if (gid) {
-                // Collect consecutive items sharing this groupId (concurrent — advance time once)
-                const group = [];
-                let j = i;
-                while (j < scheduleItems.length && scheduleItems[j].groupId === gid) { group.push(scheduleItems[j]); j++; }
-                const groupMins = cum;
-                const maxDur = Math.max(...group.map(g => g.duration || 2));
-                const hh = Math.floor(groupMins / 60) % 24;
-                const mm = groupMins % 60;
-                const computedTime = `${String(hh).padStart(2,'0')}:${String(mm).padStart(2,'0')}`;
-                group.forEach(g => result.push({ ...g, computedTime }));
-                cum += maxDur * 15;
-                i = j;
-              } else {
-                const itemMins = item.time ? toMins(item.time) : cum;
-                if (!item.time) cum += (item.duration || 2) * 15;
-                else cum = itemMins + (item.duration || 2) * 15;
-                const hh = Math.floor(itemMins / 60) % 24;
-                const mm = itemMins % 60;
-                result.push({ ...item, computedTime: `${String(hh).padStart(2,'0')}:${String(mm).padStart(2,'0')}` });
-                i++;
-              }
-            }
-            return result;
-          };
 
           // Category colour dot
           const catColour = (label='') => {
@@ -8354,7 +8282,7 @@ Notes: ${j.notes || 'none'}`;
 
           const renderItinCard = (job, itin, keyPrefix='live') => {
             const scheduleItems = itin.scheduleItems || [];
-            const itemsWithTime = computeTimes(scheduleItems, itin.startTime);
+            const itemsWithTime = buildSchedule(scheduleItems, itin.startTime).timed;
             const isCollapsed = collapsedItineraries.has(keyPrefix + job.jobName);
             const toggleCollapse = () => setCollapsedItineraries(prev => {
               const next = new Set(prev); const k = keyPrefix + job.jobName;
@@ -8452,7 +8380,7 @@ Notes: ${j.notes || 'none'}`;
                                 <p className={`text-sm font-semibold ${darkMode ? 'text-white' : 'text-gray-800'}`}>{item.label || item.name || 'Item'}</p>
                                 {item.notes && <p className={`text-xs mt-0.5 ${darkMode ? 'text-gray-400' : 'text-gray-500'}`}>{item.notes}</p>}
                               </div>
-                              {item.duration && <span className={`text-xs shrink-0 px-1.5 py-0.5 rounded ${darkMode ? 'bg-gray-700 text-gray-400' : 'bg-gray-100 text-gray-500'}`}>{item.duration * 15}min</span>}
+                              <span className={`text-xs shrink-0 px-1.5 py-0.5 rounded ${darkMode ? 'bg-gray-700 text-gray-400' : 'bg-gray-100 text-gray-500'}`}>{getItemMins(item)}min</span>
                             </div>
                           ))}
                         </div>
@@ -10422,27 +10350,7 @@ Notes: ${j.notes || 'none'}`;
                 {isToday && todayJob.itinerary?.isLive === true && (() => {
                   const _itin = todayJob.itinerary || {};
                   const _items = _itin.scheduleItems || [];
-                  const _toMins = t => { if (!t) return 0; const [h,m] = t.split(':').map(Number); return h*60+(m||0); };
-                  let _cum = _toMins(_itin.startTime || '10:00');
-                  const _withTime = [];
-                  let _si = 0;
-                  while (_si < _items.length) {
-                    const _it = _items[_si];
-                    if (_it.groupId) {
-                      const _grp = [];
-                      let _gj = _si;
-                      while (_gj < _items.length && _items[_gj].groupId === _it.groupId) { _grp.push({ ..._items[_gj], _origIdx: _gj }); _gj++; }
-                      const _maxD = Math.max(..._grp.map(g => getItemMins(g)));
-                      const _ct = `${String(Math.floor(_cum/60)%24).padStart(2,'0')}:${String(_cum%60).padStart(2,'0')}`;
-                      _grp.forEach(g => _withTime.push({ ...g, computedTime: _ct, computedMins: _cum }));
-                      _cum += _maxD; _si = _gj;
-                    } else {
-                      const _im = _it.time ? _toMins(_it.time) : _cum;
-                      if (!_it.time) _cum += getItemMins(_it); else _cum = _im + getItemMins(_it);
-                      _withTime.push({ ..._it, _origIdx: _si, computedTime: `${String(Math.floor(_im/60)%24).padStart(2,'0')}:${String(_im%60).padStart(2,'0')}`, computedMins: _im });
-                      _si++;
-                    }
-                  }
+                  const _withTime = buildSchedule(_items, _itin.startTime).timed;
                   const _nowMins = new Date().getHours() * 60 + new Date().getMinutes();
                   let _curIdx = -1;
                   for (let i = 0; i < _withTime.length; i++) {
@@ -12449,35 +12357,7 @@ Notes: ${j.notes || 'none'}`;
                   const isLive = liveItineraryJob === job.id;
                   const now = new Date();
                   const nowMins = now.getHours() * 60 + now.getMinutes();
-                  const toMins = (t) => { if (!t) return 0; const [h,m] = t.split(':').map(Number); return h*60+(m||0); };
-                  // Build times from start + cumulative durations — duration units are × 15 min
-                  const startMins = toMins(itin.startTime || '10:00');
-                  let cumulativeMins = startMins;
-                  const itemsWithTime = [];
-                  let _si = 0;
-                  while (_si < scheduleItems.length) {
-                    const _item = scheduleItems[_si];
-                    const _gid = _item.groupId;
-                    if (_gid) {
-                      const _group = [];
-                      let _gj = _si;
-                      while (_gj < scheduleItems.length && scheduleItems[_gj].groupId === _gid) { _group.push(scheduleItems[_gj]); _gj++; }
-                      const _gMins = cumulativeMins;
-                      const _maxDur = Math.max(..._group.map(g => getItemMins(g)));
-                      const _hh = Math.floor(_gMins / 60) % 24, _mm = _gMins % 60;
-                      const _ct = `${String(_hh).padStart(2,'0')}:${String(_mm).padStart(2,'0')}`;
-                      _group.forEach(g => itemsWithTime.push({ ...g, computedTime: _ct, computedMins: _gMins }));
-                      cumulativeMins += _maxDur;
-                      _si = _gj;
-                    } else {
-                      const itemTime = _item.time ? toMins(_item.time) : cumulativeMins;
-                      if (!_item.time) cumulativeMins += getItemMins(_item);
-                      else cumulativeMins = itemTime + getItemMins(_item);
-                      const hh = Math.floor(itemTime / 60) % 24, mm = itemTime % 60;
-                      itemsWithTime.push({ ..._item, computedTime: `${String(hh).padStart(2,'0')}:${String(mm).padStart(2,'0')}`, computedMins: itemTime });
-                      _si++;
-                    }
-                  }
+                  const itemsWithTime = buildSchedule(scheduleItems, itin.startTime).timed;
                   // Find current item by time (skip duplicate computedMins from concurrent groups)
                   let currentIdx = -1;
                   for (let i = 0; i < itemsWithTime.length; i++) {
@@ -12561,10 +12441,10 @@ Notes: ${j.notes || 'none'}`;
                                   const isCurrent = _curMins >= 0 && item.computedMins === _curMins;
                                   const isPast = !isCurrent && _curMins >= 0 && item.computedMins < _curMins;
                                   const isNext = !isCurrent && !isPast && item.computedMins === _nextMins;
-                                  const groupDurMins = Math.max(...itemsWithTime.filter(it => it.computedMins === item.computedMins).map(it => (it.duration||2))) * 15;
+                                  const groupDurMins = Math.max(...itemsWithTime.filter(it => it.computedMins === item.computedMins).map(getItemMins));
                                   const expandKey = `${job.id}-${idx}`;
                                   const isExpanded = liveExpandedItems.has(expandKey);
-                                  const hasDetails = item.notes || item.location || item.duration;
+                                  const hasDetails = item.notes || item.location || getItemMins(item);
                                   return (
                                     <div key={idx} className={`rounded-xl transition-all ${
                                       isCurrent ? 'p-4 border-2' :
@@ -12586,7 +12466,7 @@ Notes: ${j.notes || 'none'}`;
                                               {isCurrent ? <span className="text-orange-500 font-semibold"> — NOW · {groupDurMins}min</span>
                                                : isNext   ? <span className="text-blue-500 font-semibold"> — up next</span>
                                                : isPast   ? ' — done'
-                                               : item.duration ? ` · ${item.duration * 15}min` : ''}
+                                               : ` · ${getItemMins(item)}min`}
                                             </p>
                                           </div>
                                           <div className="flex items-center gap-1.5 flex-shrink-0">
@@ -12640,7 +12520,7 @@ Notes: ${j.notes || 'none'}`;
                               <div className="w-2 h-2 rounded-full flex-shrink-0" style={{background: item.color || '#888'}}></div>
                               <span className={`text-xs w-12 flex-shrink-0 font-mono ${darkMode ? 'text-gray-400' : 'text-gray-500'}`}>{item.computedTime}</span>
                               <span className={`text-sm ${darkMode ? 'text-gray-200' : 'text-gray-700'}`}>{item.name || item.label || 'Item'}</span>
-                              {item.duration && <span className={`ml-auto text-xs ${darkMode ? 'text-gray-500' : 'text-gray-400'}`}>{item.duration * 15}m</span>}
+                              <span className={`ml-auto text-xs ${darkMode ? 'text-gray-500' : 'text-gray-400'}`}>{getItemMins(item)}m</span>
                             </div>
                           ))}
                         </div>
@@ -13331,11 +13211,7 @@ Notes: ${j.notes || 'none'}`;
     };
     
     // Helper to add minutes to time
-    const addMinsToTime = (time, mins) => {
-      const [h, m] = time.split(':').map(Number);
-      const total = h * 60 + m + mins;
-      return `${Math.floor(total / 60).toString().padStart(2, '0')}:${(total % 60).toString().padStart(2, '0')}`;
-    };
+    const addMinsToTime = (time, mins) => minsToTime(timeToMins(time) + mins);
     
     const handleDragStart = (e, item, itemIndex = null) => {
       e.dataTransfer.setData('text/plain', JSON.stringify({ ...item, itemIndex }));
@@ -13356,7 +13232,7 @@ Notes: ${j.notes || 'none'}`;
     const handleDrop = (e, jobId) => {
       e.preventDefault();
       const data = JSON.parse(e.dataTransfer.getData('text/plain'));
-      const item = { id: data.id, name: data.name, color: data.color, duration: data.duration || 2, notes: data.notes || '' };
+      const item = { id: data.id, name: data.name, color: data.color, duration: data.duration || 2, ...(data.durationMins !== undefined ? { durationMins: data.durationMins } : {}), notes: data.notes || '' };
 
       setEditingJobs(jobs => {
         const updated = jobs.map(j => {
@@ -13383,7 +13259,7 @@ Notes: ${j.notes || 'none'}`;
       e.stopPropagation();
       const data = JSON.parse(e.dataTransfer.getData('text/plain'));
       const newGroupId = groupId.startsWith('single-') ? `group-${Date.now()}` : groupId;
-      const item = { id: data.id, name: data.name, color: data.color, duration: data.duration || 2, notes: data.notes || '', groupId: newGroupId };
+      const item = { id: data.id, name: data.name, color: data.color, duration: data.duration || 2, ...(data.durationMins !== undefined ? { durationMins: data.durationMins } : {}), notes: data.notes || '', groupId: newGroupId };
       
       setEditingJobs(jobs => {
         const updated = jobs.map(j => {
@@ -14552,27 +14428,7 @@ The Eyecon Moments Team
                       {liveItineraryJob === job.id && (() => {
                         // ── Live view ──────────────────────────────────────────
                         const _items = itinerary.scheduleItems || [];
-                        const _toMins = (t) => { if (!t) return 0; const [h,m] = t.split(':').map(Number); return h*60+(m||0); };
-                        let _cum = _toMins(itinerary.startTime || '10:00');
-                        const _withTime = [];
-                        let _si = 0;
-                        while (_si < _items.length) {
-                          const _it = _items[_si];
-                          if (_it.groupId) {
-                            const _grp = [];
-                            let _gj = _si;
-                            while (_gj < _items.length && _items[_gj].groupId === _it.groupId) { _grp.push(_items[_gj]); _gj++; }
-                            const _maxD = Math.max(..._grp.map(g => g.duration || 2));
-                            const _ct = `${String(Math.floor(_cum/60)%24).padStart(2,'0')}:${String(_cum%60).padStart(2,'0')}`;
-                            _grp.forEach(g => _withTime.push({ ...g, computedTime: _ct, computedMins: _cum }));
-                            _cum += _maxD * 15; _si = _gj;
-                          } else {
-                            const _im = _it.time ? _toMins(_it.time) : _cum;
-                            if (!_it.time) _cum += (_it.duration || 2) * 15; else _cum = _im + (_it.duration || 2) * 15;
-                            _withTime.push({ ..._it, computedTime: `${String(Math.floor(_im/60)%24).padStart(2,'0')}:${String(_im%60).padStart(2,'0')}`, computedMins: _im });
-                            _si++;
-                          }
-                        }
+                        const _withTime = buildSchedule(_items, itinerary.startTime).timed;
                         const _now = new Date();
                         const _nowMins = _now.getHours() * 60 + _now.getMinutes();
                         let _curIdx = -1;
@@ -14635,10 +14491,10 @@ The Eyecon Moments Team
                                 const isCurrent = _curMins >= 0 && item.computedMins === _curMins;
                                 const isPast = !isCurrent && _curMins >= 0 && item.computedMins < _curMins;
                                 const isNext = !isCurrent && !isPast && item.computedMins === _nextMins;
-                                const groupDurMins = Math.max(..._withTime.filter(it => it.computedMins === item.computedMins).map(it => (it.duration||2))) * 15;
+                                const groupDurMins = Math.max(..._withTime.filter(it => it.computedMins === item.computedMins).map(getItemMins));
                                 const expandKey = `admin-${job.id}-${idx}`;
                                 const isExpanded = liveExpandedItems.has(expandKey);
-                                const hasDetails = item.notes || item.location || item.duration;
+                                const hasDetails = item.notes || item.location || getItemMins(item);
                                 return (
                                   <div key={idx} className={`rounded-xl transition-all ${
                                     isCurrent ? 'p-4 border-2' :
@@ -14660,7 +14516,7 @@ The Eyecon Moments Team
                                             {isCurrent ? <span className="text-orange-500 font-semibold"> — NOW · {groupDurMins}min</span>
                                              : isNext   ? <span className="text-blue-500 font-semibold"> — up next</span>
                                              : isPast   ? ' — done'
-                                             : item.duration ? ` · ${item.duration * 15}min` : ''}
+                                             : ` · ${getItemMins(item)}min`}
                                           </p>
                                         </div>
                                         <div className="flex items-center gap-1.5 flex-shrink-0">
@@ -14738,6 +14594,11 @@ The Eyecon Moments Team
                       {/* Timeline Grid - Sequential Drag & Drop */}
                       <div className={`p-4 ${darkMode ? 'bg-gray-800' : 'bg-white'}`}>
                         <p className={`text-sm font-semibold mb-2 ${darkMode ? 'text-gray-300' : 'text-gray-700'}`}>⏰ Drag items to build schedule • Drop on existing box to add concurrent items</p>
+                        {getOverrunMins(itinerary) > 0 && (
+                          <p className="text-sm font-semibold mb-2 px-3 py-2 rounded-lg bg-red-100 text-red-700">
+                            ⚠️ Runs until {minsToTime(buildSchedule(itinerary.scheduleItems, itinerary.startTime).endMins)}, {getOverrunMins(itinerary)} min past the {itinerary.endTime || '22:00'} finish
+                          </p>
+                        )}
                         <div className="overflow-x-auto pb-2">
                           <div className="flex gap-1" style={{minWidth: 'max-content'}}>
                             {(() => {
