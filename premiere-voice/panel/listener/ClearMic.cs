@@ -81,22 +81,29 @@ namespace EyeconVoice
         {
             using (var buffer = new Buffer(BytesPerSecond / 2))
             {
-                while (!closed)
-                {
-                    var output = new OutputBuffer[1];
-                    do
-                    {
-                        buffer.SetLength(0);
-                        output[0] = new OutputBuffer { Data = buffer };
-                        int status;
-                        Check(dsp.ProcessOutput(0, 1, output, out status));
-                        Add(buffer);
-                    }
-                    while ((output[0].Status & 0x01000000) != 0 && !closed);   // more is waiting
-                    Thread.Sleep(10);
-                }
+                IntPtr pointer = Marshal.GetComInterfaceForObject(buffer, typeof(IMediaBuffer));
+                try { Copy(dsp, buffer, pointer); }
+                finally { Marshal.Release(pointer); }
             }
             dsp.FreeStreamingResources();
+        }
+
+        void Copy(IMediaObject dsp, Buffer buffer, IntPtr pointer)
+        {
+            while (!closed)
+            {
+                OutputBuffer output;
+                do
+                {
+                    buffer.SetLength(0);
+                    output = new OutputBuffer { Data = pointer };
+                    int status;
+                    Check(dsp.ProcessOutput(0, 1, ref output, out status));
+                    Add(buffer);
+                }
+                while ((output.Status & 0x01000000) != 0 && !closed);   // more is waiting
+                Thread.Sleep(10);
+            }
         }
 
         void Add(Buffer sound)
@@ -173,7 +180,7 @@ namespace EyeconVoice
         [StructLayout(LayoutKind.Sequential)]
         public struct OutputBuffer
         {
-            [MarshalAs(UnmanagedType.Interface)] public IMediaBuffer Data;
+            public IntPtr Data;   // an IMediaBuffer
             public int Status;
             public long Time, Duration;
         }
@@ -221,7 +228,7 @@ namespace EyeconVoice
             [PreserveSig] int AllocateStreamingResources();
             [PreserveSig] int FreeStreamingResources();
             void GetInputStatus(); void ProcessInput();
-            [PreserveSig] int ProcessOutput(int flags, int count, [In, Out] OutputBuffer[] buffers, out int status);
+            [PreserveSig] int ProcessOutput(int flags, int count, ref OutputBuffer buffers, out int status);
         }
     }
 }

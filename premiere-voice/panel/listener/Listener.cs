@@ -210,9 +210,20 @@ namespace EyeconVoice
                     if (match) { plain = meant; }
                     if (command && match && Words(text).Distinct().SequenceEqual(Words(plain).Distinct()))
                     {
-                        // Same words. Windows is the better counter of "up up up".
+                        // Same words. Either can get carried away with "up up up", so take the shorter.
+                        if (Words(plain).Length < Words(text).Length) { text = plain; }
                     }
-                    else if (match) { command = true; text = plain; }
+                    else if (match)
+                    {
+                        // Whisper gets carried away with "up up up", so never act more times than Windows heard words.
+                        var words = Words(plain);
+                        if (words.Length > 2 && words.All(w => w == words[0]) && text.Length > 0)
+                        {
+                            plain = string.Join(" ", words.Take(Math.Min(words.Length, Words(text).Length)));
+                        }
+                        command = true;
+                        text = plain;
+                    }
                     else if (command && h.Confidence >= SureFrom(text) && Distance(plain, Plain(text)) <= text.Length / 4)
                     {
                         // "Tent" for "tint": one engine nearly there and the other exactly there.
@@ -320,6 +331,7 @@ namespace EyeconVoice
         {
             using (var engine = Whisper.Start(Prompt(phrases)))
             {
+                if (Whisper.Trouble.Length > 0) { Console.WriteLine("Speech check: a speech engine would not start. " + Whisper.Trouble); }
                 if (engine == null) { Console.WriteLine("Speech check: only Windows' own recognition is available."); return 1; }
                 using (var voice = new System.Speech.Synthesis.SpeechSynthesizer())
                 using (var sound = new MemoryStream())
@@ -327,11 +339,19 @@ namespace EyeconVoice
                     voice.SetOutputToAudioStream(sound, new SpeechAudioFormatInfo(16000, AudioBitsPerSample.Sixteen, AudioChannel.Mono));
                     voice.Speak("select next ten");
                     voice.SetOutputToNull();
-                    var clock = Stopwatch.StartNew();
-                    string text = engine.Hear(Whisper.Wave(sound.ToArray()));
-                    Console.WriteLine("Speech check: heard \"{0}\" in {1} ms on the {2}.", text, clock.ElapsedMilliseconds,
-                        engine.OnGraphicsCard ? "graphics card" : "processor");
+                    for (int i = 0; i < 3; i++)
+                    {
+                        var clock = Stopwatch.StartNew();
+                        string text = engine.Hear(Whisper.Wave(sound.ToArray()));
+                        Console.WriteLine("Speech check: heard \"{0}\" in {1} ms on the {2}.", text, clock.ElapsedMilliseconds,
+                            engine.OnGraphicsCard ? "graphics card" : "processor");
+                    }
+                    Console.WriteLine("({0:0.0} seconds of sound, {1} letters of hints)", sound.Length / 32000.0, Prompt(phrases).Length);
                 }
+            }
+            using (var mic = ClearMic.Open())
+            {
+                Console.WriteLine("Microphone check: " + (mic != null ? "speaker sound is taken out." : "speaker sound can't be taken out here (" + ClearMic.Problem.Trim() + ")."));
             }
             return 0;
         }
