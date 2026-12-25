@@ -61,12 +61,25 @@ namespace EyeconVoice
             var schema = Assistant.Map("type", "object", "properties", Assistant.Map("for_you", Assistant.Map("type", "boolean"), "steps", steps, "say", text, "question", text),
                 "required", new[] { "for_you", "steps", "say", "question" });
             var plan = ReadPlan(Assistant.AskEither(Rules, parts.ToArray(), schema), allowed);
+            if (JustOne(words)) { plan.Steps = plan.Steps.Select(OnlyInFront).ToList(); }
             if (plan.ForYou)
             {
                 Remember("They said: " + words + "\nYou did: " + (plan.Steps.Count == 0 ? "nothing" : string.Join("; ", plan.Steps)) +
                     (plan.Say.Length > 0 ? "\nYou said: " + plan.Say : "") + (plan.Question.Length > 0 ? "\nYou asked: " + plan.Question : ""));
             }
             return plan;
+        }
+
+        // "Fix that one" is the picture in front, whatever else is selected. The AI is told so too, but doesn't always keep to it.
+        public static bool JustOne(string words)
+        {
+            return Regex.IsMatch(words, @"\b(this|that) (one|picture|photo|image|shot)\b", RegexOptions.IgnoreCase) &&
+                !Regex.IsMatch(words, @"\b(all|every|each|these|those|them|both|rest|others?|selected)\b", RegexOptions.IgnoreCase);
+        }
+
+        public static string OnlyInFront(string step)
+        {
+            return Regex.Replace(Regex.Replace(step, "^edit_each ", "edit_one "), "^adjust selected ", "adjust current ");
         }
 
         // A command that was carried out without the AI, so that it knows about that too.
