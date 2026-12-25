@@ -1,4 +1,4 @@
-// What Google's Gemini does: hears every phrase (the engines on this PC are for when there is no internet), works out Lightroom's looser
+// What Google's Gemini does: takes a closer listen when LiveEar.cs heard words that aren't a known command, works out Lightroom's looser
 // requests ("make these warmer", "get rid of the bad ones"), and culls. The first two send the recording of that
 // phrase, culling sends small copies of the pictures. Needs the key saved from the
 // Lightroom menu or the Premiere panel. Gemini can only choose from the commands below; anything else is dropped.
@@ -36,7 +36,7 @@ namespace EyeconVoice
 
         public static bool HasKey { get { return File.Exists(KeyFile); } }
 
-        static string Key()
+        public static string Key()
         {
             string key = HasKey ? File.ReadAllText(KeyFile).Trim() : "";
             if (key.Length == 0) { throw new Problem("Add your Gemini key first: File, Plug-in Extras, Gemini key"); }
@@ -168,16 +168,16 @@ namespace EyeconVoice
         }
 
         // ---- talking to Gemini
-        static Dictionary<string, object> Map(params object[] pairs)
+        public static Dictionary<string, object> Map(params object[] pairs)
         {
             var map = new Dictionary<string, object>();
             for (int i = 0; i < pairs.Length; i += 2) { map[(string)pairs[i]] = pairs[i + 1]; }
             return map;
         }
 
-        static JavaScriptSerializer Json() { return new JavaScriptSerializer { MaxJsonLength = int.MaxValue }; }
+        public static JavaScriptSerializer Json() { return new JavaScriptSerializer { MaxJsonLength = int.MaxValue }; }
 
-        static Dictionary<string, object> Read(string text)
+        public static Dictionary<string, object> Read(string text)
         {
             try { return Json().Deserialize<Dictionary<string, object>>(text) ?? new Dictionary<string, object>(); }
             catch (ArgumentException) { throw new Problem("Gemini gave an unclear answer, please try again"); }

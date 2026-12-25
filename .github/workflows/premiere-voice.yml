@@ -27,7 +27,7 @@ jobs:
         run: |
           & lightroom-voice/install.ps1
           $dir = "$env:APPDATA\Adobe\Lightroom\Modules\EyeconVoice.lrplugin"
-          foreach ($f in 'Info.lua', 'Voice.lua', 'phrases.txt', 'listen.ps1', 'Listener.cs', 'Subtitles.cs', 'Whisper.cs', 'ClearMic.cs', 'Assistant.cs') {
+          foreach ($f in 'Info.lua', 'Voice.lua', 'phrases.txt', 'listen.ps1', 'Listener.cs', 'Subtitles.cs', 'Whisper.cs', 'ClearMic.cs', 'Assistant.cs', 'LiveEar.cs') {
             if (-not (Test-Path "$dir\$f")) { throw "$f not installed" }
           }
       - name: Speech recognition
