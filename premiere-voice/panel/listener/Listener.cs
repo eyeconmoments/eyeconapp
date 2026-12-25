@@ -103,7 +103,8 @@ namespace EyeconVoice
         }
 
         // With Whisper: at or above this Windows is trusted by itself, which is instant. Below it Whisper decides.
-        const float CertainFrom = 0.6f;
+        // On a graphics card it is quick and much the better listener, so it is asked more often.
+        static float CertainFrom { get { return whisper.OnGraphicsCard ? 0.85f : 0.6f; } }
 
         static readonly string[] Numbers = ("zero one two three four five six seven eight nine ten eleven twelve thirteen " +
             "fourteen fifteen sixteen seventeen eighteen nineteen twenty").Split(' ');
@@ -141,6 +142,38 @@ namespace EyeconVoice
             return row[b.Length];
         }
 
+        static string[] allPhrases;   // written out in full, except "up up up" and the like
+
+        // Whole commands Whisper writes as another word that sounds the same.
+        static readonly Dictionary<string, string> SoundsLike = new Dictionary<string, string>
+        {
+            { "to", "two" }, { "too", "two" }, { "for", "four" }, { "won", "one" }, { "tent", "tint" }, { "necks", "next" }, { "text", "next" },
+            { "white", "whites" }, { "black", "blacks" }, { "straight", "straighten" }, { "straight in", "straighten" }, { "order", "auto" }
+        };
+
+        // The command that was meant, allowing for a letter or two misheard ("high lights", "shadow"). Null if none.
+        static string Meant(string plain)
+        {
+            string other;
+            if (SoundsLike.TryGetValue(plain, out other) && pattern.IsMatch(other)) { return other; }
+            if (pattern.IsMatch(plain)) { return plain; }
+            string joined = plain.Replace(" ", "");
+            string best = null;
+            int bestDistance = int.MaxValue;
+            bool tie = false;
+            foreach (string phrase in allPhrases)
+            {
+                string target = phrase.Replace(" ", "");
+                if (target.Length < 6 || Math.Abs(target.Length - joined.Length) > target.Length / 5) { continue; }
+                int distance = Distance(joined, target);
+                if (distance > target.Length / 5 || distance > bestDistance) { continue; }
+                tie = distance == bestDistance;   // "select next five" or "select next nine"? Better to ask again.
+                best = phrase;
+                bestDistance = distance;
+            }
+            return tie ? null : best;
+        }
+
         class Heard
         {
             public string Text;
@@ -172,7 +205,9 @@ namespace EyeconVoice
                 {
                     string plain = Plain(better);
                     if (plain.Length == 0) { return; }   // a cough, a bump, music
-                    bool match = pattern.IsMatch(plain);
+                    string meant = Meant(plain);
+                    bool match = meant != null;
+                    if (match) { plain = meant; }
                     if (command && match && Words(text).Distinct().SequenceEqual(Words(plain).Distinct()))
                     {
                         // Same words. Windows is the better counter of "up up up".
@@ -182,7 +217,13 @@ namespace EyeconVoice
                     {
                         // "Tent" for "tint": one engine nearly there and the other exactly there.
                     }
-                    else { command = false; text = better; }
+                    else
+                    {
+                        command = false;
+                        text = better;
+                        // Only to look back at. The file is deleted when voice control closes.
+                        if (!sentences) { Print("{\"type\":\"other\",\"text\":\"" + plain + "\",\"windows\":\"" + Plain(h.Text) + "\"}"); }
+                    }
                     sentence = !command && sentences && StartsWithWakeWord(better);
                     Report(h, text, command, sentence, command || sentence, age);
                     return;
@@ -271,7 +312,28 @@ namespace EyeconVoice
             var repeated = phrases.Where(p => p.Contains("*")).SelectMany(p => p.Substring(0, p.IndexOf('*')).Split('|')).Select(w => w + " " + w);
             var rest = phrases.Where(p => !p.Contains("*") && !Regex.IsMatch(p, "^(premiere|activate) | stars?$"));
             string all = string.Join(", ", repeated.Concat(rest));
-            return "Commands: " + (all.Length > 500 ? all.Substring(0, all.LastIndexOf(',', 500)) : all) + ".";
+            return "Commands: " + (all.Length > 800 ? all.Substring(0, all.LastIndexOf(',', 800)) : all) + ".";
+        }
+
+        // For the installer: which speech engine this PC ended up with, and how quick it is.
+        public static int Check(string[] phrases)
+        {
+            using (var engine = Whisper.Start(Prompt(phrases)))
+            {
+                if (engine == null) { Console.WriteLine("Speech check: only Windows' own recognition is available."); return 1; }
+                using (var voice = new System.Speech.Synthesis.SpeechSynthesizer())
+                using (var sound = new MemoryStream())
+                {
+                    voice.SetOutputToAudioStream(sound, new SpeechAudioFormatInfo(16000, AudioBitsPerSample.Sixteen, AudioChannel.Mono));
+                    voice.Speak("select next ten");
+                    voice.SetOutputToNull();
+                    var clock = Stopwatch.StartNew();
+                    string text = engine.Hear(Whisper.Wave(sound.ToArray()));
+                    Console.WriteLine("Speech check: heard \"{0}\" in {1} ms on the {2}.", text, clock.ElapsedMilliseconds,
+                        engine.OnGraphicsCard ? "graphics card" : "processor");
+                }
+            }
+            return 0;
         }
 
         // outFile: events go to that file, and we finish when it is deleted or the app closes. Without it, events
@@ -283,6 +345,7 @@ namespace EyeconVoice
             appName = app;
             sentences = outFile.Length == 0;
             pattern = ToPattern(phrases);
+            allPhrases = phrases.Where(p => !p.Contains("*")).Select(Plain).ToArray();
             bool live = waveFile.Length == 0;
             var info = PickRecognizer();
             if (info == null)

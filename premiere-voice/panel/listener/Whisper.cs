@@ -14,43 +14,54 @@ namespace EyeconVoice
 {
     public sealed class Whisper : IDisposable
     {
-        static readonly string Folder = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"EyeconVoice\whisper");
+        static readonly string Home = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "EyeconVoice");
 
+        // The much better model, which only a good graphics card can run quickly enough.
+        public readonly bool OnGraphicsCard;
         readonly Process server;
         readonly IntPtr job;
-        readonly HttpClient http = new HttpClient(new HttpClientHandler { UseProxy = false }) { Timeout = TimeSpan.FromSeconds(8) };
+        readonly HttpClient http = new HttpClient(new HttpClientHandler { UseProxy = false }) { Timeout = TimeSpan.FromSeconds(10) };
         readonly string address;
         readonly string prompt;
 
         // Null if the engine isn't installed or won't start; Windows' own recognition is used alone then.
         public static Whisper Start(string prompt)
         {
-            string exe = Path.Combine(Folder, "whisper-server.exe"), model = Path.Combine(Folder, "model.bin");
+            return Start("whisper-gpu", prompt, true) ?? Start("whisper", prompt, false);
+        }
+
+        static Whisper Start(string folder, string prompt, bool graphicsCard)
+        {
+            folder = Path.Combine(Home, folder);
+            string exe = Path.Combine(folder, "whisper-server.exe"), model = Path.Combine(folder, "model.bin");
             if (!File.Exists(exe) || !File.Exists(model)) { return null; }
             Whisper whisper = null;
             try
             {
-                whisper = new Whisper(exe, model, prompt);
-                if (whisper.WaitUntilReady()) { return whisper; }
+                whisper = new Whisper(exe, model, prompt, graphicsCard);
+                // The first phrase is slow while everything loads, so get that over with on a second of silence.
+                if (whisper.WaitUntilReady() && whisper.Hear(Wave(new byte[32000])) != null) { return whisper; }
             }
             catch (System.ComponentModel.Win32Exception) { }
             if (whisper != null) { whisper.Dispose(); }
             return null;
         }
 
-        Whisper(string exe, string model, string prompt)
+        Whisper(string exe, string model, string prompt, bool graphicsCard)
         {
+            OnGraphicsCard = graphicsCard;
             this.prompt = prompt;
             var probe = new TcpListener(IPAddress.Loopback, 0);
             probe.Start();
             int port = ((IPEndPoint)probe.LocalEndpoint).Port;
             probe.Stop();
             address = "http://127.0.0.1:" + port;
-            // -ac 512 looks at 10 seconds instead of 30, which makes a phrase about three times quicker.
+            // -ac 512 looks at 10 seconds instead of 30, which makes a phrase about three times quicker on a processor.
+            string speed = graphicsCard ? "" : "-ac 512 ";
             server = Process.Start(new ProcessStartInfo(exe, string.Format(
-                "-m \"{0}\" --host 127.0.0.1 --port {1} -nt -sns -nf -ac 512 -t {2}", model, port, Math.Min(4, Environment.ProcessorCount)))
-                { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = Folder });
+                "-m \"{0}\" --host 127.0.0.1 --port {1} -nt -sns -nf {2}-t {3}", model, port, speed, Math.Min(4, Environment.ProcessorCount)))
+                { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = Path.GetDirectoryName(exe) });
             job = CreateJobObject(IntPtr.Zero, null);
             var limits = new JobLimits { Flags = 0x2000 };   // end the server when our handle to the job closes
             SetInformationJobObject(job, 9, ref limits, Marshal.SizeOf(typeof(JobLimits)));
@@ -66,6 +77,19 @@ namespace EyeconVoice
                 catch (SocketException) { Thread.Sleep(250); }
             }
             return false;
+        }
+
+        // 16 kHz, 16 bit, mono sound as a .wav.
+        public static byte[] Wave(byte[] sound)
+        {
+            using (var stream = new MemoryStream())
+            using (var writer = new BinaryWriter(stream))
+            {
+                writer.Write("RIFF".ToCharArray()); writer.Write(36 + sound.Length); writer.Write("WAVEfmt ".ToCharArray()); writer.Write(16);
+                writer.Write((short)1); writer.Write((short)1); writer.Write(16000); writer.Write(32000); writer.Write((short)2); writer.Write((short)16);
+                writer.Write("data".ToCharArray()); writer.Write(sound.Length); writer.Write(sound);
+                return stream.ToArray();
+            }
         }
 
         // What was said, or null if the engine didn't answer.

@@ -8,6 +8,7 @@ New-Item -ItemType Directory -Force (Split-Path $dest) | Out-Null
 Copy-Item (Join-Path $PSScriptRoot 'EyeconVoice.lrplugin') $dest -Recurse
 Copy-Item (Join-Path $listener '*') $dest
 try { & "$listener\install-speech.ps1" } catch { Write-Host "The better speech engine could not be downloaded: $($_.Exception.Message)" -ForegroundColor Yellow }
+& powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$dest\listen.ps1" -PhraseFile "$dest\phrases.txt" -Check
 Write-Host ''
 Write-Host 'Voice Control for Lightroom Classic is installed.' -ForegroundColor Green
 Write-Host 'Restart Lightroom, then click the floating Start listening button.'
