@@ -50,7 +50,7 @@ server.on('upgrade', (request, socket) => {
         // Like Google, takes a moment, and never answers if the next phrase begins first.
         answer = setTimeout(() => {
           if (text) { send({ serverContent: { interimInputTranscription: { text: text.slice(0, 4) } } }); send({ serverContent: { inputTranscription: { text } } }); }
-          send({ serverContent: { turnComplete: true } });
+          if (text) { send({ serverContent: { generationComplete: true } }); }   // and nothing at all for a noise
         }, 300);
       }
     }

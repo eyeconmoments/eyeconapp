@@ -248,8 +248,21 @@ namespace EyeconVoice
                 h.Wav = Wav(h.Audio);
                 string live = h.Turn != null ? h.Turn.Answer.Result : h.Audio.Format.SamplesPerSecond == 16000 ? HearLive(h) : null;
                 if (live == null && h.Grammar == "none") { live = ""; }   // a noise, most likely
+                if (live == "" && h.Grammar == "commands" && h.Confidence >= CertainFrom(windows)) { live = null; }
+                GetReady();   // a new line, if that was the end of this one
                 if (live != null) { Note("live", live, windows, clock.ElapsedMilliseconds); }
-                var heard = (live == null ? null : Understand(live)) ?? Assistant.Listen(h.Wav, wakeWordOnly ? allPhrasesAsGiven : allPhrasesAsGiven.Where(p => !p.StartsWith("premiere ")).ToArray());
+                var heard = live == null ? null : Understand(live);
+                if (heard == null)
+                {
+                    try { heard = Assistant.Listen(h.Wav, wakeWordOnly ? allPhrasesAsGiven : allPhrasesAsGiven.Where(p => !p.StartsWith("premiere ")).ToArray()); }
+                    catch (Assistant.Problem problem)
+                    {
+                        if (live == null) { throw; }
+                        // The open line is fine, so carry on with that.
+                        Note("googleProblem", problem.Message, windows, clock.ElapsedMilliseconds);
+                        heard = new Assistant.Hearing { Words = live, Kind = "other", Command = "" };
+                    }
+                }
                 // Only to look back at. The Lightroom file is deleted when voice control closes.
                 Note("google", heard.Kind + ": " + heard.Words + (heard.Command.Length == 0 ? "" : " = " + heard.Command), windows, clock.ElapsedMilliseconds);
                 return heard;
@@ -302,7 +315,7 @@ namespace EyeconVoice
                 int start = SoundStart(h.Wav);
                 line.Begin();
                 line.Sound(h.Wav, start, h.Wav.Length - start);
-                string text = line.End(AnswerMs, soFar => SameCommand(soFar, h));
+                string text = line.End(AnswerMs, AnswerMs, soFar => SameCommand(soFar, h));
                 if (text == null) { Note("liveProblem", LiveEar.Trouble, "", 0); }
                 return text;
             }
@@ -635,7 +648,7 @@ namespace EyeconVoice
                 clock.Restart();
                 line.Begin();
                 line.Sound(new byte[32000], 0, 32000);
-                Console.WriteLine("Live check: silence gave \"{0}\" in {1} ms, messages {2}", line.End(4000, soFar => false), clock.ElapsedMilliseconds, line.Kinds);
+                Console.WriteLine("Live check: silence gave \"{0}\" in {1} ms, messages {2}", line.End(4000, 1000, soFar => false), clock.ElapsedMilliseconds, line.Kinds);
             }
         }
 

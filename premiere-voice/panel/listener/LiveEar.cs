@@ -104,15 +104,18 @@ namespace EyeconVoice
         // What was said, or null if no answer came. After that it is no use any more: a late answer would be taken
         // for the next phrase's.
         // enough: whether the words so far will do, before Google is sure that they are final.
-        public string End(int ms, Func<string, bool> enough)
+        // quietMs: with no words at all after this long it was a noise, which Google never answers. That gives "".
+        public string End(int ms, int quietMs, Func<string, bool> enough)
         {
             Send(Input("activityEnd", new Dictionary<string, object>()));
-            var until = DateTime.Now.AddMilliseconds(ms);
+            DateTime until = DateTime.Now.AddMilliseconds(ms), quiet = DateTime.Now.AddMilliseconds(quietMs);
             lock (gate)
             {
                 while (final == null && !broken && DateTime.Now < until)
                 {
                     if (interim.Length > 0 && enough(interim)) { return interim; }
+                    // Should an answer come after all, it mustn't land on the next phrase, so that gets a new line.
+                    if (interim.Length == 0 && DateTime.Now > quiet) { broken = true; return ""; }
                     Monitor.Wait(gate, 50);
                 }
                 if (final == null) { if (!broken) { Trouble = "no answer in time"; } broken = true; }
@@ -135,7 +138,7 @@ namespace EyeconVoice
                     Sound(part, 0, part.Length);
                     from = upTo;
                 }
-                if (stop >= 0 && from >= stop) { return End(ms, enough); }
+                if (stop >= 0 && from >= stop) { return End(ms, 1000, enough); }
                 // A phrase that never ends is a conversation, or music.
                 if (source.Closed || !Usable || from - start > 15 * 32000) { Break("given up on"); return null; }
                 Thread.Sleep(30);
