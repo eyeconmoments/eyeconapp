@@ -99,9 +99,10 @@ Voice.act('same again'); near(current().Exposure, 2)
 -- Choosing in the Library: "next" leaves pictures unrated and never leaves the Library.
 reset(); LR.module = 'library'
 assert(Voice.act('next next next') == nil and LR.index == 4)
-Voice.act('five'); Voice.act('next'); Voice.act('three stars')
+Voice.act('five'); assert(LR.index == 5)   -- rating moves on by itself
+Voice.act('three stars')
 assert(LR.photos[4].stars == 5 and LR.photos[5].stars == 3 and LR.photos[3].stars == nil)
-Voice.act('no stars'); assert(LR.photos[5].stars == 0)
+Voice.act('previous'); Voice.act('no stars'); assert(LR.photos[5].stars == 0 and LR.index == 5)
 assert(LR.module == 'library')
 
 -- A slider stays chosen on the next picture, with no "activate".
