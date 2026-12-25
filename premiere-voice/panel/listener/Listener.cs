@@ -210,7 +210,8 @@ namespace EyeconVoice
                     if (match) { plain = meant; }
                     if (command && match && Words(text).Distinct().SequenceEqual(Words(plain).Distinct()))
                     {
-                        // Same words. Windows is the better counter of "up up up".
+                        // Same words. Either can get carried away with "up up up", so take the shorter.
+                        if (Words(plain).Length < Words(text).Length) { text = plain; }
                     }
                     else if (match)
                     {
