@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Voice Editor</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <button id="mic" type="button" aria-pressed="false">Start listening</button>
+  <div id="level" aria-hidden="true"><div id="bar"></div></div>
+  <div id="status" role="status">Click Start listening, then click your timeline.</div>
+
+  <label class="row">Move up by
+    <span><input id="amount" type="number" min="5" max="60" step="5"> %</span>
+  </label>
+  <label class="row">Only act when I say "Premiere" first
+    <input id="wake" type="checkbox">
+  </label>
+
+  <div id="list"></div>
+
+  <script src="js/commands.js"></script>
+  <script src="js/main.js"></script>
+</body>
+</html>
