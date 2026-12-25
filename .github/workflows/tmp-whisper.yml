@@ -1,0 +1,8 @@
+name: tmp
+on: { push: { branches: [claude/project-thread-m7yyfl], paths: ['.github/workflows/tmp-whisper.yml'] } }
+jobs:
+  p:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          for m in ggml-large-v3-turbo-q5_0.bin ggml-large-v3-turbo-q8_0.bin ggml-small.en-q5_1.bin; do curl -sLo m https://huggingface.co/ggerganov/whisper.cpp/resolve/main/$m; echo "MODEL $m $(stat -c%s m) $(sha256sum m)"; done
