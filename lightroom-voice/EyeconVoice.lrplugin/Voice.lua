@@ -1,0 +1,175 @@
+-- What each phrase does in Lightroom. phrases.txt lists what the helper listens for.
+local LrApplication = import 'LrApplication'
+local LrApplicationView = import 'LrApplicationView'
+local LrDevelopController = import 'LrDevelopController'
+local LrSelection = import 'LrSelection'
+local LrTasks = import 'LrTasks'
+local LrUndo = import 'LrUndo'
+
+local Voice = { slider = nil, currentPhoto = nil, lastPhoto = nil }
+
+-- One "up" moves the slider by step. Temperature is in kelvin for raw files, so it has its own step there.
+local SLIDERS = {
+    temperature = { param = 'Temperature', step = 5, rawStep = 200 },
+    tint = { param = 'Tint', step = 5 },
+    exposure = { param = 'Exposure', step = 0.1 },
+    contrast = { param = 'Contrast', step = 5 },
+    highlights = { param = 'Highlights', step = 5 },
+    shadows = { param = 'Shadows', step = 5 },
+    whites = { param = 'Whites', step = 5 },
+    blacks = { param = 'Blacks', step = 5 },
+    texture = { param = 'Texture', step = 5 },
+    clarity = { param = 'Clarity', step = 5 },
+    dehaze = { param = 'Dehaze', step = 5 },
+    vibrance = { param = 'Vibrance', step = 5 },
+    saturation = { param = 'Saturation', step = 5 },
+    sharpening = { param = 'Sharpness', step = 5 },
+}
+
+local NUMBERS = { one = 1, two = 2, three = 3, four = 4, five = 5, six = 6, seven = 7, eight = 8, nine = 9, ten = 10 }
+
+-- Settings that belong to one particular picture, so they are never copied to another.
+local OWN_SETTINGS = { '^Crop', '^Retouch', '^RedEye', '^MaskGroup', '^GradientBased', '^CircularGradient',
+    '^PaintBased', '^Perspective', '^Upright', '^orientation' }
+
+local function samePhoto(a, b)
+    return a ~= nil and b ~= nil and a.localIdentifier == b.localIdentifier
+end
+
+-- Remembers the picture you were on before this one. Called often, so clicking to a picture counts too.
+function Voice.track()
+    local photo = LrApplication.activeCatalog():getTargetPhoto()
+    if photo and not samePhoto(photo, Voice.currentPhoto) then
+        Voice.lastPhoto = Voice.currentPhoto
+        Voice.currentPhoto = photo
+    end
+end
+
+local function describe(name, value)
+    local text = name:sub(1, 1):upper() .. name:sub(2)
+    if name == 'exposure' then return string.format('%s %+.2f', text, value) end
+    return string.format('%s %d', text, math.floor(value + 0.5))
+end
+
+local function ensureDevelop()
+    if LrApplicationView.getCurrentModuleName() ~= 'develop' then
+        LrApplicationView.switchToModule('develop')
+        LrTasks.sleep(0.5)
+    end
+end
+
+local function chosenSlider()
+    if not Voice.slider then error({ message = 'Say "activate exposure" (or another slider) first' }) end
+    ensureDevelop()
+    return SLIDERS[Voice.slider]
+end
+
+local function nudge(steps)
+    local s = chosenSlider()
+    local low, high = LrDevelopController.getRange(s.param)
+    local step = (s.rawStep and high > 1000) and s.rawStep or s.step
+    local value = LrDevelopController.getValue(s.param) + steps * step
+    value = math.max(low, math.min(high, value))
+    LrDevelopController.setValue(s.param, value)
+    return describe(Voice.slider, value)
+end
+
+local function copyLook(from, targets, undoName)
+    LrTasks.sleep(0.3)   -- lets Lightroom finish saving the last slider move
+    local look = {}
+    for key, value in pairs(from:getDevelopSettings()) do
+        local own = false
+        for _, pattern in ipairs(OWN_SETTINGS) do
+            if key:find(pattern) then own = true end
+        end
+        if not own then look[key] = value end
+    end
+    local count = 0
+    local result = LrApplication.activeCatalog():withWriteAccessDo(undoName, function()
+        for _, photo in ipairs(targets) do
+            if not samePhoto(photo, from) then
+                photo:applyDevelopSettings(look, undoName)
+                count = count + 1
+            end
+        end
+    end, { timeout = 10 })
+    if result == 'aborted' then error({ message = 'Lightroom was busy, please say it again' }) end
+    return count
+end
+
+local function lastPhoto()
+    if not Voice.lastPhoto then error({ message = 'Go to the picture you want to copy, then to this one' }) end
+    return Voice.lastPhoto
+end
+
+local function selectedPhotos()
+    local catalog = LrApplication.activeCatalog()
+    if not catalog:getTargetPhoto() then error({ message = 'Select a picture first' }) end
+    return catalog:getTargetPhotos()
+end
+
+local function pictures(count)
+    return count == 1 and '1 picture' or count .. ' pictures'
+end
+
+local ACTIONS = {
+    ['next'] = function() LrSelection.nextPhoto() end,
+    ['previous'] = function() LrSelection.previousPhoto() end,
+    ['same again'] = function()
+        local from = lastPhoto()
+        selectedPhotos()
+        copyLook(from, { LrApplication.activeCatalog():getTargetPhoto() }, 'Same again')
+        return 'Same again'
+    end,
+    ['batch edit'] = function()
+        local from = lastPhoto()
+        return 'Batch edit: ' .. pictures(copyLook(from, selectedPhotos(), 'Batch edit'))
+    end,
+    ['copy to selected'] = function()
+        local all = selectedPhotos()
+        if #all < 2 then error({ message = 'Select the other pictures too' }) end
+        return 'Copied to ' .. pictures(copyLook(LrApplication.activeCatalog():getTargetPhoto(), all, 'Copy to selected'))
+    end,
+    ['undo that'] = function()
+        if not LrUndo.canUndo() then error({ message = 'Nothing to undo' }) end
+        LrUndo.undo()
+        return 'Undone'
+    end,
+    ['reset that'] = function()
+        local s = chosenSlider()
+        LrDevelopController.resetToDefault(s.param)
+        return describe(Voice.slider, LrDevelopController.getValue(s.param))
+    end,
+}
+
+-- Carries out a phrase and returns the text to show, if any. Problems you can fix are raised as {message = ...}.
+function Voice.act(phrase)
+    Voice.track()
+    local message
+    local slider = phrase:match('^activate (%a+)$')
+    local more = phrase:match('^select next (%a+)$')
+    if slider and SLIDERS[slider] then
+        ensureDevelop()
+        Voice.slider = slider
+        message = describe(slider, LrDevelopController.getValue(SLIDERS[slider].param))
+    elseif more and NUMBERS[more] then
+        LrSelection.extendSelection('right', NUMBERS[more])
+        message = 'Selected the next ' .. more
+    elseif ACTIONS[phrase] then
+        message = ACTIONS[phrase]()
+    else
+        local steps, words = 0, 0
+        for word in phrase:gmatch('%a+') do
+            if word == 'up' then steps = steps + 1
+            elseif word == 'down' then steps = steps - 1
+            else return nil end
+            words = words + 1
+        end
+        if words == 0 then return nil end
+        message = nudge(steps)
+    end
+    Voice.track()
+    return message
+end
+
+return Voice

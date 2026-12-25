@@ -7,6 +7,7 @@ using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Speech.Recognition;
+using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
 
@@ -15,10 +16,25 @@ namespace EyeconVoice
     public static class Listener
     {
         static readonly object OutputLock = new object();
+        static string outputFile = "";
 
         static void Print(string json)
         {
-            lock (OutputLock) { Console.Out.WriteLine(json); Console.Out.Flush(); }
+            lock (OutputLock)
+            {
+                if (outputFile.Length == 0) { Console.Out.WriteLine(json); Console.Out.Flush(); return; }
+                try
+                {
+                    // Open, not create: the file disappearing means "stop".
+                    using (var file = new FileStream(outputFile, FileMode.Open, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete))
+                    {
+                        file.Seek(0, SeekOrigin.End);
+                        var bytes = Encoding.UTF8.GetBytes(json + "\n");
+                        file.Write(bytes, 0, bytes.Length);
+                    }
+                }
+                catch (IOException) { }
+            }
         }
 
         static void Error(string message) { Print("{\"type\":\"error\",\"message\":\"" + message + "\"}"); }
@@ -49,8 +65,23 @@ namespace EyeconVoice
             return Regex.IsMatch(text, @"^(hey |ok |okay )?premi(ere|er|eres|ers)\b", RegexOptions.IgnoreCase);
         }
 
-        public static int Run(string[] phrases, string waveFile)
+        // "next" is a phrase; "up|down*10" is any of those words, said one to ten times in a row.
+        static GrammarBuilder ToGrammar(string[] phrases)
         {
+            var choices = new Choices();
+            foreach (var phrase in phrases.Where(p => p.Trim().Length > 0))
+            {
+                int star = phrase.IndexOf('*');
+                if (star < 0) { choices.Add(phrase.Trim()); continue; }
+                choices.Add(new GrammarBuilder(new Choices(phrase.Substring(0, star).Split('|')), 1, int.Parse(phrase.Substring(star + 1))));
+            }
+            return new GrammarBuilder(choices);
+        }
+
+        // With outFile, events go to that file and listening ends when it is deleted or whileRunning's program closes.
+        public static int Run(string[] phrases, string waveFile, string outFile, string whileRunning)
+        {
+            outputFile = outFile;
             var info = PickRecognizer();
             if (info == null)
             {
@@ -59,24 +90,28 @@ namespace EyeconVoice
             }
             using (var engine = new SpeechRecognitionEngine(info))
             {
-                var commands = new GrammarBuilder(new Choices(phrases.Where(p => p.Length > 0).ToArray()));
+                var commands = ToGrammar(phrases);
                 commands.Culture = info.Culture;
                 engine.LoadGrammar(new Grammar(commands) { Name = "commands" });
                 // "Premiere, <anything>": the panel sends the recording off to be understood.
-                var sentence = new GrammarBuilder("premiere");
-                sentence.AppendDictation();
-                sentence.Culture = info.Culture;
-                engine.LoadGrammar(new Grammar(sentence) { Name = "sentence" });
+                bool sentences = outFile.Length == 0;
+                if (sentences)
+                {
+                    var sentence = new GrammarBuilder("premiere");
+                    sentence.AppendDictation();
+                    sentence.Culture = info.Culture;
+                    engine.LoadGrammar(new Grammar(sentence) { Name = "sentence" });
+                }
                 // Soaks up ordinary talking, so it isn't forced into the nearest command.
                 engine.LoadGrammar(new DictationGrammar { Name = "other" });
                 engine.EndSilenceTimeout = TimeSpan.FromMilliseconds(250);
-                engine.EndSilenceTimeoutAmbiguous = TimeSpan.FromMilliseconds(900);
+                engine.EndSilenceTimeoutAmbiguous = TimeSpan.FromMilliseconds(sentences ? 900 : 350);
 
                 var finished = new ManualResetEvent(false);
                 engine.SpeechRecognized += (s, e) =>
                 {
                     bool isCommand = e.Result.Grammar.Name == "commands";
-                    bool isSentence = !isCommand && (sentenceNext || e.Result.Grammar.Name == "sentence" || StartsWithWakeWord(e.Result.Text));
+                    bool isSentence = !isCommand && sentences && (sentenceNext || e.Result.Grammar.Name == "sentence" || StartsWithWakeWord(e.Result.Text));
                     if (!isCommand && !isSentence) { return; }
                     double age = e.Result.Audio == null ? 0 : (DateTime.Now - e.Result.Audio.StartTime).TotalMilliseconds;
                     if (waveFile.Length > 0 || age < 0 || age > 15000) { age = 0; }
@@ -107,6 +142,14 @@ namespace EyeconVoice
                 {
                     Error("No microphone found. Plug one in and make it the default in Windows sound settings.");
                     return 3;
+                }
+                if (!sentences)
+                {
+                    engine.RecognizeAsync(RecognizeMode.Multiple);
+                    Print("{\"type\":\"ready\"}");
+                    while (File.Exists(outFile) && Process.GetProcessesByName(whileRunning).Length > 0) { Thread.Sleep(500); }
+                    engine.RecognizeAsyncCancel();
+                    return 0;
                 }
                 int lastLevel = -1;
                 engine.AudioLevelUpdated += (s, e) =>

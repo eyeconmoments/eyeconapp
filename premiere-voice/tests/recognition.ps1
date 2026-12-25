@@ -12,7 +12,7 @@ $phrases = node -e "process.stdout.write(require('$commandsJs').phrases(false).f
 $recognizers = [System.Speech.Recognition.SpeechRecognitionEngine]::InstalledRecognizers()
 "Recognisers: $($recognizers | ForEach-Object { $_.Culture.Name })"
 
-function Hear([string[]]$sentences) {
+function Hear([string[]]$sentences, [string]$listenFor = $phraseFile) {
     $wav = Join-Path $tmp 'speech.wav'
     $voice = New-Object System.Speech.Synthesis.SpeechSynthesizer
     $voice.SetOutputToWaveFile($wav)
@@ -23,7 +23,7 @@ function Hear([string[]]$sentences) {
         $voice.Speak($p)
     }
     $voice.Dispose()
-    $out = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'panel/listener/listen.ps1') -PhraseFile $phraseFile -WaveFile $wav
+    $out = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'panel/listener/listen.ps1') -PhraseFile $listenFor -WaveFile $wav
     if ($LASTEXITCODE -ne 0) { throw "listener failed ($LASTEXITCODE): $out" }
     return @($out | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.type -ne 'level' })
 }
@@ -49,3 +49,23 @@ foreach ($s in $sentences) {
 if ($sure -notcontains 'split here move up') { throw 'did not recognise "split here move up"' }
 if ($missed.Count -gt $phrases.Count * 0.15) { throw 'too many phrases missed' }
 if ($mistaken.Count -gt 0) { throw 'ordinary talking set off commands' }
+
+# Lightroom
+$lightroom = Join-Path (Split-Path $root) 'lightroom-voice/EyeconVoice.lrplugin/phrases.txt'
+$say = @([IO.File]::ReadAllLines($lightroom) | Where-Object { $_ -and $_ -notmatch '\*' })
+$repeats = @('up', 'down', 'up up', 'up up up', 'up up up up up', 'down down down down')
+$got = @(Hear ($say + $repeats) $lightroom | Where-Object { $_.type -eq 'heard' -and $_.confidence -ge 0.6 } | ForEach-Object { $_.text })
+$missed = @(($say + $repeats) | Where-Object { $got -notcontains $_ })
+"Lightroom: recognised $($say.Count + $repeats.Count - $missed.Count) of $($say.Count + $repeats.Count). Missed: $($missed -join ', ')"
+"Heard for up and down: $(($got | Where-Object { $_ -match '^(up|down)' }) -join ' / ')"
+if ($missed.Count -gt 4) { throw 'too many Lightroom phrases missed' }
+
+# Listening to a live microphone isn't possible on the test machine, so just check the helper starts,
+# reports into the file and gives up cleanly.
+$out = Join-Path $tmp 'events.txt'
+[IO.File]::WriteAllText($out, '')
+& powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'panel/listener/listen.ps1') -PhraseFile $lightroom -OutFile $out -WhileRunning no-such-program
+$events = [IO.File]::ReadAllText($out)
+"Helper file: $events"
+if ($events -notmatch '"type":"(ready|error)"') { throw 'the helper did not write to its file' }
+exit 0

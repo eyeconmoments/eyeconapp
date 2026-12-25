@@ -1,0 +1,125 @@
+-- Runs the plugin's logic against a small stand-in for Lightroom. Run from the repo root.
+local root = 'lightroom-voice/EyeconVoice.lrplugin/'
+package.path = root .. '?.lua;' .. package.path
+
+local function photo(id, settings)
+    return {
+        localIdentifier = id, settings = settings,
+        getDevelopSettings = function(self) return self.settings end,
+        applyDevelopSettings = function(self, look)
+            assert(LR.writing, 'needs write access')
+            for k, v in pairs(look) do self.settings[k] = v end
+        end,
+    }
+end
+
+LR = { module = 'library', raw = true, undone = 0 }
+local function reset()
+    LR.photos = {}
+    for i = 1, 8 do LR.photos[i] = photo(i, { Exposure = 0, Temperature = 5000, CropLeft = i / 10, MaskGroupBasedCorrections = i }) end
+    LR.index, LR.count = 1, 1
+end
+reset()
+local catalog = {
+    getTargetPhoto = function() return LR.photos[LR.index] end,
+    getTargetPhotos = function()
+        local out = {}
+        for i = LR.index, LR.index + LR.count - 1 do out[#out + 1] = LR.photos[i] end
+        return out
+    end,
+    withWriteAccessDo = function(_, _, fn) LR.writing = true; fn(); LR.writing = false; return 'executed' end,
+}
+local function current() return LR.photos[LR.index].settings end
+local modules = {
+    LrApplication = { activeCatalog = function() return catalog end },
+    LrApplicationView = { getCurrentModuleName = function() return LR.module end, switchToModule = function(m) LR.module = m end },
+    LrDevelopController = {
+        getRange = function(p)
+            if p == 'Temperature' and LR.raw then return 2000, 50000 end
+            if p == 'Exposure' then return -5, 5 end
+            return -100, 100
+        end,
+        getValue = function(p) assert(LR.module == 'develop'); return current()[p] or 0 end,
+        setValue = function(p, v) assert(LR.module == 'develop'); current()[p] = v end,
+        resetToDefault = function(p) current()[p] = 0 end,
+    },
+    LrSelection = {
+        nextPhoto = function() LR.index, LR.count = LR.index + 1, 1 end,
+        previousPhoto = function() LR.index, LR.count = LR.index - 1, 1 end,
+        extendSelection = function(_, n) LR.count = LR.count + n end,
+    },
+    LrTasks = { sleep = function() end, pcall = pcall },
+    LrUndo = { canUndo = function() return true end, undo = function() LR.undone = LR.undone + 1 end },
+    LrDialogs = { showBezel = function() end, message = function() end },
+    LrFileUtils = {}, LrPathUtils = {},
+}
+function import(name) return assert(modules[name], name) end
+
+local Voice = require 'Voice'
+local function near(a, b) assert(math.abs(a - b) < 1e-6, tostring(a) .. ' is not ' .. tostring(b)) end
+
+-- Nothing chosen yet: explains itself and changes nothing.
+local ok, err = pcall(Voice.act, 'up')
+assert(not ok and err.message:find('activate'))
+
+-- Sliders: one step per word, within the slider's limits.
+assert(Voice.act('activate exposure') == 'Exposure +0.00')
+assert(LR.module == 'develop')
+assert(Voice.act('up up up up up') == 'Exposure +0.50')
+Voice.act('down'); near(current().Exposure, 0.4)
+Voice.act('activate temperature'); Voice.act('up up'); near(current().Temperature, 5400)
+near(current().Exposure, 0.4)
+LR.raw = false; current().Temperature = 98; Voice.act('up'); near(current().Temperature, 100)
+LR.raw = true; current().Temperature = 5400
+
+-- Same again copies the last picture's look but not its crop or masks.
+Voice.act('next')
+assert(LR.index == 2)
+Voice.act('same again')
+near(current().Exposure, 0.4); near(current().Temperature, 5400)
+near(current().CropLeft, 0.2); assert(current().MaskGroupBasedCorrections == 2)
+
+-- Batch edit: the last picture's look onto everything selected, and nothing else.
+LR.photos[2].settings.Exposure = 1
+Voice.act('next'); Voice.act('select next three')
+assert(Voice.act('batch edit') == 'Batch edit: 4 pictures')
+for i = 3, 6 do near(LR.photos[i].settings.Exposure, 1) end
+near(LR.photos[7].settings.Exposure, 0)
+
+-- Copy to selected uses the picture you are on.
+LR.photos[3].settings.Exposure = 2
+assert(Voice.act('copy to selected') == 'Copied to 3 pictures')
+near(LR.photos[4].settings.Exposure, 2); near(LR.photos[2].settings.Exposure, 1)
+
+-- Clicking to another picture (not by voice) also updates what "last" means.
+LR.index, LR.count = 8, 1; Voice.track()
+Voice.act('same again'); near(current().Exposure, 2)
+
+Voice.act('undo that'); assert(LR.undone == 1)
+
+-- Everything the helper listens for does something, except "stop listening", which Session handles.
+for line in io.lines(root .. 'phrases.txt') do
+    if line:find('%*') then line = 'up down' end
+    if line ~= 'stop listening' then
+        reset(); LR.index = 2; Voice.lastPhoto = LR.photos[1]; Voice.slider = 'tint'
+        if line == 'copy to selected' then LR.count = 2 end
+        local good, why = pcall(Voice.act, line)
+        assert(good, line .. ': ' .. tostring(type(why) == 'table' and why.message or why))
+    end
+end
+assert(Voice.act('something else') == nil)
+
+-- Reading the helper's file: only whole lines, each once.
+local Session = require 'Session'
+local path = os.tmpname()
+local function write(text) local f = io.open(path, 'ab'); f:write(text); f:close() end
+write('{"a":1}\n{"b"')
+local pos, lines = Session.readNew(path, 0)
+assert(#lines == 1 and lines[1] == '{"a":1}')
+write(':2}\n')
+pos, lines = Session.readNew(path, pos)
+assert(#lines == 1 and lines[1] == '{"b":2}')
+pos, lines = Session.readNew(path, pos)
+assert(#lines == 0)
+os.remove(path)
+print('All Lightroom checks passed')
