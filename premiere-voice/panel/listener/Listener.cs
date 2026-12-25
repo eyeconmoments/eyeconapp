@@ -204,6 +204,13 @@ namespace EyeconVoice
 
         static bool sentences;
 
+        // "up up up": hardly ever said by accident, and Windows counts them better than Whisper.
+        static bool IsRepeat(string text)
+        {
+            var words = Words(text);
+            return words.Length > 1 && words.All(w => w == words[0]);
+        }
+
         // Decides what was said and passes it on. Runs on one thread, so phrases are acted on in the order spoken.
         static void Decide(Heard h, bool live, bool busy)
         {
@@ -214,7 +221,7 @@ namespace EyeconVoice
             bool sentence = !command && sentences && (h.Forced || h.Grammar == "sentence" || StartsWithWakeWord(text));
             bool accepted;
 
-            if (whisper != null && h.Audio != null && !h.Forced && !(command && h.Confidence >= CertainFrom))
+            if (whisper != null && h.Audio != null && !h.Forced && !(command && h.Confidence >= (IsRepeat(text) ? SureFrom(text) : CertainFrom)))
             {
                 var clip = h.Audio.Duration > TimeSpan.FromSeconds(10) ? h.Audio.GetRange(TimeSpan.Zero, TimeSpan.FromSeconds(10)) : h.Audio;
                 string better = Transcribe(Wav(clip), command ? text : null, busy);
@@ -233,9 +240,9 @@ namespace EyeconVoice
                     else if (match)
                     {
                         // Whisper gets carried away with "up up up", so never act more times than Windows heard words.
-                        var words = Words(plain);
-                        if (words.Length > 2 && words.All(w => w == words[0]) && text.Length > 0)
+                        if (IsRepeat(plain) && text.Length > 0)
                         {
+                            var words = Words(plain);
                             plain = string.Join(" ", words.Take(Math.Min(words.Length, Words(text).Length)));
                         }
                         command = true;
