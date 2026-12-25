@@ -244,6 +244,15 @@ Editor.run('edit_each make them warm'); LR.whileWaiting = nil
 near(LR.photos[1].settings.Exposure, 1); near(LR.photos[2].settings.Exposure, 2); near(LR.photos[3].settings.Exposure, 0)
 assert(asked[2]:find('^make them warm\nExposure=1\n') and LR.shown == 'The limit is used up. Edited 2 pictures', LR.shown)
 assert(not Editor.running)
+-- "Fix that one" is only the picture in front.
+asked = {}; reset(); LR.index, LR.count = 2, 3
+LR.whileWaiting = function()
+    if not os.rename(Editor.requestFile .. '.each', Editor.requestFile .. '.done') then return end
+    os.remove(Editor.requestFile .. '.done'); asked[#asked + 1] = true; Editor.reply('Exposure=1', nil)
+end
+Editor.run('edit_one fix it'); LR.whileWaiting = nil
+assert(#asked == 1 and LR.shown == 'Edited 1 picture', LR.shown)
+near(LR.photos[2].settings.Exposure, 1); near(LR.photos[3].settings.Exposure, 0)
 
 -- Reading the helper's file: only whole lines, each once.
 local Session = require 'Session'

@@ -172,9 +172,9 @@ local function ask(photo, goal, last)
 end
 
 -- Has the AI look at each selected picture and edit it by itself, keeping the set alike.
-local function editEach(goal)
+local function editEach(goal, photos)
     if Editor.running then error({ message = 'Still editing. Say "stop editing" to stop' }) end
-    local photos = selected()
+    photos = photos or selected()
     if #photos > ASK_FIRST and LrDialogs.confirm('Edit ' .. #photos .. ' pictures one by one?',
         'A small copy of each goes to Google. The free plan has a daily limit, so it may stop part of the way.', 'Edit', 'Cancel') ~= 'ok' then
         return 'Not editing'
@@ -228,6 +228,7 @@ function Editor.run(step)
         return 'Picture ' .. rest
     end
     if kind == 'edit_each' then return editEach(rest) end
+    if kind == 'edit_one' then selected() return editEach(rest, { LrApplication.activeCatalog():getTargetPhoto() }) end
     error({ message = 'I do not know how to do that yet' })
 end
 

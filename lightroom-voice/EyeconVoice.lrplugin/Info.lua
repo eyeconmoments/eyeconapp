@@ -11,5 +11,5 @@ return {
         { title = 'What can I say?', file = 'Help.lua' },
         { title = 'Gemini key', file = 'Key.lua' },
     },
-    VERSION = { major = 0, minor = 5, revision = 0 },
+    VERSION = { major = 0, minor = 6, revision = 0 },
 }

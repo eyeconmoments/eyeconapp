@@ -73,6 +73,10 @@ $allowed = [regex]'^(quick edit|temperature|(plus)( plus)*|stop listening)$'
 $plan = [EyeconVoice.Editor]::ReadPlan('{"for_you":true,"say":"Done","question":"","steps":[{"do":"command","command":"Quick edit"},{"do":"adjust","on":"selected","settings":[{"name":"Exposure","how":"change","value":-0.3},{"name":"Contrast","how":"set","value":12}]},{"do":"select","which":"rated","count":4},{"do":"edit_each","goal":"warm \"glow\""}]}', $allowed)
 $got = $plan.Steps -join ' | '
 if ($got -ne 'command quick edit | adjust selected Exposure-0.3 Contrast=12 | select rated 4 | edit_each warm glow') { throw "steps read wrongly: $got" }
+foreach ($t in 'fix that one', 'Make this picture warmer') { if (-not [EyeconVoice.Editor]::JustOne($t)) { throw "not seen as one picture: $t" } }
+foreach ($t in 'edit these pictures', 'make them all look like that one', 'copy this one to the others') { if ([EyeconVoice.Editor]::JustOne($t)) { throw "seen as one picture: $t" } }
+$got = ('edit_each fix it', 'adjust selected Exposure+0.3', 'select rated 4' | ForEach-Object { [EyeconVoice.Editor]::OnlyInFront($_) }) -join ' | '
+if ($got -ne 'edit_one fix it | adjust current Exposure+0.3 | select rated 4') { throw "not kept to one picture: $got" }
 if ([EyeconVoice.Editor]::ReadPlan('{"for_you":true,"steps":[],"say":"","question":"Which one?"}', $allowed).Question -ne 'Which one?') { throw 'the question was lost' }
 if ([EyeconVoice.Editor]::ReadPlan('{"for_you":false,"steps":[{"do":"go_to","count":2}]}', $allowed).Steps.Count) { throw 'acted on talk that was not for it' }
 foreach ($bad in '{"steps":[{"do":"command","command":"format disk"}]}', '{"steps":[{"do":"command","command":"stop listening"}]}', '{"steps":[{"do":"adjust","on":"current","settings":[{"name":"x\";","how":"set","value":1}]}]}', '{"steps":[{"do":"delete"}]}', '{"steps":[]}', 'nonsense') {
