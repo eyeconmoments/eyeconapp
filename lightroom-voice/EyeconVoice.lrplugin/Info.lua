@@ -9,6 +9,7 @@ return {
     LrExportMenuItems = {
         { title = 'Show or hide voice control', file = 'Toggle.lua' },
         { title = 'What can I say?', file = 'Help.lua' },
+        { title = 'Gemini key', file = 'Key.lua' },
     },
-    VERSION = { major = 0, minor = 2, revision = 0 },
+    VERSION = { major = 0, minor = 3, revision = 0 },
 }

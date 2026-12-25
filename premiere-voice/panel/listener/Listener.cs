@@ -68,6 +68,15 @@ namespace EyeconVoice
             return Regex.IsMatch(text, @"^(hey |ok |okay )?premi(ere|er|eres|ers)\b", RegexOptions.IgnoreCase);
         }
 
+        // Whether free speech is asking for an edit, going by how it starts: "can you make this a bit warmer". Other
+        // talk is ignored, so it is never sent anywhere.
+        public static bool IsRequest(string text)
+        {
+            string plain = Regex.Replace(Plain(text), "^((so|ok|okay|now|right|um|uh|and|then|hey|please|just|actually|maybe|can you|could you|would you|will you|can we|could we|lets|let s|i want you to|i want to|i d like you to|i d like to|i would like you to|i would like to|i need you to|i need to) )+", "");
+            return Words(plain).Length >= 3 && Regex.IsMatch(plain,
+                "^(make|move|turn|bring|give|lift|raise|lower|reduce|increase|warm|cool|brighten|darken|copy|select|show me|rate|flag|mark|cull|fix|crop|straighten|reset|remove|get rid|cut|split|delete|trim|put|add|zoom|shift|slide|push|pull|centre|center|fade|mute|sort|pick out|choose) ");
+        }
+
         // "next" is a phrase; "up|down*10" is any of those words, said one to ten times in a row.
         static GrammarBuilder ToGrammar(string[] phrases)
         {
@@ -196,13 +205,15 @@ namespace EyeconVoice
             string plain = Plain(quick);
             if (plain.Length == 0 && windowsGuess == null) { return quick; }
             bool clear = pattern.IsMatch(plain) && (windowsGuess == null || Words(windowsGuess).Distinct().SequenceEqual(Words(plain).Distinct()));
-            if (clear || careful == null || busy || DateTime.Now < carefulFrom || (sentences && StartsWithWakeWord(quick))) { return quick; }
+            if (clear || careful == null || busy || DateTime.Now < carefulFrom || (sentences && StartsWithWakeWord(quick)) || IsRequest(quick)) { return quick; }
             string better = careful.Hear(wav, 3);
             if (better == null) { carefulFrom = DateTime.Now.AddSeconds(30); }
             return string.IsNullOrEmpty(better) ? quick : better;
         }
 
         static bool sentences;
+        static bool wakeWordOnly;          // the panel's "needs Premiere first" setting
+        static string[] allPhrasesAsGiven;
 
         // "up up up": hardly ever said by accident, and Windows counts them better than Whisper.
         static bool IsRepeat(string text)
@@ -259,7 +270,8 @@ namespace EyeconVoice
                         // Only to look back at. The file is deleted when voice control closes.
                         if (!sentences) { Print("{\"type\":\"other\",\"text\":\"" + plain + "\",\"windows\":\"" + Plain(h.Text) + "\"}"); }
                     }
-                    sentence = !command && sentences && StartsWithWakeWord(better);
+                    sentence = !command && sentences && (StartsWithWakeWord(better) || (!wakeWordOnly && IsRequest(better)));
+                    if (!command && !sentences && IsRequest(better)) { WorkOut(better); return; }
                     Report(h, text, command, sentence, command || sentence, age);
                     return;
                 }
@@ -274,6 +286,40 @@ namespace EyeconVoice
             }
             else { accepted = sentence || (command && h.Confidence >= SureFrom(text)); }
             Report(h, text, command, sentence, accepted, age);
+        }
+
+        // Lightroom: Gemini turns a loose request into commands, which are then acted on as if they had been said.
+        static void WorkOut(string request)
+        {
+            Subtitles.Show(request + "  (working it out...)", Subtitles.Hearing);
+            try
+            {
+                var commands = Assistant.Commands(request, allPhrasesAsGiven, pattern);
+                Subtitles.Show(string.Join(", ", commands), Subtitles.Accepted);
+                foreach (string command in commands) { Print("{\"type\":\"heard\",\"text\":\"" + command + "\"}"); }
+            }
+            catch (Assistant.Problem e) { Subtitles.Show(e.Message, Subtitles.NotUnderstood); }
+        }
+
+        // The Lightroom plugin leaves a list of small pictures, one file a line, and gets a verdict on each back.
+        static void CullRequestedPictures(string request)
+        {
+            if (!File.Exists(request)) { return; }
+            string[] files;
+            try
+            {
+                files = File.ReadAllLines(request);
+                if (files.Length == 0 || files[files.Length - 1] != "end") { return; }   // still being written
+                File.Delete(request);
+            }
+            catch (IOException) { return; }
+            files = files.Take(files.Length - 1).ToArray();
+            Task.Run(() =>
+            {
+                try { Print("{\"type\":\"culled\",\"verdicts\":\"" + string.Join(" ", Assistant.Cull(files)) + "\"}"); }
+                catch (Assistant.Problem e) { Print("{\"type\":\"cullProblem\",\"message\":\"" + Regex.Replace(e.Message, "[^\\w .,:()']+", " ") + "\"}"); }
+                catch (IOException) { Print("{\"type\":\"cullProblem\",\"message\":\"The small pictures could not be read\"}"); }
+            });
         }
 
         static void Report(Heard h, string text, bool command, bool sentence, bool accepted, double age)
@@ -402,6 +448,8 @@ namespace EyeconVoice
             sentences = outFile.Length == 0;
             pattern = ToPattern(phrases);
             allPhrases = phrases.Where(p => !p.Contains("*")).Select(Plain).ToArray();
+            allPhrasesAsGiven = phrases;
+            wakeWordOnly = phrases.All(p => p.StartsWith("premiere"));
             bool live = waveFile.Length == 0;
             var info = PickRecognizer();
             if (info == null)
@@ -496,6 +544,7 @@ namespace EyeconVoice
                     while (File.Exists(outFile) && Process.GetProcessesByName(app).Length > 0)
                     {
                         PressRequestedKeys(outFile + ".keys");
+                        CullRequestedPictures(outFile + ".cull");
                         Thread.Sleep(100);
                     }
                     File.Delete(outFile);

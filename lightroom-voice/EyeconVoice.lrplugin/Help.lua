@@ -14,5 +14,7 @@ LrDialogs.message('Things you can say', table.concat({
     '"Quick edit": in the Library, sliders and "auto" now change every selected picture. "Go to develop" ends it',
     '"Straighten": levels the picture and stays on the colour page',
     '"Open crop", "close crop", "auto tone", "auto white balance", "reset picture", "undo", "redo"',
+    '"Cull these pictures": Gemini flags the best as picks and the bad ones as rejects. It does the selected pictures, or all of them if only one is selected. Nothing is deleted. "Stop culling" stops it',
+    'Or just ask: "make these a bit warmer", "can you brighten all of them". This and culling need a Gemini key (File > Plug-in Extras > Gemini key)',
     '"Stop listening", or click the floating button. Click it again to start',
 }, '\n\n'), 'info')

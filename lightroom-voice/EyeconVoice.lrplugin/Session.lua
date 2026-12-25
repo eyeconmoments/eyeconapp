@@ -4,6 +4,7 @@ local LrDialogs = import 'LrDialogs'
 local LrFileUtils = import 'LrFileUtils'
 local LrPathUtils = import 'LrPathUtils'
 local LrTasks = import 'LrTasks'
+local Cull = require 'Cull'
 local Voice = require 'Voice'
 
 local Session = {}
@@ -15,6 +16,8 @@ local function handle(line)
         LrDialogs.message('Voice control stopped', problem, 'warning')
         return
     end
+    local verdicts, trouble = line:match('"type":"culled","verdicts":"([^"]*)"'), line:match('"type":"cullProblem","message":"([^"]*)"')
+    if verdicts or trouble then Cull.reply(verdicts, trouble) return end
     local phrase = line:match('"type":"heard","text":"([^"]*)"')
     if not phrase then return end
     -- LrTasks.pcall, because plain pcall can't be used around calls that wait for Lightroom.
@@ -52,6 +55,7 @@ function Session.start(paused)
     end
     file:close()
     _G.eyeconVoiceSession = path
+    Cull.requestFile = path .. '.cull'
     -- The helper presses what it finds in this file, then deletes it.
     Voice.pressKeys = function(keys)
         local request = io.open(path .. '.keys', 'wb')

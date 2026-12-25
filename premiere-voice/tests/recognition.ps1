@@ -55,6 +55,39 @@ if ($sure -notcontains 'split here move up') { throw 'did not recognise "split h
 if ($missed.Count -gt $phrases.Count * 0.15) { throw 'too many phrases missed' }
 if ($mistaken.Count -gt 0) { throw 'ordinary talking set off commands' }
 
+# Looser requests: which talk counts as one, and only commands we know can come back.
+$listenerDir = Join-Path $root 'panel/listener'
+Add-Type -Path ('Listener.cs', 'Subtitles.cs', 'Whisper.cs', 'ClearMic.cs', 'Assistant.cs' | ForEach-Object { Join-Path $listenerDir $_ }) -ReferencedAssemblies System.Speech, System.Core, System.Windows.Forms, System.Drawing, System.Net.Http, System.Web.Extensions
+foreach ($t in 'Move this video up so I can put something at the bottom of it.', 'Can you make these a bit warmer?', 'So, um, get rid of the blurry ones', "I'd like to brighten all of them please") {
+    if (-not [EyeconVoice.Listener]::IsRequest($t)) { throw "not seen as a request: $t" }
+}
+foreach ($t in 'So today I want to talk about our wedding packages', 'You can book us for next summer', 'The weather was lovely', 'Can you pass me that please', 'Turn it', 'She said the exposure was fine') {
+    if ([EyeconVoice.Listener]::IsRequest($t)) { throw "wrongly seen as a request: $t" }
+}
+$allowed = [regex]'^(quick edit|temperature|(plus)( plus)*|stop listening)$'
+$got = [EyeconVoice.Assistant]::ReadCommands('{"commands":["Quick edit","temperature","plus plus"],"say":""}', $allowed) -join ','
+if ($got -ne 'quick edit,temperature,plus plus') { throw "commands read wrongly: $got" }
+foreach ($bad in '{"commands":["quick edit","format disk"]}', '{"commands":["stop listening"]}', '{"commands":[],"say":"Cannot"}', 'nonsense', '{}') {
+    $refused = $false
+    try { [EyeconVoice.Assistant]::ReadCommands($bad, $allowed) | Out-Null } catch { $refused = $_.Exception.InnerException -is [EyeconVoice.Assistant+Problem] }
+    if (-not $refused) { throw "should have been refused: $bad" }
+}
+$verdicts = [EyeconVoice.Assistant]::ReadVerdicts('{"pictures":[{"number":3,"verdict":"reject"},{"number":1,"verdict":"pick"}]}', 4) -join ' '
+if ($verdicts -ne '1 0 -1 0') { throw "verdicts read wrongly: $verdicts" }
+# The real address with a made-up key: shows the request gets there and how a refusal looks.
+$keyFile = Join-Path $env:APPDATA 'EyeconVoiceEditor\gemini-key.txt'
+if (-not (Test-Path $keyFile)) {
+    New-Item -ItemType Directory -Force (Split-Path $keyFile) | Out-Null
+    [IO.File]::WriteAllText($keyFile, 'made-up-key')
+    $dot = Join-Path $tmp 'dot.jpg'
+    Add-Type -AssemblyName System.Drawing
+    $b = New-Object Drawing.Bitmap 8, 8; $b.Save($dot, [Drawing.Imaging.ImageFormat]::Jpeg); $b.Dispose()
+    foreach ($call in { [EyeconVoice.Assistant]::Cull(@($dot)) }, { [EyeconVoice.Assistant]::Commands('make it warmer', @('temperature'), $allowed) }) {
+        try { & $call; throw 'a made-up key was accepted' } catch { "Gemini with a made-up key: $($_.Exception.InnerException.Message)"; if ("$($_.Exception.InnerException.Message)" -notmatch 'accept the key') { throw } }
+    }
+    Remove-Item $keyFile
+}
+
 # Lightroom
 $lightroom = Join-Path (Split-Path $root) 'lightroom-voice/EyeconVoice.lrplugin/phrases.txt'
 $say = @([IO.File]::ReadAllLines($lightroom) | Where-Object { $_ -and $_ -notmatch '\*' })
