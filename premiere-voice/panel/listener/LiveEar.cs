@@ -81,7 +81,15 @@ namespace EyeconVoice
         // A phrase is Begin, Sound as often as you like, then End.
         public void Begin()
         {
-            lock (gate) { begun++; final = null; interim = ""; }
+            lock (gate)
+            {
+                // Google drops the final answer to one phrase if the next begins first, which would upset the counting.
+                var until = DateTime.Now.AddMilliseconds(1500);
+                while (answered < begun && !broken && DateTime.Now < until) { Monitor.Wait(gate, 50); }
+                if (answered < begun && !broken) { Trouble = "no final answer"; broken = true; }
+                begun++;
+                final = null; interim = "";
+            }
             Send(Input("activityStart", new Dictionary<string, object>()));
         }
 
