@@ -27,7 +27,7 @@ jobs:
         run: |
           & lightroom-voice/install.ps1
           $dir = "$env:APPDATA\Adobe\Lightroom\Modules\EyeconVoice.lrplugin"
-          foreach ($f in 'Info.lua', 'Voice.lua', 'phrases.txt', 'listen.ps1', 'Listener.cs', 'Subtitles.cs') {
+          foreach ($f in 'Info.lua', 'Voice.lua', 'phrases.txt', 'listen.ps1', 'Listener.cs', 'Subtitles.cs', 'Whisper.cs') {
             if (-not (Test-Path "$dir\$f")) { throw "$f not installed" }
           }
       - name: Speech recognition
@@ -40,12 +40,14 @@ jobs:
           Add-Type -AssemblyName System.Windows.Forms, System.Drawing
           Add-Type -Path premiere-voice/panel/listener/Subtitles.cs -ReferencedAssemblies System.Windows.Forms, System.Drawing
           # The bottom left of the screen, where captions go. Fails unless it holds text of the given colour.
+          [EyeconVoice.Subtitles]::Start()
+          [EyeconVoice.Subtitles]::Button("$([char]0x25CF)  Listening  $([char]0x25A0) Stop", [EyeconVoice.Subtitles]::Accepted)
           function Check($name, $color) {
             $area = [Windows.Forms.Screen]::PrimaryScreen.WorkingArea
-            $img = New-Object Drawing.Bitmap 560, 120
-            [Drawing.Graphics]::FromImage($img).CopyFromScreen(0, $area.Bottom - 120, 0, 0, $img.Size)
+            $img = New-Object Drawing.Bitmap 560, 160
+            [Drawing.Graphics]::FromImage($img).CopyFromScreen(0, $area.Bottom - 160, 0, 0, $img.Size)
             $count = 0
-            for ($x = 0; $x -lt 560; $x++) { for ($y = 0; $y -lt 120; $y++) {
+            for ($x = 0; $x -lt 560; $x++) { for ($y = 0; $y -lt 160; $y++) {
               $p = $img.GetPixel($x, $y)
               if ([math]::Abs($p.R - $color.R) + [math]::Abs($p.G - $color.G) + [math]::Abs($p.B - $color.B) -lt 90) { $count++ }
             } }
@@ -54,11 +56,25 @@ jobs:
             "$name $count $([Convert]::ToBase64String($file.ToArray()))"
             if ($count -lt 60) { throw "$name caption not visible" }
           }
-          [EyeconVoice.Subtitles]::Start()
           $green = [EyeconVoice.Subtitles]::Accepted; $red = [EyeconVoice.Subtitles]::NotUnderstood
           [EyeconVoice.Subtitles]::Show('activate exposure', $green); Start-Sleep -Milliseconds 700; Check 'accepted' $green
           [EyeconVoice.Subtitles]::Show('activate exposure?  Say it again', $red); Start-Sleep -Milliseconds 700; Check 'not-understood' $red
-          Start-Sleep 4; Check 'listening-sign' $green
+          Start-Sleep 4; Check 'button' $green
+          # A real click on the button must reach it, and must not take the keyboard from the window in front.
+          Add-Type 'using System; using System.Runtime.InteropServices; public static class Mouse {
+            [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+            [DllImport("user32.dll")] public static extern void mouse_event(uint f, int x, int y, uint d, UIntPtr e);
+            [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+            public static int Clicks; public static Action Count = () => Clicks++; }'
+          [EyeconVoice.Subtitles]::Clicked = [Mouse]::Count
+          $before = [Mouse]::GetForegroundWindow()
+          $area = [Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+          [Mouse]::SetCursorPos(60, $area.Bottom - 50) | Out-Null
+          [Mouse]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); [Mouse]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
+          Start-Sleep 1
+          "clicks: $([Mouse]::Clicks)"
+          if ([Mouse]::Clicks -ne 1) { throw 'the button did not get the click' }
+          if ([Mouse]::GetForegroundWindow() -ne $before) { throw 'the button took the keyboard focus' }
 
   lightroom:
     runs-on: ubuntu-latest

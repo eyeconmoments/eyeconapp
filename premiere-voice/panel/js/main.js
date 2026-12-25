@@ -179,7 +179,6 @@
 
   function act(hit, startedAt) {
     var c = hit.command;
-    if (c.panel === 'stop') { stop(); return Promise.resolve(); }
     if (c.keys && document.hasFocus()) {
       return Promise.reject(new Error('Click your timeline once, then say it again.'));
     }

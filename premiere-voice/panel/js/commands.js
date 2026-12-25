@@ -2,6 +2,7 @@
  * What you can say, and what each phrase does.
  *   jsx: function in jsx/voice.jsx   args: its arguments ('$amount' = the "move up by" setting)
  *   at:  true if it acts at the playhead, so the playhead is taken from when you started speaking
+ *   helper: true if the listening helper deals with it, so it never gets here
  *   keys: a default Premiere shortcut, for things Premiere has no script call for
  */
 (function (root) {
@@ -73,7 +74,7 @@
       { say: ['open export'], keys: 'ctrl+m' }
     ] },
     { title: 'Microphone', commands: [
-      { say: ['stop listening'], panel: 'stop' }
+      { say: ['stop listening'], helper: true }   // the listening helper does this itself
     ] }
   ];
 

@@ -26,7 +26,8 @@ local SLIDERS = {
     sharpening = { param = 'Sharpness', step = 5 },
 }
 
-local NUMBERS = { zero = 0, no = 0, one = 1, two = 2, three = 3, four = 4, five = 5, six = 6, seven = 7, eight = 8, nine = 9, ten = 10 }
+local NUMBERS = { zero = 0, no = 0, one = 1, two = 2, three = 3, four = 4, five = 5, six = 6, seven = 7, eight = 8, nine = 9, ten = 10,
+    fifteen = 15, twenty = 20, thirty = 30, fifty = 50 }
 
 -- Settings that belong to one particular picture, so they are never copied to another.
 local OWN_SETTINGS = { '^Crop', '^Retouch', '^RedEye', '^MaskGroup', '^GradientBased', '^CircularGradient',
@@ -141,6 +142,35 @@ local ACTIONS = {
         if #all < 2 then error({ message = 'Select the other pictures too' }) end
         return 'Copied to ' .. pictures(copyLook(LrApplication.activeCatalog():getTargetPhoto(), all, 'Copy to selected'))
     end,
+    ['select all'] = function() LrSelection.selectAll() return 'Selected all' end,
+    ['select none'] = function() LrSelection.selectNone() return 'Nothing selected' end,
+    ['pick'] = function() LrSelection.flagAsPick() return 'Picked' end,
+    ['reject'] = function() LrSelection.flagAsReject() return 'Rejected' end,
+    ['remove flag'] = function() LrSelection.removeFlag() return 'Flag removed' end,
+    ['zoom in'] = function() LrApplicationView.zoomIn() end,
+    ['zoom out'] = function() LrApplicationView.zoomOut() end,
+    ['grid view'] = function() LrApplicationView.showView('grid') end,
+    ['full picture'] = function()
+        LrApplicationView.showView(LrApplicationView.getCurrentModuleName() == 'develop' and 'develop_loupe' or 'loupe')
+    end,
+    ['compare'] = function() LrApplicationView.showView('compare') end,
+    ['before and after'] = function()
+        ensureDevelop()
+        LrApplicationView.showView('develop_before_after_horiz')
+        return 'Say "full picture" to go back'
+    end,
+    ['go to library'] = function() LrApplicationView.switchToModule('library') end,
+    ['go to develop'] = function() LrApplicationView.switchToModule('develop') end,
+    ['open crop'] = function() ensureDevelop() LrDevelopController.selectTool('crop') end,
+    ['close crop'] = function() ensureDevelop() LrDevelopController.selectTool('loupe') end,
+    ['auto tone'] = function() ensureDevelop() LrDevelopController.setAutoTone() return 'Auto tone' end,
+    ['auto white balance'] = function() ensureDevelop() LrDevelopController.setAutoWhiteBalance() return 'Auto white balance' end,
+    ['reset picture'] = function() ensureDevelop() LrDevelopController.resetAllDevelopAdjustments() return 'Picture reset' end,
+    ['redo that'] = function()
+        if not LrUndo.canRedo() then error({ message = 'Nothing to redo' }) end
+        LrUndo.redo()
+        return 'Redone'
+    end,
     ['undo that'] = function()
         if not LrUndo.canUndo() then error({ message = 'Nothing to undo' }) end
         LrUndo.undo()
@@ -153,24 +183,32 @@ local ACTIONS = {
     end,
 }
 
+ACTIONS['undo'] = ACTIONS['undo that']
+ACTIONS['redo'] = ACTIONS['redo that']
+for _, colour in ipairs({ 'red', 'yellow', 'green', 'blue', 'purple' }) do
+    ACTIONS[colour .. ' label'] = function() LrSelection.setColorLabel(colour) return colour .. ' label' end
+end
+ACTIONS['no label'] = function() LrSelection.setColorLabel('none') return 'No label' end
+
 -- Carries out a phrase and returns the text to show, if any. Problems you can fix are raised as {message = ...}.
 function Voice.act(phrase)
     Voice.track()
     local message
     local slider = phrase:match('^activate (%a+)$') or phrase   -- "activate" is optional
     local stars = phrase:match('^(%a+) stars?$') or phrase
-    local more = phrase:match('^select next (%a+)$')
+    local side, more = phrase:match('^select (%a+) (%a+)$')
     if slider and SLIDERS[slider] then
         ensureDevelop()
         Voice.slider = slider
         message = describe(slider, LrDevelopController.getValue(SLIDERS[slider].param)) .. '  (say plus or minus)'
-    elseif more and NUMBERS[more] then
-        LrSelection.extendSelection('right', NUMBERS[more])
-        message = 'Selected the next ' .. more
+    elseif (side == 'next' or side == 'previous') and NUMBERS[more] then
+        LrSelection.extendSelection(side == 'next' and 'right' or 'left', NUMBERS[more])
+        message = 'Selected the ' .. side .. ' ' .. more
     elseif stars and NUMBERS[stars] and NUMBERS[stars] <= 5 then
         LrSelection.setRating(NUMBERS[stars])
         message = NUMBERS[stars] == 0 and 'No stars' or string.rep('\226\152\133', NUMBERS[stars])   -- that many stars
-        if NUMBERS[stars] > 0 then
+        -- Moving on would lose a selection of several, so only do it for a single picture.
+        if NUMBERS[stars] > 0 and #selectedPhotos() == 1 then
             LrTasks.sleep(0.1)   -- so the stars land on this picture, not the next
             changePicture(1)
         end

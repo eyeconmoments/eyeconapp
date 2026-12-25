@@ -15,16 +15,8 @@ local function handle(line)
         LrDialogs.message('Voice control stopped', problem, 'warning')
         return
     end
-    if line:find('"type":"ready"', 1, true) then
-        LrDialogs.showBezel('Listening', 2)
-        return
-    end
     local phrase = line:match('"type":"heard","text":"([^"]*)"')
     if not phrase then return end
-    if phrase == 'stop listening' then
-        Session.stop()
-        return
-    end
     -- LrTasks.pcall, because plain pcall can't be used around calls that wait for Lightroom.
     local ok, result = LrTasks.pcall(Voice.act, phrase)
     if ok then
@@ -49,7 +41,8 @@ function Session.readNew(path, position)
     return position + used, lines
 end
 
-function Session.start()
+-- paused: show the button but leave the microphone off until it is clicked.
+function Session.start(paused)
     local folder = LrPathUtils.getStandardFilePath('temp')
     local path = LrPathUtils.child(folder, 'eyecon-lightroom-voice-' .. os.time() .. '.txt')
     local file = io.open(path, 'wb')
@@ -59,13 +52,12 @@ function Session.start()
     end
     file:close()
     _G.eyeconVoiceSession = path
-    LrDialogs.showBezel('Starting voice control', 2)
 
     LrTasks.startAsyncTask(function()
         -- cmd removes the outermost quotes; "start" returns at once and leaves the helper running.
         LrTasks.execute('"start "" /min powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "'
             .. LrPathUtils.child(_PLUGIN.path, 'listen.ps1') .. '" -PhraseFile "'
-            .. LrPathUtils.child(_PLUGIN.path, 'phrases.txt') .. '" -OutFile "' .. path .. '" -WhileRunning Lightroom"')
+            .. LrPathUtils.child(_PLUGIN.path, 'phrases.txt') .. '" -OutFile "' .. path .. '" -App Lightroom' .. (paused and ' -Paused' or '') .. '"')
         local position, lines = 0, nil
         local waited, heardFromHelper = 0, false
         while _G.eyeconVoiceSession == path do
@@ -77,7 +69,7 @@ function Session.start()
             LrTasks.pcall(Voice.track)
             LrTasks.sleep(0.05)
             waited = waited + 0.05
-            if not heardFromHelper and waited > 30 then
+            if not heardFromHelper and waited > 60 then
                 Session.stop()
                 LrDialogs.message('Voice control could not start', 'The listening helper did not answer. Run the installer again.', 'critical')
             end
@@ -89,7 +81,6 @@ function Session.stop()
     local path = _G.eyeconVoiceSession
     _G.eyeconVoiceSession = false
     if path then LrFileUtils.delete(path) end
-    LrDialogs.showBezel('Stopped listening', 2)
 end
 
 return Session

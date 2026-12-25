@@ -37,16 +37,6 @@ copy to selected
 undo that
 reset that
 stop listening
-select next one
-select next two
-select next three
-select next four
-select next five
-select next six
-select next seven
-select next eight
-select next nine
-select next ten
 temperature
 tint
 exposure
@@ -61,3 +51,58 @@ dehaze
 vibrance
 saturation
 sharpening
+select all
+select none
+select next one
+select next two
+select next three
+select next four
+select next five
+select next six
+select next seven
+select next eight
+select next nine
+select next ten
+select next fifteen
+select next twenty
+select next thirty
+select next fifty
+select previous one
+select previous two
+select previous three
+select previous four
+select previous five
+select previous six
+select previous seven
+select previous eight
+select previous nine
+select previous ten
+select previous fifteen
+select previous twenty
+select previous thirty
+select previous fifty
+pick
+reject
+remove flag
+red label
+yellow label
+green label
+blue label
+purple label
+no label
+zoom in
+zoom out
+grid view
+full picture
+compare
+before and after
+go to library
+go to develop
+open crop
+close crop
+auto tone
+auto white balance
+reset picture
+undo
+redo
+redo that

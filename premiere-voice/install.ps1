@@ -10,6 +10,7 @@ foreach ($v in 9..15) {
     if (-not (Test-Path $key)) { New-Item $key -Force | Out-Null }
     Set-ItemProperty $key PlayerDebugMode '1' -Type String
 }
+try { & "$PSScriptRoot\panel\listener\install-speech.ps1" } catch { Write-Host "The better speech engine could not be downloaded: $($_.Exception.Message)" -ForegroundColor Yellow }
 Write-Host ''
 Write-Host 'Voice Editor is installed.' -ForegroundColor Green
 Write-Host 'Restart Premiere, then open Window > Extensions > Voice Editor.'
