@@ -36,7 +36,8 @@ $wrong = @($sure | Where-Object { $phrases -notcontains $_ })
 $chat = Hear @('So today I want to talk about our wedding packages', 'The weather was lovely and everyone had a great time',
     'You can book us for next summer', 'I really liked the flowers on the table', 'Hang on a second', 'What time is it',
     'I will call them back tomorrow', 'Can you pass me that please', 'Yeah that looks good', 'Turn the lights up in here')
-$mistaken = @($chat)
+"Unsure, so ignored: $(($chat | Where-Object { $_.type -eq 'unsure' } | ForEach-Object { "$($_.text) $($_.confidence)" }) -join ', ')"
+$mistaken = @($chat | Where-Object { $_.type -ne 'unsure' })
 $spoken = @('Premiere, split here and move it up thirty percent, then make it a bit bigger',
     'Premiere, cut out the next two seconds and close the gap',
     'Premiere, turn the music down by six decibels and put a marker at ten seconds')
@@ -60,7 +61,11 @@ $missed = @(($say + $repeats) | Where-Object { $got -notcontains $_ })
 "Lightroom: recognised $($say.Count + $repeats.Count - $missed.Count) of $($say.Count + $repeats.Count). Missed: $($missed -join ', ')"
 "Heard for up and down: $(($got | Where-Object { $_ -match '^(up|down|plus|minus|next)' }) -join ' / ')"
 $chat = @(Hear @('Hang on a second', 'What time is it', 'I will call them back tomorrow', 'Can you pass me that please',
-    'Yeah that looks good', 'The bride looks lovely in this one', 'Turn the lights up in here') $lightroom)
+    'Yeah that looks good', 'The bride looks lovely in this one', 'Turn the lights up in here',
+    'She said the exposure was fine', 'Who is next in the queue', 'I need five minutes', 'Reset the router please',
+    'Can you copy that to the other computer', 'What are the highlights of the day', 'Is that the same one again') $lightroom)
+"Unsure, so ignored: $(($chat | Where-Object { $_.type -eq 'unsure' } | ForEach-Object { "$($_.text) $($_.confidence)" }) -join ', ')"
+$chat = @($chat | Where-Object { $_.type -ne 'unsure' })
 "Ordinary talking set off $($chat.Count) Lightroom commands: $(($chat | ForEach-Object { "$($_.text) $($_.confidence)" }) -join ', ')"
 if ($chat.Count -gt 0) { throw 'ordinary talking set off Lightroom commands' }
 if ($missed.Count -gt 6) { throw 'too many Lightroom phrases missed' }
