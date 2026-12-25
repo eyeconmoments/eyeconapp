@@ -6713,11 +6713,10 @@ Notes: ${j.notes || 'none'}`;
         const url = `${window.location.origin}/client/${mlJob.clientToken}`;
         const inq = inquiries.find(i => i.customerName === mlJob.customerName || mlJob.jobName?.includes(i.customerName));
         const clientEmail = inq?.email || '';
-        const greeting = (mlJob.customerName || '').replace(/\s+(wedding|walima|nikaah|nikkah|mehndi|mehndi|engagement|event|reception|party|shoot|video|photo|single|dual|shooter|x\d+).*$/i, '').trim() || 'there';
         const emailSubj = encodeURIComponent(`Eyecon Moments — Your Personalised Link`);
-        const emailBod = encodeURIComponent(`Hi ${greeting},\n\nBefore your consultation, we thought it'd be great for you to have a look at this link — it gives us a chance to understand your vision and what you have in mind for the day:\n\n${url}\n\nDon't worry, we'll be in touch soon to arrange a consultation date with you. We can't wait to hear all about it!\n\nWarm regards,\nEyecon Moments\nPhone: 07957 450570\nEmail: eyecon.moments@gmail.com`);
+        const emailBod = encodeURIComponent(`Hello,\n\nBefore your consultation, we thought it'd be great for you to have a look at this link — it gives us a chance to understand your vision and what you have in mind for the day:\n\n${url}\n\nDon't worry, we'll be in touch soon to arrange a consultation date with you. We can't wait to hear all about it!\n\nWarm regards,\nEyecon Moments\nPhone: 07957 450570\nEmail: eyecon.moments@gmail.com`);
         const consultSubj = encodeURIComponent(CONSULT_SUBJECT);
-        const consultBod = encodeURIComponent(`Hi ${greeting},\n\nWe'd love to book in your consultation with Eyecon Moments! We just need to find a time that works best for you.\n\nWhen do you think would suit you? Feel free to suggest a few dates and times and we'll do our best to accommodate you.\n\nLooking forward to hearing from you!\n\nWarm regards,\nEyecon Moments\nPhone: 07957 450570\nEmail: eyecon.moments@gmail.com`);
+        const consultBod = encodeURIComponent(`Hello,\n\nWe'd love to book in your consultation with Eyecon Moments! We just need to find a time that works best for you.\n\nWhen do you think would suit you? Feel free to suggest a few dates and times and we'll do our best to accommodate you.\n\nLooking forward to hearing from you!\n\nWarm regards,\nEyecon Moments\nPhone: 07957 450570\nEmail: eyecon.moments@gmail.com`);
         return (
           <div className="fixed inset-0 bg-black bg-opacity-60 z-[9999] flex items-end justify-center" onClick={() => setClientLinkModal(null)}>
             <div className="bg-gray-900 rounded-t-2xl w-full max-w-lg p-5 pb-8" onClick={e => e.stopPropagation()}>
@@ -6800,7 +6799,6 @@ Notes: ${j.notes || 'none'}`;
         if (finalPaymentModal.saved) {
           const grandTotal2 = finalPaymentModal.grandTotal || 0;
           const custEmail = (() => { const inq2 = inquiries.find(i => i.customerName?.toLowerCase() === fpJob?.customerName?.toLowerCase()); return inq2?.email || ''; })();
-          const firstName2 = fpJob?.customerName?.split(' ')[0] || 'there';
           const emailSubject2 = encodeURIComponent(`Payment Received — ${fpJob?.jobName || 'Your Booking'}`);
           return (
             <div className="fixed inset-0 bg-black bg-opacity-70 z-[9999] flex items-end justify-center">
@@ -6818,9 +6816,9 @@ Notes: ${j.notes || 'none'}`;
                       setEditingJobs(prev => prev.map(j => j.id === fpJob.id ? { ...j, clientToken: token } : j));
                     }
                     const trackingUrl = token ? `${window.location.origin}/client/${token}` : '';
-                    const trackingLine = trackingUrl ? `\n\nYou can follow our progress on your photos and video here:\n${trackingUrl}\n` : '';
+                    const trackingLine = trackingUrl ? `\n\nYou can follow our progress on your content.\n${trackingUrl}\n` : '';
                     const soundtrackLine = soundtrackUrl ? `\n\nPlease can you take the time to fill in the soundtrack document. You can also leave the song choices to ourselves if you wish. Please note you have 30 days to complete this — if we don't hear from you, we will continue to edit without your song choices:\n${soundtrackUrl}\n` : '';
-                    const body = `Hello ${firstName2},\n\nThank you so much for your payment of £${grandTotal2.toFixed(2)} — your balance is now fully settled.\n\nWe're now in the process of editing your photos and video and will have everything ready for you as soon as possible.${trackingLine}${soundtrackLine}\nIf you have any questions in the meantime, please don't hesitate to get in touch.\n\nKind regards,\nEyecon Moments\nPhone: 07957 450570\nEmail: eyecon.moments@gmail.com`;
+                    const body = `Hello,\n\nThank you so much for your payment of £${grandTotal2.toFixed(2)} — your balance is now fully settled.\n\nWe will soon begin editing your photos and video and will have everything ready for you as soon as possible.${trackingLine}${soundtrackLine}\nIf you have any questions in the meantime, please don't hesitate to get in touch.\n\nKind regards,\nEyecon Moments\nPhone: 07957 450570\nEmail: eyecon.moments@gmail.com`;
                     window.open(`mailto:${custEmail}?subject=${emailSubject2}&body=${encodeURIComponent(body)}`, '_blank');
                     setFinalPaymentModal(null);
                   }} className="w-full py-3.5 rounded-xl font-bold text-white bg-blue-500 hover:bg-blue-600">
@@ -10883,15 +10881,14 @@ Notes: ${j.notes || 'none'}`;
               const remaining = total > 0 ? Math.max(0, total - depositPaid) : null;
               const clientInq = inquiries.find(i => i.customerName?.toLowerCase() === j.customerName?.toLowerCase());
               const clientEmail = clientInq?.email || '';
-              const firstName = (j.customerName || '').replace(/\s+(wedding|walima|nikaah|nikkah|mehndi|engagement|event|reception|party|shoot|video|photo|single|dual|shooter|x\d+).*$/i, '').trim().split(' ')[0] || 'there';
               const balanceStr = remaining !== null ? `£${remaining.toFixed(2)}` : 'the outstanding balance';
               const reminderSubj = encodeURIComponent(`Your Outstanding Balance — ${j.jobName}`);
-              const reminderBody = encodeURIComponent(`Hi ${firstName},\n\nThank you so much for having us — it was a pleasure to be part of your day.\n\nWe just wanted to drop you a quick message as ${balanceStr} is now due. Please feel free to transfer at your earliest convenience, and don't hesitate to get in touch if you have any questions.\n\nKind regards,\nEyecon Moments\nPhone: 07957 450570\nEmail: eyecon.moments@gmail.com`);
+              const reminderBody = encodeURIComponent(`Hello,\n\nThank you so much for having us — it was a pleasure to be part of your day.\n\nWe just wanted to drop you a quick message as ${balanceStr} is now due. Please feel free to transfer at your earliest convenience, and don't hesitate to get in touch if you have any questions.\n\nKind regards,\nEyecon Moments\nPhone: 07957 450570\nEmail: eyecon.moments@gmail.com`);
               const receiptSubj = encodeURIComponent(`Payment Receipt — ${j.jobName}`);
               const finalEntry = (j.wageEntries || []).find(e => e.type === 'final_payment');
               const finalAmt = parseFloat(finalEntry?.amount || 0);
               const receiptAmt = finalAmt > 0 ? `£${finalAmt.toFixed(2)}` : (remaining !== null ? `£${(total - depositPaid).toFixed(2)}` : 'the payment');
-              const receiptBody = encodeURIComponent(`Hi ${firstName},\n\nThank you for your payment of ${receiptAmt} for ${j.jobName}.\n\nThis email serves as your receipt. If you have any questions, please don't hesitate to get in touch.\n\nKind regards,\nEyecon Moments\nPhone: 07957 450570\nEmail: eyecon.moments@gmail.com`);
+              const receiptBody = encodeURIComponent(`Hello,\n\nThank you for your payment of ${receiptAmt} for ${j.jobName}.\n\nThis email serves as your receipt. If you have any questions, please don't hesitate to get in touch.\n\nKind regards,\nEyecon Moments\nPhone: 07957 450570\nEmail: eyecon.moments@gmail.com`);
               const shootMid = j.shootDate ? new Date(j.shootDate) : null;
               if (shootMid) shootMid.setHours(0,0,0,0);
               const daysUntil = shootMid ? Math.round((shootMid - today) / (1000*60*60*24)) : null;
@@ -11031,12 +11028,11 @@ Notes: ${j.notes || 'none'}`;
                       const remaining = total > 0 ? Math.max(0, total - depositPaid) : null;
                       const clientInq = inquiries.find(i => i.customerName?.toLowerCase() === j.customerName?.toLowerCase());
                       const clientEmail = clientInq?.email || '';
-                      const firstName = (j.customerName || '').replace(/\s+(wedding|walima|nikaah|nikkah|mehndi|engagement|event|reception|party|shoot|video|photo|single|dual|shooter|x\d+).*$/i, '').trim().split(' ')[0] || 'there';
                       const receiptSubj = encodeURIComponent(`Payment Receipt — ${j.jobName}`);
                       const finalEntry = (j.wageEntries || []).find(e => e.type === 'final_payment');
                       const finalAmt = parseFloat(finalEntry?.amount || 0);
                       const receiptAmt = finalAmt > 0 ? `£${finalAmt.toFixed(2)}` : (remaining !== null ? `£${(total - depositPaid).toFixed(2)}` : 'the payment');
-                      const receiptBody = encodeURIComponent(`Hi ${firstName},\n\nThank you for your payment of ${receiptAmt} for ${j.jobName}.\n\nThis email serves as your receipt. If you have any questions, please don't hesitate to get in touch.\n\nKind regards,\nEyecon Moments\nPhone: 07957 450570\nEmail: eyecon.moments@gmail.com`);
+                      const receiptBody = encodeURIComponent(`Hello,\n\nThank you for your payment of ${receiptAmt} for ${j.jobName}.\n\nThis email serves as your receipt. If you have any questions, please don't hesitate to get in touch.\n\nKind regards,\nEyecon Moments\nPhone: 07957 450570\nEmail: eyecon.moments@gmail.com`);
                       const shootMid = j.shootDate ? new Date(j.shootDate) : null;
                       if (shootMid) shootMid.setHours(0,0,0,0);
                       const daysUntil = shootMid ? Math.round((shootMid - today) / (1000*60*60*24)) : null;
@@ -11332,7 +11328,6 @@ Notes: ${j.notes || 'none'}`;
                     const daysUntil = Math.round((shoot - today) / (1000*60*60*24));
                     const clientInq = inquiries.find(i => i.customerName?.toLowerCase() === j.customerName?.toLowerCase());
                     const clientEmail = clientInq?.email || '';
-                    const firstName = (j.customerName || '').replace(/\s+(wedding|walima|nikaah|nikkah|mehndi|engagement|event|reception|party|shoot|video|photo|single|dual|shooter|x\d+).*$/i, '').trim().split(' ')[0] || 'there';
                     return (
                       <div key={j.id} className="flex justify-between items-center gap-2">
                         <div className="min-w-0">
@@ -11355,7 +11350,7 @@ Notes: ${j.notes || 'none'}`;
                           setEditingJobs(prev => prev.map(jj => jj.id === j.id ? { ...jj, itinerary: updatedItin } : jj));
                           const portalUrl = `${window.location.origin}/client/${token}`;
                           const subject = encodeURIComponent(`Your Event Outline — Action Needed | Eyecon Moments`);
-                          const body = encodeURIComponent(`Hi ${firstName},\n\nYour shoot is coming up in ${daysUntil} day${daysUntil===1?'':'s'}! Before the big day, we'd love for you to spend a few minutes building out your event outline — it really helps us plan everything perfectly.\n\nPlease tap the link below and fill in as much as you can: timings, key moments you want captured, and anything special we should know:\n\n${portalUrl}\n\nLooking forward to it!\n\nWarm regards,\nEyecon Moments\nPhone: 07957 450570\nEmail: eyecon.moments@gmail.com`);
+                          const body = encodeURIComponent(`Hello,\n\nYour shoot is coming up in ${daysUntil} day${daysUntil===1?'':'s'}! Before the big day, we'd love for you to spend a few minutes building out your event outline — it really helps us plan everything perfectly.\n\nPlease tap the link below and fill in as much as you can: timings, key moments you want captured, and anything special we should know:\n\n${portalUrl}\n\nLooking forward to it!\n\nWarm regards,\nEyecon Moments\nPhone: 07957 450570\nEmail: eyecon.moments@gmail.com`);
                           openMail(`mailto:${clientEmail}?subject=${subject}&body=${body}`);
                         }} className="text-xs px-3 py-1.5 rounded-lg font-bold shrink-0" style={{background:'var(--gold)',color:'#1a2535'}}>
                           📨 Send
@@ -13905,10 +13900,9 @@ Notes: ${j.notes || 'none'}`;
       const clientEmail = inquiry?.email || '';
       
       const subject = `Your Itinerary is Ready! – ${job.jobName} | Eyecon Moments`;
-      const firstName = (job.customerName || '').split(' ')[0] || 'there';
 
       const body =
-`Hi ${firstName}!
+`Hello,
 
 We are SO excited to be part of your big day and we just wanted to say — it's going to be absolutely amazing. We've put together your personalised itinerary (attached) so every moment of ${formattedDate} flows beautifully from start to finish.
 
@@ -14459,9 +14453,8 @@ The Eyecon Moments Team
                               {soundtrackUrl && (() => {
                                 const inqMatch = inquiries.find(i => i.customerName?.toLowerCase() === job.customerName?.toLowerCase());
                                 const toEmail = inqMatch?.email || '';
-                                const firstName = (job.customerName || '').split(' ')[0] || 'there';
                                 const subj = encodeURIComponent('Soundtrack Choices — Eyecon Moments');
-                                const body = encodeURIComponent(`Hi ${firstName},\n\nWe hope you're looking forward to your special day!\n\nPlease could you take a moment to fill in our soundtrack document with your music choices. You have 30 days to complete this — if we don't hear from you, we'll continue editing without your song selections.\n\n${soundtrackUrl}\n\nKind regards,\nEyecon Moments\n📞 07957 450570\n✉️ eyecon.moments@gmail.com`);
+                                const body = encodeURIComponent(`Hello,\n\nWe hope you're looking forward to your special day!\n\nPlease could you take a moment to fill in our soundtrack document with your music choices. You have 30 days to complete this — if we don't hear from you, we'll continue editing without your song selections.\n\n${soundtrackUrl}\n\nKind regards,\nEyecon Moments\n📞 07957 450570\n✉️ eyecon.moments@gmail.com`);
                                 return (
                                   <a href={`mailto:${toEmail}?subject=${subj}&body=${body}`}
                                     onClick={e => e.stopPropagation()}
@@ -17777,10 +17770,9 @@ The Eyecon Moments Team
 
         {galleryEmailModal && (() => {
           const gemJob = editingJobs.find(j => j.id === galleryEmailModal.jobId);
-          const firstName = gemJob?.customerName?.split(' ')[0] || 'there';
           const driveLink = galleryEmailModal.driveLink || '';
           const AMENDMENTS_URL = 'https://docs.google.com/forms/d/e/1FAIpQLScRohZan4TEjemmFqGvjSYYjkIkTlHTi4m0Gn0nNnFFdmqcvw/viewform?pli=1';
-          const emailBody = `Hello ${firstName},\n\nThank you again for using Eyecon Moments to capture your big day.\n\nYour gallery is now ready — tap the link below to view and download your files:\n\n${driveLink}\n\nWe would advise you to download the files to maintain quality. Sometimes, large files won't play on Google Drive if they were recently uploaded; you must download the files.\n\nPlease let us know what you think of our work. Amendments can be made if you so wish — write them out clearly with timestamps using the form below. This should be completed no later than 30 days after this email, after which the files will be automatically deleted from our hard drive.\n\n${AMENDMENTS_URL}\n\nAs part of our quality assurance we usually send files online prior to burning them onto a stick. Once we get the thumbs up from yourselves we will post your completed memory stick to you.\n\nKind regards,\nEyecon Moments`;
+          const emailBody = `Hello,\n\nThank you again for using Eyecon Moments to capture your big day.\n\nYour gallery is now ready — tap the link below to view and download your files:\n\n${driveLink}\n\nWe would advise you to download the files to maintain quality. Sometimes, large files won't play on Google Drive if they were recently uploaded; you must download the files.\n\nPlease let us know what you think of our work. Amendments can be made if you so wish — write them out clearly with timestamps using the form below. This should be completed no later than 30 days after this email, after which the files will be automatically deleted from our hard drive.\n\n${AMENDMENTS_URL}\n\nAs part of our quality assurance we usually send files online prior to burning them onto a stick. Once we get the thumbs up from yourselves we will post your completed memory stick to you.\n\nKind regards,\nEyecon Moments`;
           return (
             <div className="fixed inset-0 bg-black bg-opacity-60 flex items-center justify-center p-4 z-50">
               <div className={`${darkMode ? 'bg-gray-800' : 'bg-white'} rounded-xl p-6 max-w-lg w-full shadow-2xl max-h-[90vh] overflow-y-auto`}>
@@ -18054,7 +18046,7 @@ The Eyecon Moments Team
                     ⬇ Download PDF
                   </button>
                   {invJob?.email && (
-                    <a href={`mailto:${invJob.email}?subject=${encodeURIComponent(invoiceModal.invoiceNum + ' — Eyecon Moments')}&body=${encodeURIComponent('Hi ' + invoiceModal.customerName + ',\n\nPlease find your invoice attached.\n\nBalance due: £' + balance.toLocaleString('en-GB', {minimumFractionDigits:2}) + '\n\nBank: ' + invoiceModal.bankName + '\nAccount: ' + invoiceModal.bankAccount + '\nSort Code: ' + invoiceModal.bankSort + '\nRef: ' + invoiceModal.invoiceNum + '\n\n' + invoiceModal.notes + '\n\nKind regards,\nEyecon Moments')}`}
+                    <a href={`mailto:${invJob.email}?subject=${encodeURIComponent(invoiceModal.invoiceNum + ' — Eyecon Moments')}&body=${encodeURIComponent('Hello,\n\nPlease find your invoice attached.\n\nBalance due: £' + balance.toLocaleString('en-GB', {minimumFractionDigits:2}) + '\n\nBank: ' + invoiceModal.bankName + '\nAccount: ' + invoiceModal.bankAccount + '\nSort Code: ' + invoiceModal.bankSort + '\nRef: ' + invoiceModal.invoiceNum + '\n\n' + invoiceModal.notes + '\n\nKind regards,\nEyecon Moments')}`}
                       className="px-4 py-2.5 rounded-xl font-semibold text-sm text-white flex items-center gap-1.5" style={{background:'#3b82f6'}}>
                       ✉ Email
                     </a>
@@ -18565,10 +18557,9 @@ The Eyecon Moments Team
                   <button
                     onClick={() => {
                       const _fn2 = followUpInquiry._fuCount || 1;
-                      const _first = followUpInquiry.customerName.split(' ')[0];
                       const _evt = followUpInquiry.eventType || 'event';
                       const _bodies = {
-                        1: `Hi ${_first},
+                        1: `Hello,
 
 I hope you're well! I just wanted to check in regarding the quote we sent over for your ${_evt}.
 
@@ -18582,7 +18573,7 @@ Kind regards,
 Eyecon Moments
 eyecon.moments@gmail.com
 www.eyeconmoments.co.uk`,
-                        2: `Hi ${_first},
+                        2: `Hello,
 
 I hope you're keeping well! I wanted to reach out again regarding your ${_evt} quote with Eyecon Moments.
 
@@ -18596,7 +18587,7 @@ Warm regards,
 Eyecon Moments
 eyecon.moments@gmail.com
 www.eyeconmoments.co.uk`,
-                        3: `Hi ${_first},
+                        3: `Hello,
 
 I hope all is well with you. This is a gentle final follow-up regarding your ${_evt} quote from Eyecon Moments.
 
@@ -18665,7 +18656,6 @@ www.eyeconmoments.co.uk`,
           {/* Booking confirmation modal */}
           {showBookingConfirmModal && bookingConfirmInquiry && (() => {
             const inq = bookingConfirmInquiry;
-            const firstName = inq.customerName.split(' ')[0];
             const totalNum = parseFloat(bookingTotalPrice) || 0;
             const depositNum = parseFloat(bookingDeposit) || 0;
             const remaining = Math.max(0, totalNum - depositNum);
@@ -18689,7 +18679,7 @@ www.eyeconmoments.co.uk`,
                 const venue = d.venue ? ` · ${d.venue}` : '';
                 return `${label}${fmtDate(d.date)}, ${fmtTime(d.startTime)} – ${fmtTime(d.endTime)}${venue}`;
               }).join('\n');
-              const body = `Hi ${firstName},
+              const body = `Hello,
 
 Thank you for your deposit — your booking is now confirmed. We're looking forward to being part of your special day.
 
@@ -18962,9 +18952,8 @@ This booking is covered by our standard terms and conditions: www.eyeconmoments.
                         {bookingAddedToGcal ? '📅 Added to Google Calendar ✓' : isGoogleSignedIn ? '📅 Add to Google Calendar' : '🔗 Connect Google Calendar'}
                       </button>
                       {soundtrackUrl ? (() => {
-                        const firstName = inq.customerName.split(' ')[0];
                         const subj = encodeURIComponent('Soundtrack Choices — Eyecon Moments');
-                        const body = encodeURIComponent(`Hi ${firstName},\n\nWe hope you're looking forward to your special day!\n\nPlease could you take a moment to fill in our soundtrack document with your music choices. You have 30 days to complete this — if we don't hear from you, we'll continue editing without your song selections.\n\n${soundtrackUrl}\n\nKind regards,\nEyecon Moments\n📞 07957 450570\n✉️ eyecon.moments@gmail.com`);
+                        const body = encodeURIComponent(`Hello,\n\nWe hope you're looking forward to your special day!\n\nPlease could you take a moment to fill in our soundtrack document with your music choices. You have 30 days to complete this — if we don't hear from you, we'll continue editing without your song selections.\n\n${soundtrackUrl}\n\nKind regards,\nEyecon Moments\n📞 07957 450570\n✉️ eyecon.moments@gmail.com`);
                         return (
                           <a href={`mailto:${inq.email}?subject=${subj}&body=${body}`}
                             className="block w-full py-2.5 rounded-lg text-sm font-semibold text-white"
@@ -19241,10 +19230,9 @@ This booking is covered by our standard terms and conditions: www.eyeconmoments.
                 {inquiry.status === 'new' && (
                   <button
                     onClick={() => {
-                      const firstName = inquiry.customerName.split(' ')[0];
                       const evt = inquiry.eventType || 'event';
                       const subject = `Re: Your enquiry — ${evt.charAt(0).toUpperCase() + evt.slice(1)} | Eyecon Moments`;
-                      const body = `Hi ${firstName},
+                      const body = `Hello,
 
 Thank you so much for reaching out to Eyecon Moments — we're really excited to hear about your upcoming ${evt}!
 
@@ -19274,9 +19262,8 @@ www.eyeconmoments.co.uk`;
                 {inquiry.status === 'contacted' && (
                   <button
                     onClick={() => {
-                      const firstName = inquiry.customerName.split(' ')[0];
                       const subject = `Following up — Eyecon Moments`;
-                      const body = `Hi ${firstName},\n\nI hope you're doing well.\n\nI'm following up on my previous email regarding your wedding coverage quote to see if you have any questions or if you'd like to make any adjustments.\n\nPlease let me know if you are still interested in discussing the details or if you would like to move forward.\n\nKind regards,\nEyecon Moments\n📞 07957 450570\n✉️ eyecon.moments@gmail.com\n🌐 www.eyeconmoments.co.uk`;
+                      const body = `Hello,\n\nI hope you're doing well.\n\nI'm following up on my previous email regarding your wedding coverage quote to see if you have any questions or if you'd like to make any adjustments.\n\nPlease let me know if you are still interested in discussing the details or if you would like to move forward.\n\nKind regards,\nEyecon Moments\n📞 07957 450570\n✉️ eyecon.moments@gmail.com\n🌐 www.eyeconmoments.co.uk`;
                       openMail(`mailto:${encodeURIComponent(inquiry.email)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`);
                       const _stamp = new Date().toLocaleString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
                       const _noteEntry = `[Follow-up email sent — ${_stamp}]`;
@@ -19520,9 +19507,8 @@ www.eyeconmoments.co.uk`;
                           ✉️ Send Booking Confirmation Email
                         </button>
                         {soundtrackUrl && (() => {
-                          const firstName = (inquiry.customerName || '').split(' ')[0] || 'there';
                           const subj = encodeURIComponent('Soundtrack Choices — Eyecon Moments');
-                          const body = encodeURIComponent(`Hi ${firstName},\n\nWe hope you're looking forward to your special day!\n\nPlease could you take a moment to fill in our soundtrack document with your music choices. You have 30 days to complete this — if we don't hear from you, we'll continue editing without your song selections.\n\n${soundtrackUrl}\n\nKind regards,\nEyecon Moments\n📞 07957 450570\n✉️ eyecon.moments@gmail.com`);
+                          const body = encodeURIComponent(`Hello,\n\nWe hope you're looking forward to your special day!\n\nPlease could you take a moment to fill in our soundtrack document with your music choices. You have 30 days to complete this — if we don't hear from you, we'll continue editing without your song selections.\n\n${soundtrackUrl}\n\nKind regards,\nEyecon Moments\n📞 07957 450570\n✉️ eyecon.moments@gmail.com`);
                           return (
                             <a href={`mailto:${inquiry.email}?subject=${subj}&body=${body}`}
                               className={`mt-1.5 w-full py-1.5 rounded-lg text-xs font-semibold border flex items-center justify-center gap-1 ${darkMode ? 'border-purple-600 text-purple-400 hover:bg-purple-900 hover:bg-opacity-30' : 'border-purple-400 text-purple-700 hover:bg-purple-50'}`}>
@@ -19687,14 +19673,13 @@ www.eyeconmoments.co.uk`;
             const finalTotal = crmServiceBase;
             const sendEmailAndMarkQuoted = () => {
               if (!confirmPastQuoteDates(quoteData.dates)) return;
-              const firstName = (quoteData.clientName || '').split(' ')[0].split('&')[0].trim() || 'there';
               const crmAnyPhoto = quoteData.dates.some(d => d.photo ?? quoteData.wantPhoto ?? true);
               const crmAnyVideo = quoteData.dates.some(d => d.video ?? quoteData.wantVideo ?? true);
               const qType = crmAnyPhoto && crmAnyVideo ? 'Photography & Cinematography' : crmAnyPhoto ? 'Photography' : 'Cinematography';
               const crmEventDateRaw = quoteData.dates[0]?.date;
               const crmPayRef = crmEventDateRaw ? new Date(crmEventDateRaw + 'T12:00:00').toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' }) : (quoteData.clientName || 'your event date');
               const subject = `Your ${qType} Quote — Eyecon Moments`;
-              const body = `Hi ${firstName},
+              const body = `Hello,
 
 Thank you for your enquiry. Here is your personalised quote for ${qType.toLowerCase()} coverage.
 
@@ -23482,11 +23467,10 @@ Eyecon Moments
     // Email Quote - Opens Gmail compose + saves to CRM
     const emailQuote = async () => {
       if (!confirmPastQuoteDates(quoteData.dates)) return;
-      const firstName = (quoteData.clientName || '').split(' ')[0].split('&')[0].trim() || 'there';
       const subjectText = `Your ${quoteType} Quote — Eyecon Moments`;
       const eventDateRaw = quoteData.dates[0]?.date;
       const payRef = eventDateRaw ? new Date(eventDateRaw + 'T12:00:00').toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' }) : (quoteData.clientName || 'your event date');
-      const bodyText = `Hi ${firstName},
+      const bodyText = `Hello,
 
 Thank you for your enquiry. Here is your personalised quote for ${quoteType.toLowerCase()} coverage.
 
