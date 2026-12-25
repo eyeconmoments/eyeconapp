@@ -129,7 +129,7 @@ Voice.act('undo that'); assert(LR.undone == 1)
 for line in io.lines(root .. 'phrases.txt') do
     if line:find('^up') then line = 'up down plus minus' elseif line:find('%*') then line = 'next next previous' end
     if line ~= 'stop listening' then
-        reset(); LR.index = 2; Voice.currentPhoto = nil; Voice.lastPhoto = LR.photos[1]; Voice.slider = 'tint'
+        reset(); LR.index = 2; Voice.currentPhoto = LR.photos[2]; Voice.lastPhoto = LR.photos[1]; Voice.slider = 'tint'
         if line == 'copy to selected' then LR.count = 2 end
         local good, why = pcall(Voice.act, line)
         assert(good, line .. ': ' .. tostring(type(why) == 'table' and why.message or why))
