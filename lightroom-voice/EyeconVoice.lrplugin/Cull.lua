@@ -34,10 +34,11 @@ function Cull.groups(photos)
     return groups
 end
 
-local function saveCopy(photo, path)
+-- Saves a small JPEG of the picture. False if Lightroom can't make one.
+function Cull.saveCopy(photo, path, size)
     local jpeg, done
     -- Kept in a variable because Lightroom drops the request once nothing refers to it.
-    local request = photo:requestJpegThumbnail(SIZE, SIZE, function(data)
+    local request = photo:requestJpegThumbnail(size, size, function(data)
         if data then jpeg = data end
         done = true
     end)
@@ -84,7 +85,7 @@ local function cullGroup(group, folder, count)
     for i, photo in ipairs(group) do
         if not Cull.running then return end
         local path = LrPathUtils.child(folder, i .. '.jpg')
-        if saveCopy(photo, path) then
+        if Cull.saveCopy(photo, path, SIZE) then
             files[#files + 1] = path
             sent[#sent + 1] = photo
         end

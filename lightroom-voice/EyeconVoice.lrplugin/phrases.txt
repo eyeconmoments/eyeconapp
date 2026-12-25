@@ -67,6 +67,19 @@ select next fifteen
 select next twenty
 select next thirty
 select next fifty
+select first two
+select first three
+select first four
+select first five
+select first six
+select first seven
+select first eight
+select first nine
+select first ten
+select first fifteen
+select first twenty
+select first thirty
+select first fifty
 select previous one
 select previous two
 select previous three
@@ -119,3 +132,4 @@ cull the images
 cull the photos
 start culling
 stop culling
+stop editing

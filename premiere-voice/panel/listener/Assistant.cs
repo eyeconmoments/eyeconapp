@@ -1,7 +1,6 @@
-// What Google's Gemini does: takes a closer listen when LiveEar.cs heard words that aren't a known command, works out Lightroom's looser
-// requests ("make these warmer", "get rid of the bad ones"), and culls. The first two send the recording of that
-// phrase, culling sends small copies of the pictures. Needs the key saved from the
-// Lightroom menu or the Premiere panel. Gemini can only choose from the commands below; anything else is dropped.
+// Talking to Google's Gemini, and the two jobs it does by itself: a closer listen when the open line (LiveEar.cs) isn't
+// working, which sends the recording of that phrase, and culling, which sends small copies of the pictures. The AI
+// editor is in Editor.cs. Needs the key saved from the Lightroom menu or the Premiere panel.
 using System;
 using System.Collections;
 using System.Collections.Generic;
@@ -89,44 +88,12 @@ namespace EyeconVoice
             });
         }
 
+        public static object Picture(byte[] jpeg) { return Map("inlineData", Map("mimeType", "image/jpeg", "data", Convert.ToBase64String(jpeg))); }
         static object Sound(byte[] wav) { return Map("inlineData", Map("mimeType", "audio/wav", "data", Convert.ToBase64String(wav))); }
 
-        static string CommandList(string[] phrases)
+        public static string CommandList(string[] phrases)
         {
             return string.Join("\n", phrases.Select(p => p.Contains("*") ? p.Split('*')[0].Replace("|", ", ") + " (repeat the word for more)" : p).Where(p => !p.StartsWith("activate ")));
-        }
-
-        // ---- "make these a bit warmer" to ["quick edit", "temperature", "plus plus"]
-        const string RequestRules =
-            "You control Adobe Lightroom Classic for a wedding photographer who is speaking to you. Go by the recording: the text is only what a speech engine made of it. " +
-            "Work out what they are trying to achieve, even if they say it loosely, and answer with the commands that do it, in order. Use only commands from the list, spelled exactly.\n" +
-            "- To change a slider, say its name, then plus or minus once for each step: \"exposure\", \"plus plus\". A step is 0.1 of exposure, 200 kelvin of temperature and 5 of anything else. \"A bit\" is 2 or 3 steps, no amount is 3, \"a lot\" is 6 to 8. Never more than 10 in one command.\n" +
-            "- Sliders normally change the picture in front. For several pictures (these, all of them), first \"select all\" if they mean every picture, then \"quick edit\".\n" +
-            "- Warmer is temperature plus, cooler is temperature minus. Darker is exposure minus.\n" +
-            "- \"cull these pictures\" sorts the good from the bad by itself. It covers getting rid of blurry pictures, closed eyes or duplicates.\n" +
-            "- If it isn't a request about the pictures, or the commands can't do it, return no commands and say why in `say`, in at most eight words.";
-
-        public static List<string> Commands(string request, byte[] wav, string[] phrases, Regex allowed)
-        {
-            var schema = Map("type", "object", "properties", Map(
-                "commands", Map("type", "array", "items", Map("type", "string")),
-                "say", Map("type", "string")), "required", new[] { "commands", "say" });
-            var parts = new object[] { Map("text", "Commands:\n" + CommandList(phrases) + "\n\nHeard: " + request), Sound(wav) };
-            return ReadCommands(AskEither(RequestRules, parts, schema), allowed);
-        }
-
-        public static List<string> ReadCommands(string answer, Regex allowed)
-        {
-            var reply = Read(answer);
-            var commands = Items(reply, "commands").Select(c => Convert.ToString(c).Trim().ToLowerInvariant()).ToList();
-            // All or nothing: half a request done is worse than none.
-            if (commands.Count > 30 || commands.Any(c => !allowed.IsMatch(c) || c == "stop listening")) { throw new Problem("I couldn't turn that into edits"); }
-            if (commands.Count == 0)
-            {
-                string say = Convert.ToString(reply.ContainsKey("say") ? reply["say"] : "");
-                throw new Problem(say.Length > 0 ? say : "I couldn't turn that into edits");
-            }
-            return commands;
         }
 
         // ---- culling
@@ -145,12 +112,12 @@ namespace EyeconVoice
             for (int i = 0; i < files.Length; i++)
             {
                 parts.Add(Map("text", "Picture " + (i + 1)));
-                parts.Add(Map("inlineData", Map("mimeType", "image/jpeg", "data", Convert.ToBase64String(File.ReadAllBytes(files[i])))));
+                parts.Add(Picture(File.ReadAllBytes(files[i])));
             }
             var schema = Map("type", "object", "properties", Map("pictures", Map("type", "array", "items", Map(
                 "type", "object", "properties", Map("number", Map("type", "integer"), "verdict", Map("type", "string", "enum", new[] { "pick", "keep", "reject" })),
                 "required", new[] { "number", "verdict" }))), "required", new[] { "pictures" });
-            return ReadVerdicts(Ask(CullRules, parts.ToArray(), schema, Model, "low", 60, 4), files.Length);
+            return ReadVerdicts(AskPatiently(CullRules, parts.ToArray(), schema), files.Length);
         }
 
         public static int[] ReadVerdicts(string answer, int count)
@@ -184,15 +151,18 @@ namespace EyeconVoice
             catch (InvalidOperationException) { throw new Problem("Gemini gave an unclear answer, please try again"); }
         }
 
-        static IEnumerable<object> Items(Dictionary<string, object> map, string name)
+        public static IEnumerable<object> Items(Dictionary<string, object> map, string name)
         {
             object list;
             return map.TryGetValue(name, out list) && list is IEnumerable && !(list is string) ? ((IEnumerable)list).Cast<object>() : new object[0];
         }
 
+        // For long jobs that nobody is watching word by word.
+        public static string AskPatiently(string rules, object[] parts, object schema) { return Ask(rules, parts, schema, Model, "low", 60, 4); }
+
         // For when someone is waiting: the quicker model is asked too if the better one fails or is still quiet after
         // 2.5 seconds, and whichever answers first wins.
-        static string AskEither(string rules, object[] parts, object schema)
+        public static string AskEither(string rules, object[] parts, object schema)
         {
             var asked = new List<Task<string>> { Task.Run(() => Ask(rules, parts, schema, Model, "low", 9, 1)) };
             if (Task.WaitAny(asked.ToArray(), 2500) == 0 && asked[0].Status == TaskStatus.RanToCompletion) { return asked[0].Result; }

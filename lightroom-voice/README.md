@@ -18,6 +18,9 @@ and `Voice.lua` does the edit. Phrases are in `phrases.txt`.
 
 **Tests:** `lua5.1 lightroom-voice/tests/voice_test.lua` from the repo root, and `premiere-voice/tests/recognition.ps1` on Windows.
 
-**With a Gemini key** (File > Plug-in Extras > Gemini key, shared with the Premiere panel): you can also ask in your own words
-("make these a bit warmer"), and "cull these pictures" sends 768 pixel copies of the pictures.
-Culling only sets pick and reject flags, skips pictures already flagged, and never deletes.
+**The AI editor** needs a Gemini key (File > Plug-in Extras > Gemini key, shared with the Premiere panel). Anything that isn't a
+set phrase goes to Gemini with a 768 pixel copy of the picture in front, its settings and the last few things said and done
+(`Editor.cs`). It answers with steps that `Editor.lua` carries out, or asks a question out loud. It can change the sliders listed
+in `Editor.lua`, select, rate, flag, cull and use every set phrase; it can't crop to a shape, mask, remove objects, export or
+delete. "Edit these" sends each selected picture in turn. "Cull these pictures" sends copies too; it only sets pick and reject
+flags and skips pictures already flagged. Requests run in the background, so set phrases still work at once.
