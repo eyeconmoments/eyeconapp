@@ -9,7 +9,7 @@ LrDialogs.message('Things you can say', table.concat({
     '"Reset that": puts that slider back',
     '"Next, next, next" and "previous": change picture',
     '"Five" or "five star" (one to five): rates the picture and goes to the next one. "No stars" clears it and stays',
-    '"Same again" or "same as previous": gives this picture the look of the last picture you were on, then goes to the next one',
+    '"Same again" or "same as previous": gives this picture the look of the last picture you were on',
     '"Select all", "select none", "select first three", "select next ten" or "select previous ten" (one to ten, fifteen, twenty, thirty, fifty)',
     '"Batch edit": gives every selected picture the look of the last picture you were on',
     '"Copy to selected": gives the other selected pictures the look of this one',
