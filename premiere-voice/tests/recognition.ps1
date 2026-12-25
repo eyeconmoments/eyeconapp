@@ -59,7 +59,9 @@ if ($mistaken.Count -gt 0) { throw 'ordinary talking set off commands' }
 $lightroom = Join-Path (Split-Path $root) 'lightroom-voice/EyeconVoice.lrplugin/phrases.txt'
 $say = @([IO.File]::ReadAllLines($lightroom) | Where-Object { $_ -and $_ -notmatch '\*' })
 $repeats = @('up', 'down', 'up up', 'up up up', 'up up up up up', 'down down down down', 'plus plus plus', 'minus', 'next', 'previous', 'next next next')
-$got = @(Hear ($say + $repeats) $lightroom | Where-Object { $_.type -eq 'heard' } | ForEach-Object { $_.text })
+$all = @(Hear ($say + $repeats) $lightroom)
+$got = @($all | Where-Object { $_.type -eq 'heard' } | ForEach-Object { $_.text })
+"Heard as something else: $(($all | Where-Object { $_.type -in 'other', 'unsure' } | ForEach-Object { "$($_.text) [$($_.windows)$($_.confidence)]" }) -join ', ')"
 $missed = @(($say + $repeats) | Where-Object { $got -notcontains $_ })
 "Lightroom: recognised $($say.Count + $repeats.Count - $missed.Count) of $($say.Count + $repeats.Count). Missed: $($missed -join ', ')"
 "Heard for up and down: $(($got | Where-Object { $_ -match '^(up|down|plus|minus|next)' }) -join ' / ')"

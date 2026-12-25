@@ -34,6 +34,10 @@ jobs:
         shell: powershell
         run: premiere-voice/tests/recognition.ps1
 
+      - name: Speed check runs
+        shell: powershell
+        run: premiere-voice/tests/speech-speed.ps1
+
       - name: Subtitles
         shell: powershell
         run: |

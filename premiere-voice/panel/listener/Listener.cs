@@ -12,6 +12,7 @@ using System.Speech.Recognition;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
+using System.Threading.Tasks;
 
 namespace EyeconVoice
 {
@@ -103,8 +104,7 @@ namespace EyeconVoice
         }
 
         // With Whisper: at or above this Windows is trusted by itself, which is instant. Below it Whisper decides.
-        // On a graphics card it is quick and much the better listener, so it is asked more often.
-        static float CertainFrom { get { return whisper.OnGraphicsCard ? 0.85f : 0.6f; } }
+        const float CertainFrom = 0.7f;
 
         static readonly string[] Numbers = ("zero one two three four five six seven eight nine ten eleven twelve thirteen " +
             "fourteen fifteen sixteen seventeen eighteen nineteen twenty").Split(' ');
@@ -184,11 +184,35 @@ namespace EyeconVoice
         }
 
         static Regex pattern;
-        static Whisper whisper;
+        static Whisper whisper;            // about a quarter of a second a phrase
+        static volatile Whisper careful;   // much the better listener, on a graphics card: up to a second on battery
+        static DateTime carefulFrom;       // rested until then, after being too slow
+
+        // What Whisper makes of it. The careful one is only asked when the quick one hasn't clearly heard a command.
+        static string Transcribe(byte[] wav, string windowsGuess, bool busy)
+        {
+            string quick = whisper.Hear(wav, 10);
+            if (quick == null) { return null; }
+            string plain = Plain(quick);
+            if (plain.Length == 0 && windowsGuess == null) { return quick; }
+            bool clear = pattern.IsMatch(plain) && (windowsGuess == null || Words(windowsGuess).Distinct().SequenceEqual(Words(plain).Distinct()));
+            if (clear || careful == null || busy || DateTime.Now < carefulFrom || (sentences && StartsWithWakeWord(quick))) { return quick; }
+            string better = careful.Hear(wav, 3);
+            if (better == null) { carefulFrom = DateTime.Now.AddSeconds(30); }
+            return string.IsNullOrEmpty(better) ? quick : better;
+        }
+
         static bool sentences;
 
+        // "up up up": hardly ever said by accident, and Windows counts them better than Whisper.
+        static bool IsRepeat(string text)
+        {
+            var words = Words(text);
+            return words.Length > 1 && words.All(w => w == words[0]);
+        }
+
         // Decides what was said and passes it on. Runs on one thread, so phrases are acted on in the order spoken.
-        static void Decide(Heard h, bool live)
+        static void Decide(Heard h, bool live, bool busy)
         {
             double age = h.Audio == null || !live ? 0 : (DateTime.Now - h.Audio.StartTime).TotalMilliseconds;
             if (age < 0 || age > 15000) { age = 0; }
@@ -197,10 +221,10 @@ namespace EyeconVoice
             bool sentence = !command && sentences && (h.Forced || h.Grammar == "sentence" || StartsWithWakeWord(text));
             bool accepted;
 
-            if (whisper != null && h.Audio != null && !h.Forced && !(command && h.Confidence >= CertainFrom))
+            if (whisper != null && h.Audio != null && !h.Forced && !(command && h.Confidence >= (IsRepeat(text) ? SureFrom(text) : CertainFrom)))
             {
                 var clip = h.Audio.Duration > TimeSpan.FromSeconds(10) ? h.Audio.GetRange(TimeSpan.Zero, TimeSpan.FromSeconds(10)) : h.Audio;
-                string better = whisper.Hear(Wav(clip));
+                string better = Transcribe(Wav(clip), command ? text : null, busy);
                 if (better != null)
                 {
                     string plain = Plain(better);
@@ -216,9 +240,9 @@ namespace EyeconVoice
                     else if (match)
                     {
                         // Whisper gets carried away with "up up up", so never act more times than Windows heard words.
-                        var words = Words(plain);
-                        if (words.Length > 2 && words.All(w => w == words[0]) && text.Length > 0)
+                        if (IsRepeat(plain) && text.Length > 0)
                         {
+                            var words = Words(plain);
                             plain = string.Join(" ", words.Take(Math.Min(words.Length, Words(text).Length)));
                         }
                         command = true;
@@ -329,27 +353,29 @@ namespace EyeconVoice
         // For the installer: which speech engine this PC ended up with, and how quick it is.
         public static int Check(string[] phrases)
         {
-            var loading = Stopwatch.StartNew();
-            using (var engine = Whisper.Start(Prompt(phrases)))
+            using (var voice = new System.Speech.Synthesis.SpeechSynthesizer())
+            using (var sound = new MemoryStream())
             {
-                Console.WriteLine("(speech engine ready after {0} ms)", loading.ElapsedMilliseconds);
-                if (Whisper.Trouble.Length > 0) { Console.WriteLine("Speech check: a speech engine would not start. " + Whisper.Trouble); }
-                if (engine == null) { Console.WriteLine("Speech check: only Windows' own recognition is available."); return 1; }
-                using (var voice = new System.Speech.Synthesis.SpeechSynthesizer())
-                using (var sound = new MemoryStream())
+                voice.SetOutputToAudioStream(sound, new SpeechAudioFormatInfo(16000, AudioBitsPerSample.Sixteen, AudioChannel.Mono));
+                voice.Speak("select next ten");
+                voice.SetOutputToNull();
+                foreach (var start in new Func<string, Whisper>[] { Whisper.Quick, Whisper.Careful })
                 {
-                    voice.SetOutputToAudioStream(sound, new SpeechAudioFormatInfo(16000, AudioBitsPerSample.Sixteen, AudioChannel.Mono));
-                    voice.Speak("select next ten");
-                    voice.SetOutputToNull();
-                    for (int i = 0; i < 3; i++)
+                    var clock = Stopwatch.StartNew();
+                    using (var engine = start(Prompt(phrases)))
                     {
-                        var clock = Stopwatch.StartNew();
-                        string text = engine.Hear(Whisper.Wave(sound.ToArray()));
-                        Console.WriteLine("Speech check: heard \"{0}\" in {1} ms on the {2}.", text, clock.ElapsedMilliseconds,
-                            engine.OnGraphicsCard ? "graphics card" : "processor");
+                        if (engine == null) { continue; }
+                        long ready = clock.ElapsedMilliseconds;
+                        for (int i = 0; i < 3; i++)
+                        {
+                            clock.Restart();
+                            string text = engine.Hear(Whisper.Wave(sound.ToArray()), 30);
+                            Console.WriteLine("Speech check: heard \"{0}\" in {1} ms on the {2} (ready after {3} ms).", text, clock.ElapsedMilliseconds,
+                                engine.OnGraphicsCard ? "graphics card" : "processor", ready);
+                        }
                     }
-                    Console.WriteLine("({0:0.0} seconds of sound, {1} letters of hints)", sound.Length / 32000.0, Prompt(phrases).Length);
                 }
+                if (Whisper.Trouble.Length > 0) { Console.WriteLine("Speech check: a speech engine would not start. " + Whisper.Trouble); }
             }
             using (var mic = ClearMic.Open())
             {
@@ -380,9 +406,12 @@ namespace EyeconVoice
                 Subtitles.Start();
                 Subtitles.Button("Starting...", Subtitles.Off);
             }
-            whisper = Whisper.Start(Prompt(phrases));
+            whisper = Whisper.Quick(Prompt(phrases));
+            // The careful one takes several seconds to load, so it joins in when it is ready.
+            var loading = whisper == null ? null : Task.Run(() => { careful = Whisper.Careful(Prompt(phrases)); });
+            if (!live && loading != null) { loading.Wait(); }
 
-            using (whisper)
+            using (whisper)   // the careful one closes with us
             using (engine = new SpeechRecognitionEngine(info))
             using (var queue = new BlockingCollection<Heard>())
             {
@@ -425,7 +454,7 @@ namespace EyeconVoice
                     }
                 };
                 engine.RecognizeCompleted += (s, e) => engineIdle.Set();
-                var worker = new Thread(() => { foreach (var h in queue.GetConsumingEnumerable()) { Decide(h, live); } });
+                var worker = new Thread(() => { foreach (var h in queue.GetConsumingEnumerable()) { Decide(h, live, queue.Count > 0); } });
                 worker.IsBackground = true;
                 worker.Start();
 
