@@ -130,7 +130,7 @@ namespace EyeconVoice
         }
 
         // Nothing that could break out of a line of JSON.
-        public static string Safe(string text) { return Regex.Replace(text, "[^\\w .,:;+=()'-]+", " ").Trim(); }
+        public static string Safe(string text) { return Regex.Replace(text, "[^\\w.,:;+=()'-]+", " ").Trim(); }
 
         // ---- one picture of several, each with its own edit
         const string EachRules =
