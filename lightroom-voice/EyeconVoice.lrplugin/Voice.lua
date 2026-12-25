@@ -4,7 +4,6 @@ local LrApplicationView = import 'LrApplicationView'
 local LrDevelopController = import 'LrDevelopController'
 local LrSelection = import 'LrSelection'
 local LrTasks = import 'LrTasks'
-local LrDate = import 'LrDate'
 local LrUndo = import 'LrUndo'
 local Cull = require 'Cull'
 
@@ -221,9 +220,6 @@ local function nudgeBoth(exposure, temperature)
     return table.concat(messages, ', ')
 end
 
--- When "same again" last moved on by itself, so that a "next" said out of habit doesn't skip a picture.
-local movedOn = 0
-
 local ACTIONS = {
     ['temperature and exposure'] = bothSliders,
     ['exposure and temperature'] = bothSliders,
@@ -232,11 +228,6 @@ local ACTIONS = {
         local from = lastPhoto()
         selectedPhotos()
         copyLook(from, { LrApplication.activeCatalog():getTargetPhoto() }, 'Same again')
-        -- As with stars, moving on would lose a selection of several.
-        if #selectedPhotos() == 1 then
-            changePicture(1)
-            movedOn = LrDate.currentTime()
-        end
         return 'Same again'
     end,
     ['batch edit'] = function()
@@ -326,8 +317,6 @@ end
 -- Carries out a phrase and returns the text to show, if any. Problems you can fix are raised as {message = ...}.
 function Voice.act(phrase)
     Voice.track()
-    local justMovedOn = LrDate.currentTime() - movedOn < 1.5
-    movedOn = 0
     local message
     local slider = phrase:match('^activate (%a+)$') or phrase   -- "activate" is optional
     local stars = phrase:match('^(%a+) stars?$') or phrase
@@ -354,8 +343,6 @@ function Voice.act(phrase)
             LrTasks.sleep(0.1)   -- so the stars land on this picture, not the next
             changePicture(1)
         end
-    elseif phrase == 'next' and justMovedOn then
-        message = 'Already on the next picture'
     elseif ACTIONS[phrase] then
         message = ACTIONS[phrase]()
     else

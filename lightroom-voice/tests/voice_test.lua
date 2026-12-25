@@ -19,7 +19,7 @@ local function photo(id, settings)
     }
 end
 
-LR = { module = 'library', raw = true, undone = 0, time = 1000 }
+LR = { module = 'library', raw = true, undone = 0 }
 local function reset()
     LR.photos = {}
     for i = 1, 8 do LR.photos[i] = photo(i, { Exposure = 0, Temperature = 5000, CropLeft = i / 10, MaskGroupBasedCorrections = i }) end
@@ -65,7 +65,6 @@ local modules = {
         setColorLabel = function(c) LR.label = c end,
     },
     LrTasks = { sleep = function() if LR.whileWaiting then LR.whileWaiting() end end, pcall = pcall, startAsyncTask = function(fn) fn() end },
-    LrDate = { currentTime = function() return LR.time end },
     LrUndo = { canRedo = function() return true end, redo = function() end, canUndo = function() return true end, undo = function() LR.undone = LR.undone + 1 end },
     LrDialogs = { showBezel = function(t) LR.shown = t end, confirm = function() return 'ok' end, message = function() end },
     LrFileUtils = { createAllDirectories = function(p) os.execute('mkdir -p ' .. p) end, delete = os.remove, exists = function(p) local f = io.open(p); if f then f:close() end return f ~= nil end },
@@ -97,15 +96,8 @@ LR.raw = true; current().Temperature = 5400
 -- Same again copies the last picture's look but not its crop or masks.
 Voice.act('next')
 assert(LR.index == 2)
--- Then it goes to the next picture, and a "next" said straight after out of habit doesn't skip one.
-Voice.act('same again'); assert(LR.index == 3)
-Voice.act('next'); assert(LR.index == 3)
-Voice.act('next'); assert(LR.index == 4)
-LR.time = LR.time + 10
-Voice.act('same again'); assert(LR.index == 5); near(LR.photos[4].settings.Exposure, 0)
-LR.time = LR.time + 10
-Voice.act('next'); assert(LR.index == 6)
-LR.index = 2; Voice.track()
+-- It stays on the picture, which may need more editing.
+Voice.act('same again'); assert(LR.index == 2)
 near(current().Exposure, 0.8); near(current().Temperature, 5400)
 near(current().CropLeft, 0.2); assert(current().MaskGroupBasedCorrections == 2)
 
