@@ -10,16 +10,24 @@
   <div id="level" aria-hidden="true"><div id="bar"></div></div>
   <div id="status" role="status">Click Start listening, then click your timeline.</div>
 
+  <button id="say" type="button">Say a whole sentence</button>
+  <p class="hint">Or start with "Premiere": "Premiere, split here, move it up 30 percent, then cut out the last two seconds."</p>
+
+  <label class="row">Gemini key
+    <input id="key" type="password" autocomplete="off" placeholder="Paste it here">
+  </label>
+  <p class="hint">Only whole sentences use it. The recording of the sentence and your clip names go to Google. Set phrases stay on this PC.</p>
   <label class="row">Move up by
     <span><input id="amount" type="number" min="5" max="60" step="5"> %</span>
   </label>
-  <label class="row">Only act when I say "Premiere" first
+  <label class="row">Set phrases need "Premiere" first too
     <input id="wake" type="checkbox">
   </label>
 
   <div id="list"></div>
 
   <script src="js/commands.js"></script>
+  <script src="js/planner.js"></script>
   <script src="js/main.js"></script>
 </body>
 </html>

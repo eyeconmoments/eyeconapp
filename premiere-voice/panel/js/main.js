@@ -1,6 +1,7 @@
 /*
  * Voice Editor panel. A small Windows helper (listener/listen.ps1) does the listening with the speech
- * recognition built into Windows, so no sound leaves this PC. This file turns phrases into edits.
+ * recognition built into Windows, so set phrases never leave this PC. Whole sentences are sent
+ * to Gemini to be understood (planner.js). This file runs the resulting edits.
  */
 (function () {
   'use strict';
@@ -10,7 +11,9 @@
   var nodeRequire = (typeof require !== 'undefined') ? require
     : (typeof cep_node !== 'undefined' ? cep_node.require : null);
   var commands = window.VoiceCommands;
+  var planner = window.VoicePlanner;
   var helper = null;
+  var keysDone = null;   // called when the helper has tried a shortcut
 
   function status(text, bad) {
     $('status').textContent = text;
@@ -31,6 +34,27 @@
   $('wake').addEventListener('change', function () {
     localStorage.setItem('wake', $('wake').checked ? '1' : '0');
     if (helper) { stop(); start(); }
+  });
+
+  // The key lives in a file only this Windows user can read, not in the panel's folder.
+  function keyFile() {
+    var path = nodeRequire('path');
+    return path.join(process.env.APPDATA || '', 'EyeconVoiceEditor', 'gemini-key.txt');
+  }
+  function readKey() {
+    try { return nodeRequire('fs').readFileSync(keyFile(), 'utf8').trim(); } catch (e) { return ''; }
+  }
+  if (nodeRequire && readKey()) { $('key').placeholder = 'Saved'; }
+  $('key').addEventListener('change', function () {
+    var key = $('key').value.trim();
+    if (!key) { return; }
+    try {
+      nodeRequire('fs').mkdirSync(nodeRequire('path').dirname(keyFile()), { recursive: true });
+      nodeRequire('fs').writeFileSync(keyFile(), key);
+      $('key').value = '';
+      $('key').placeholder = 'Saved';
+      status('Key saved.');
+    } catch (e) { status('Could not save the key: ' + e.message, true); }
   });
 
   // ---- the list of things to say
@@ -77,6 +101,83 @@
     });
   }
 
+  /* Presses a Premiere shortcut. Rejects if Premiere's timeline isn't what would receive it. */
+  function press(keys) {
+    var clickFirst = new Error('Click your timeline once, then say it again.');
+    if (document.hasFocus() || !helper) { return Promise.reject(clickFirst); }
+    return new Promise(function (resolve, reject) {
+      var timer = setTimeout(function () { keysDone = null; reject(clickFirst); }, 3000);
+      keysDone = function (ok) {
+        clearTimeout(timer);
+        keysDone = null;
+        // Give Premiere a moment to finish before the next step reads the timeline.
+        if (ok) { setTimeout(resolve, 400); } else { reject(clickFirst); }
+      };
+      helper.stdin.write('KEYS ' + keys + '\n');
+    });
+  }
+
+  function askGemini(wavBase64, timeline) {
+    var key = readKey();
+    if (!key) { return Promise.reject(new Error('Paste your Gemini key in the panel first.')); }
+    var call = planner.request(wavBase64, timeline, amount());
+    var body = JSON.stringify(call.body);
+    return new Promise(function (resolve, reject) {
+      var req = nodeRequire('https').request({
+        hostname: 'generativelanguage.googleapis.com', path: call.path, method: 'POST', timeout: 30000,
+        headers: { 'Content-Type': 'application/json', 'Content-Length': nodeRequire('buffer').Buffer.byteLength(body), 'x-goog-api-key': key }
+      }, function (res) {
+        var text = '';
+        res.setEncoding('utf8');
+        res.on('data', function (d) { text += d; });
+        res.on('end', function () {
+          try { resolve(planner.parse(res.statusCode, text)); } catch (e) { reject(e); }
+        });
+      });
+      req.on('timeout', function () { req.destroy(new Error('Gemini took too long. Try again.')); });
+      req.on('error', function (e) { reject(e.code ? new Error('Could not reach Gemini. Check the internet connection.') : e); });
+      req.end(body);
+    });
+  }
+
+  function runSteps(plan) {
+    var steps = planner.toCalls(plan.steps);   // refuses the whole plan if any step is wrong
+    var done = 0;
+    if (!steps.length) { throw new Error(plan.say || 'I could not turn that into edits.'); }
+    if (document.hasFocus() && steps.some(function (s) { return s.calls.some(function (c) { return c.keys; }); })) {
+      throw new Error('Click your timeline once, then say it again.');
+    }
+    return premiere('begin', []).then(function () {
+      return steps.reduce(function (before, step) {
+        return before.then(function () {
+          return step.calls.reduce(function (p, c) {
+            return p.then(function () { return c.keys ? press(c.keys) : premiere(c.jsx, c.args); });
+          }, Promise.resolve());
+        }).then(function () { done++; });
+      }, Promise.resolve());
+    }).then(function () { return premiere('finish', []); }, function (e) {
+      return premiere('finish', []).then(function () {
+        throw new Error('Did ' + done + ' of ' + steps.length + ' steps, then stopped at "' + steps[done].name + '": ' + e.message +
+          (done ? ' Say "undo that" to take them back.' : ''));
+      });
+    });
+  }
+
+  function sentence(wavBase64, startedAt) {
+    queue = queue.then(function () {
+      status('Working that out…');
+      return playheadWhenSpoken(startedAt)
+        .then(function (at) { return premiere('describe', [at]); })
+        .then(function (timeline) { return askGemini(wavBase64, timeline); })
+        .then(function (plan) {
+          status('“' + plan.heard + '”: ' + plan.say);
+          return Promise.resolve().then(function () { return runSteps(plan); }).then(function () {
+            status('Done. “' + plan.heard + '”: ' + plan.say);
+          }, function (e) { throw new Error('“' + plan.heard + '”: ' + e.message); });
+        });
+    }).catch(function (e) { status(e.message, true); });
+  }
+
   function act(hit, startedAt) {
     var c = hit.command;
     if (c.panel === 'stop') { stop(); return Promise.resolve(); }
@@ -89,9 +190,9 @@
     return before.then(function (args) {
       return c.jsx ? premiere(c.jsx, args) : '';
     }).then(function (message) {
-      // The helper reports back if Premiere isn't the window in front.
-      if (c.keys && helper) { helper.stdin.write('KEYS ' + c.keys + '\n'); }
-      status('“' + hit.phrase + '”' + (message && !c.keys ? ': ' + message : ''));
+      return c.keys ? press(c.keys).then(function () { return ''; }) : message;
+    }).then(function (message) {
+      status('“' + hit.phrase + '”' + (message ? ': ' + message : ''));
     });
   }
 
@@ -116,6 +217,8 @@
     if (m.type === 'ready') { status('Listening. Click your timeline, then speak.'); }
     else if (m.type === 'level') { $('bar').style.width = Math.min(100, m.value) + '%'; }
     else if (m.type === 'heard') { heard(m.text, m.confidence, Date.now() - m.ageMs); }
+    else if (m.type === 'sentence') { sentence(m.audio, Date.now() - m.ageMs); }
+    else if (m.type === 'keys') { if (keysDone) { keysDone(m.ok); } }
     else if (m.type === 'error') { status(m.message, true); }
   }
 
@@ -179,5 +282,10 @@
   }
 
   $('mic').addEventListener('click', function () { if (helper) { stop(); } else { start(); } });
+  $('say').addEventListener('click', function () {
+    if (!helper) { status('Click Start listening first.', true); return; }
+    helper.stdin.write('SENTENCE\n');
+    status('Go ahead, I am listening for a whole sentence.');
+  });
   window.addEventListener('unload', function () { if (helper) { helper.stdin.end(); } });
 }());

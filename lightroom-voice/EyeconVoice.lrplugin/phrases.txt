@@ -1,0 +1,33 @@
+activate temperature
+activate tint
+activate exposure
+activate contrast
+activate highlights
+activate shadows
+activate whites
+activate blacks
+activate texture
+activate clarity
+activate dehaze
+activate vibrance
+activate saturation
+activate sharpening
+up|down*10
+next
+previous
+same again
+batch edit
+copy to selected
+undo that
+reset that
+stop listening
+select next one
+select next two
+select next three
+select next four
+select next five
+select next six
+select next seven
+select next eight
+select next nine
+select next ten

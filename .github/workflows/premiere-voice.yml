@@ -1,8 +1,8 @@
-name: Premiere Voice Editor
+name: Voice control
 
 on:
   pull_request:
-    paths: ['premiere-voice/**', '.github/workflows/premiere-voice.yml']
+    paths: ['premiere-voice/**', 'lightroom-voice/**', '.github/workflows/premiere-voice.yml']
   workflow_dispatch:
 
 permissions:
@@ -22,6 +22,21 @@ jobs:
           & premiere-voice/install.ps1
           if (-not (Test-Path "$env:APPDATA\Adobe\CEP\extensions\com.eyecon.voiceeditor.panel\CSXS\manifest.xml")) { throw 'panel not installed' }
           if ((Get-ItemProperty 'HKCU:\Software\Adobe\CSXS.11').PlayerDebugMode -ne '1') { throw 'debug mode not set' }
+      - name: Lightroom installer
+        shell: powershell
+        run: |
+          & lightroom-voice/install.ps1
+          $dir = "$env:APPDATA\Adobe\Lightroom\Modules\EyeconVoice.lrplugin"
+          foreach ($f in 'Info.lua', 'Voice.lua', 'phrases.txt', 'listen.ps1', 'Listener.cs') {
+            if (-not (Test-Path "$dir\$f")) { throw "$f not installed" }
+          }
       - name: Speech recognition
         shell: powershell
         run: premiere-voice/tests/recognition.ps1
+
+  lightroom:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq lua5.1
+      - run: lua5.1 lightroom-voice/tests/voice_test.lua
