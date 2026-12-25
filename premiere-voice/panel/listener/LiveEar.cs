@@ -69,7 +69,7 @@ namespace EyeconVoice
                 {
                     var until = DateTime.Now.AddMilliseconds(ms);
                     while (!ear.set && !ear.broken && DateTime.Now < until) { Monitor.Wait(ear.gate, 50); }
-                    if (ear.set && !ear.broken) { return ear; }
+                    if (ear.set && !ear.broken) { Trouble = ""; return ear; }
                     if (!ear.broken) { Trouble = "it never got going"; }
                 }
             }
@@ -219,6 +219,7 @@ namespace EyeconVoice
 
         public void Dispose()
         {
+            lock (gate) { broken = true; }   // on purpose, so no trouble to report
             closing.Cancel();
             socket.Dispose();
         }
