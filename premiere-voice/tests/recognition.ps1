@@ -115,6 +115,15 @@ if (-not (Test-Path $keyFile)) {
     "$printed"
     # Google's answers must not slip to the next phrase, even after one was acted on early.
     if (([regex]::Matches("$printed", 'heard "Cull these images\.?" in') | Measure-Object).Count -ne 8) { throw 'phrases sent while speaking were not heard properly' }
+    # Writing of the model's own is neither shown nor acted on, and that line isn't used again.
+    foreach ($t in ('**The "How":** Explain how to', 5), ('Here is a summary of the things you may want to change in it', 1)) { if (-not [EyeconVoice.LiveEar]::MadeUp($t[0], $t[1])) { throw "taken for speech: $($t[0])" } }
+    foreach ($t in ('up up up up up up up up up up', 1.5), ('Select the first three photos. Next image.', 2), ('+3 times', 0.8), ("Can you make these a bit warmer, and bring the highlights down?", 3)) { if ([EyeconVoice.LiveEar]::MadeUp($t[0], $t[1])) { throw "taken for made up: $($t[0])" } }
+    $line = [EyeconVoice.LiveEar]::Open('test', [string[]]('made up'), 3000)
+    $line.Begin()
+    $line.Sound((New-Object byte[] 64000), 0, 64000)
+    $heard = $line.End(3000, 2000, [Func[string, bool]] { param($soFar) $true })
+    if ($heard -or $line.Usable -or [EyeconVoice.LiveEar]::Trouble -ne [EyeconVoice.LiveEar]::MadeUpText) { throw "made up text got through: $heard" }
+    $line.Dispose()
     [EyeconVoice.Assistant]::Server = 'http://127.0.0.1:18999'
     # The same three phrases in Lightroom: a command, a request for the AI, and nothing.
     [EyeconVoice.LiveEar]::Server = 'ws://127.0.0.1:18999'
