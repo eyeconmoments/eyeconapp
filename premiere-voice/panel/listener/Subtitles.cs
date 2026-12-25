@@ -1,8 +1,8 @@
-// Captions at the bottom left of the screen: what was heard, then back to a small "Listening" sign that
-// stays for as long as the microphone is on. Floats above everything, lets clicks through and never takes
-// the keyboard.
+// What floats over the screen: a start/stop button that stays on top, and above it a caption of what was heard.
+// Neither ever takes the keyboard away from Lightroom or Premiere. Drag the button to move it.
 using System;
 using System.Drawing;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows.Forms;
@@ -14,18 +14,31 @@ namespace EyeconVoice
         public static readonly Color Hearing = Color.FromArgb(255, 214, 64);
         public static readonly Color Accepted = Color.FromArgb(90, 225, 120);
         public static readonly Color NotUnderstood = Color.FromArgb(255, 105, 95);
+        public static readonly Color Off = Color.FromArgb(190, 190, 190);
 
-        const int StayMs = 3000;
+        // Called on a background thread when the button is clicked.
+        public static Action Clicked;
+
+        const int CaptionMs = 3000;
         const int MaxLength = 90;
-        static Box box;
+        static readonly string PlaceFile = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"EyeconVoice\button.txt");
+        static Floating button;
+        static Floating caption;
 
         public static void Start()
         {
             var ready = new ManualResetEvent(false);
             var thread = new Thread(() =>
             {
-                box = new Box();
-                var handle = box.Handle;   // creates the window without showing it
+                caption = new Floating(18f, true);
+                button = new Floating(12f, false);
+                IntPtr a = caption.Handle, b = button.Handle;   // creates the windows without showing them
+                button.Location = SavedPlace();
+                MakeDraggable();
+                var hide = new System.Windows.Forms.Timer { Interval = CaptionMs };
+                hide.Tick += (s, e) => { hide.Stop(); caption.Hide(); };
+                caption.Refreshed = () => { hide.Stop(); hide.Start(); };
                 ready.Set();
                 Application.Run();
             });
@@ -35,35 +48,102 @@ namespace EyeconVoice
             ready.WaitOne(5000);
         }
 
-        public static void Show(string text, Color color)
+        public static void Button(string text, Color color)
         {
-            if (box == null || string.IsNullOrEmpty(text)) { return; }
-            if (text.Length > MaxLength) { text = "..." + text.Substring(text.Length - MaxLength); }
-            box.BeginInvoke(new Action(() => box.Display(text, color)));
+            if (button == null) { return; }
+            button.BeginInvoke(new Action(() =>
+            {
+                var size = button.Fill(text, color);
+                button.PutAt(button.Location, size);
+            }));
         }
 
-        class Box : Form
+        public static void Show(string text, Color color)
         {
-            [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+            if (caption == null || string.IsNullOrEmpty(text)) { return; }
+            if (text.Length > MaxLength) { text = "..." + text.Substring(text.Length - MaxLength); }
+            caption.BeginInvoke(new Action(() =>
+            {
+                var size = caption.Fill(text, color);
+                var area = Screen.FromControl(button).WorkingArea;
+                int x = Math.Max(area.Left, Math.Min(button.Left, area.Right - size.Width));
+                int y = button.Top - size.Height - 6;
+                if (y < area.Top) { y = button.Bottom + 6; }   // button dragged to the top: caption goes under it
+                caption.PutAt(new Point(x, y), size);
+                caption.Refreshed();
+            }));
+        }
+
+        static Point SavedPlace()
+        {
+            var area = Screen.PrimaryScreen.WorkingArea;
+            var place = new Point(area.Left + 24, area.Bottom - 64);
+            try
+            {
+                var parts = File.ReadAllText(PlaceFile).Split(',');
+                var saved = new Point(int.Parse(parts[0]), int.Parse(parts[1]));
+                foreach (var screen in Screen.AllScreens)
+                {
+                    if (screen.WorkingArea.Contains(new Rectangle(saved, new Size(40, 30)))) { place = saved; }
+                }
+            }
+            catch (Exception e) { if (!(e is IOException || e is UnauthorizedAccessException || e is FormatException || e is IndexOutOfRangeException)) { throw; } }
+            return place;
+        }
+
+        static void MakeDraggable()
+        {
+            var from = Point.Empty;
+            bool down = false, moved = false;
+            var face = button.Face;
+            face.Cursor = Cursors.Hand;
+            face.MouseDown += (s, e) => { down = e.Button == MouseButtons.Left; moved = false; from = e.Location; };
+            face.MouseMove += (s, e) =>
+            {
+                if (!down) { return; }
+                int dx = e.X - from.X, dy = e.Y - from.Y;
+                if (!moved && Math.Abs(dx) + Math.Abs(dy) < 6) { return; }
+                moved = true;
+                button.Location = new Point(button.Left + dx, button.Top + dy);
+            };
+            face.MouseUp += (s, e) =>
+            {
+                if (!down) { return; }
+                down = false;
+                if (!moved)
+                {
+                    if (Clicked != null) { ThreadPool.QueueUserWorkItem(_ => Clicked()); }
+                    return;
+                }
+                try
+                {
+                    Directory.CreateDirectory(Path.GetDirectoryName(PlaceFile));
+                    File.WriteAllText(PlaceFile, button.Left + "," + button.Top);
+                }
+                catch (IOException) { }   // only means it starts in the usual place next time
+            };
+        }
+
+        class Floating : Form
+        {
             [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int width, int height, uint flags);
 
-            readonly Label label = new Label();
-            readonly Font captionFont = new Font("Segoe UI", 18f);
-            readonly Font signFont = new Font("Segoe UI", 11f);
-            readonly System.Windows.Forms.Timer backToSign = new System.Windows.Forms.Timer();
+            public readonly Label Face = new Label();
+            public Action Refreshed;
+            readonly bool clickThrough;
 
-            public Box()
+            public Floating(float fontSize, bool clickThrough)
             {
+                this.clickThrough = clickThrough;
                 FormBorderStyle = FormBorderStyle.None;
                 ShowInTaskbar = false;
                 StartPosition = FormStartPosition.Manual;
                 BackColor = Color.FromArgb(20, 20, 20);
-                Opacity = 0.88;
-                label.AutoSize = true;
-                label.Padding = new Padding(14, 8, 14, 8);
-                Controls.Add(label);
-                backToSign.Interval = StayMs;
-                backToSign.Tick += (s, e) => { backToSign.Stop(); Place("\u25CF Listening", Accepted, signFont); };
+                Opacity = 0.9;
+                Face.AutoSize = true;
+                Face.Font = new Font("Segoe UI", fontSize);
+                Face.Padding = new Padding(12, 7, 12, 7);
+                Controls.Add(Face);
             }
 
             protected override bool ShowWithoutActivation { get { return true; } }
@@ -73,29 +153,24 @@ namespace EyeconVoice
                 get
                 {
                     var p = base.CreateParams;
-                    p.ExStyle |= 0x08000000 | 0x80 | 0x20 | 0x8;   // no activate, tool window, click-through, topmost
+                    p.ExStyle |= 0x08000000 | 0x80 | 0x8;   // no activate, tool window, topmost
+                    if (clickThrough) { p.ExStyle |= 0x20; }
                     return p;
                 }
             }
 
-            public void Display(string text, Color color)
+            public Size Fill(string text, Color color)
             {
-                Place(text, color, captionFont);
-                backToSign.Stop();
-                backToSign.Start();
+                Face.Text = text;
+                Face.ForeColor = color;
+                return Face.PreferredSize;
             }
 
-            void Place(string text, Color color, Font font)
+            public void PutAt(Point place, Size size)
             {
-                label.Font = font;
-                label.Text = text;
-                label.ForeColor = color;
-                var size = label.PreferredSize;
-                // On whichever screen the app being used is on, just above the taskbar.
-                var area = Screen.FromHandle(GetForegroundWindow()).WorkingArea;
                 if (!Visible) { Show(); }
                 // -1: above all other windows. 0x10: without taking focus.
-                SetWindowPos(Handle, new IntPtr(-1), area.Left + 24, area.Bottom - size.Height - 24, size.Width, size.Height, 0x10);
+                SetWindowPos(Handle, new IntPtr(-1), place.X, place.Y, size.Width, size.Height, 0x10);
             }
         }
     }

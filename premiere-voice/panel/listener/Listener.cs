@@ -1,5 +1,6 @@
 // Compiled on the fly by listen.ps1 with the C# 5 compiler that ships with Windows.
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
@@ -51,12 +52,12 @@ namespace EyeconVoice
         // Set from stdin: treat whatever is said next as a sentence, without the wake word.
         static volatile bool sentenceNext;
 
-        static string WavBase64(RecognizedAudio audio)
+        static byte[] Wav(RecognizedAudio audio)
         {
             using (var stream = new MemoryStream())
             {
                 audio.WriteToWaveStream(stream);
-                return Convert.ToBase64String(stream.ToArray());
+                return stream.ToArray();
             }
         }
 
@@ -91,46 +92,212 @@ namespace EyeconVoice
             return new Regex("^(" + string.Join("|", parts) + ")$");
         }
 
-        // How sure Windows must be before a command is acted on. A command has already beaten free dictation to
-        // get here, so for longer phrases that is nearly enough: Rupon's voice gets the right words at under
-        // 0.35. Short words like "up" are easier to hear by mistake, so they need more. Repeats count once.
+        // Without Whisper: how sure Windows must be before a command is acted on. A command has already beaten
+        // free dictation to get here, so for longer phrases that is nearly enough: Rupon's voice gets the right
+        // words at under 0.35. Short words like "up" are easier to hear by mistake. Repeats count once.
         static float SureFrom(string text)
         {
-            int letters = Plain(text).Split(' ').Distinct().Sum(word => word.Length);
+            int letters = Words(text).Distinct().Sum(word => word.Length);
             return letters >= 8 ? 0.1f : 0.3f;
         }
 
-        static void SayStopped()
-        {
-            Subtitles.Show("Not listening", Subtitles.NotUnderstood);
-            Thread.Sleep(1500);
-        }
+        // With Whisper: at or above this Windows is trusted by itself, which is instant. Below it Whisper decides.
+        const float CertainFrom = 0.6f;
 
+        static readonly string[] Numbers = ("zero one two three four five six seven eight nine ten eleven twelve thirteen " +
+            "fourteen fifteen sixteen seventeen eighteen nineteen twenty").Split(' ');
+
+        // Lower case, no punctuation, and "5" as "five".
         static string Plain(string text)
         {
-            return Regex.Replace(Regex.Replace(text.ToLowerInvariant(), "[^a-z ]", " "), " +", " ").Trim();
+            text = Regex.Replace(text.ToLowerInvariant(), "[0-9]+", m =>
+            {
+                int n;
+                if (!int.TryParse(m.Value, out n)) { return m.Value; }
+                if (n <= 20) { return Numbers[n]; }
+                return n == 30 ? "thirty" : n == 40 ? "forty" : n == 50 ? "fifty" : m.Value;
+            });
+            return Regex.Replace(Regex.Replace(text, "[^a-z0-9 ]", " "), " +", " ").Trim();
         }
 
-        // With outFile, events go to that file and listening ends when it is deleted or whileRunning's program closes.
-        public static int Run(string[] phrases, string waveFile, string outFile, string whileRunning)
+        static string[] Words(string text) { return Plain(text).Split(' '); }
+
+        // How many letters differ.
+        static int Distance(string a, string b)
+        {
+            var row = Enumerable.Range(0, b.Length + 1).ToArray();
+            for (int i = 1; i <= a.Length; i++)
+            {
+                int corner = row[0];
+                row[0] = i;
+                for (int k = 1; k <= b.Length; k++)
+                {
+                    int next = Math.Min(Math.Min(row[k], row[k - 1]) + 1, corner + (a[i - 1] == b[k - 1] ? 0 : 1));
+                    corner = row[k];
+                    row[k] = next;
+                }
+            }
+            return row[b.Length];
+        }
+
+        class Heard
+        {
+            public string Text;
+            public float Confidence;
+            public string Grammar;
+            public RecognizedAudio Audio;
+            public bool Forced;   // the "Say a whole sentence" button was pressed
+        }
+
+        static Regex pattern;
+        static Whisper whisper;
+        static bool sentences;
+
+        // Decides what was said and passes it on. Runs on one thread, so phrases are acted on in the order spoken.
+        static void Decide(Heard h, bool live)
+        {
+            double age = h.Audio == null || !live ? 0 : (DateTime.Now - h.Audio.StartTime).TotalMilliseconds;
+            if (age < 0 || age > 15000) { age = 0; }
+            string text = h.Text;
+            bool command = h.Grammar == "commands";
+            bool sentence = !command && sentences && (h.Forced || h.Grammar == "sentence" || StartsWithWakeWord(text));
+            bool accepted;
+
+            if (whisper != null && h.Audio != null && !h.Forced && !(command && h.Confidence >= CertainFrom))
+            {
+                var clip = h.Audio.Duration > TimeSpan.FromSeconds(10) ? h.Audio.GetRange(TimeSpan.Zero, TimeSpan.FromSeconds(10)) : h.Audio;
+                string better = whisper.Hear(Wav(clip));
+                if (better != null)
+                {
+                    string plain = Plain(better);
+                    if (plain.Length == 0) { return; }   // a cough, a bump, music
+                    bool match = pattern.IsMatch(plain);
+                    if (command && match && Words(text).Distinct().SequenceEqual(Words(plain).Distinct()))
+                    {
+                        // Same words. Windows is the better counter of "up up up".
+                    }
+                    else if (match) { command = true; text = plain; }
+                    else if (command && h.Confidence >= SureFrom(text) && Distance(plain, Plain(text)) <= text.Length / 4)
+                    {
+                        // "Tent" for "tint": one engine nearly there and the other exactly there.
+                    }
+                    else { command = false; text = better; }
+                    sentence = !command && sentences && StartsWithWakeWord(better);
+                    Report(h, text, command, sentence, command || sentence, age);
+                    return;
+                }
+            }
+
+            if (!command && !sentence && pattern.IsMatch(Plain(text)))
+            {
+                // Dictation can beat the command list to a phrase. Landing on exactly those words, out of
+                // everything that could have been said, is good evidence by itself.
+                command = accepted = true;
+                text = Plain(text);
+            }
+            else { accepted = sentence || (command && h.Confidence >= SureFrom(text)); }
+            Report(h, text, command, sentence, accepted, age);
+        }
+
+        static void Report(Heard h, string text, bool command, bool sentence, bool accepted, double age)
+        {
+            Subtitles.Show(command && !accepted ? text + "?  Say it again" : text, accepted ? Subtitles.Accepted : Subtitles.NotUnderstood);
+            if (sentence)
+            {
+                if (h.Audio == null) { return; }
+                Print(string.Format(CultureInfo.InvariantCulture, "{{\"type\":\"sentence\",\"ageMs\":{0:0},\"audio\":\"{1}\"}}",
+                    age, Convert.ToBase64String(Wav(h.Audio))));
+            }
+            else if (command)
+            {
+                if (accepted && Plain(text).EndsWith("stop listening")) { SetListening(false); return; }
+                // "unsure" is only there to look back at.
+                Print(string.Format(CultureInfo.InvariantCulture, "{{\"type\":\"{0}\",\"text\":\"{1}\",\"confidence\":{2:0.000},\"ageMs\":{3:0}}}",
+                    accepted ? "heard" : "unsure", text, h.Confidence, age));
+            }
+        }
+
+        // ---- the start/stop button
+        static readonly object SwitchLock = new object();
+        static readonly ManualResetEvent engineIdle = new ManualResetEvent(true);
+        static SpeechRecognitionEngine engine;
+        static volatile bool listening;
+        static string appName;
+
+        // False if there is no microphone.
+        static bool SetListening(bool on)
+        {
+            lock (SwitchLock)
+            {
+                if (on && !listening)
+                {
+                    try { engine.SetInputToDefaultAudioDevice(); }
+                    catch (InvalidOperationException) { return false; }
+                    engineIdle.Reset();
+                    engine.RecognizeAsync(RecognizeMode.Multiple);
+                    listening = true;
+                }
+                else if (!on && listening)
+                {
+                    listening = false;
+                    engine.RecognizeAsyncCancel();
+                    engineIdle.WaitOne(3000);
+                    engine.SetInputToNull();   // lets go of the microphone
+                }
+                return true;
+            }
+        }
+
+        static void ShowState()
+        {
+            string app = appName == "Lightroom" ? "Lightroom" : "Premiere";
+            if (!listening) { Subtitles.Button("\u25CB  Start listening", Subtitles.Off); }
+            else if (!Front.Is(appName)) { Subtitles.Button("\u25CF  Waiting for " + app + "  \u25A0 Stop", Subtitles.Hearing); }
+            else { Subtitles.Button("\u25CF  Listening  \u25A0 Stop", Subtitles.Accepted); }
+        }
+
+        // Words the better engine should expect, most used first.
+        static string Prompt(string[] phrases)
+        {
+            var repeated = phrases.Where(p => p.Contains("*")).SelectMany(p => p.Substring(0, p.IndexOf('*')).Split('|')).Select(w => w + " " + w);
+            var rest = phrases.Where(p => !p.Contains("*") && !Regex.IsMatch(p, "^(premiere|activate) | stars?$"));
+            string all = string.Join(", ", repeated.Concat(rest));
+            return "Commands: " + (all.Length > 500 ? all.Substring(0, all.LastIndexOf(',', 500)) : all) + ".";
+        }
+
+        // outFile: events go to that file, and we finish when it is deleted or the app closes. Without it, events
+        // go to stdout and we finish when stdin closes.
+        // app: only listen to what is said while this program is in front.
+        public static int Run(string[] phrases, string waveFile, string outFile, string app, bool startPaused)
         {
             outputFile = outFile;
+            appName = app;
+            sentences = outFile.Length == 0;
+            pattern = ToPattern(phrases);
+            bool live = waveFile.Length == 0;
             var info = PickRecognizer();
             if (info == null)
             {
                 Error("Windows has no English speech recognition. Add it in Settings, Time and language, Speech.");
                 return 2;
             }
-            using (var engine = new SpeechRecognitionEngine(info))
+            if (live)
+            {
+                Subtitles.Start();
+                Subtitles.Button("Starting...", Subtitles.Off);
+            }
+            whisper = Whisper.Start(Prompt(phrases));
+
+            using (whisper)
+            using (engine = new SpeechRecognitionEngine(info))
+            using (var queue = new BlockingCollection<Heard>())
             {
                 var commands = ToGrammar(phrases);
                 commands.Culture = info.Culture;
                 engine.LoadGrammar(new Grammar(commands) { Name = "commands" });
-                // "Premiere, <anything>": the panel sends the recording off to be understood.
-                bool sentences = outFile.Length == 0;
-                var pattern = ToPattern(phrases);
                 if (sentences)
                 {
+                    // "Premiere, <anything>": the panel sends the recording off to be understood.
                     var sentence = new GrammarBuilder("premiere");
                     sentence.AppendDictation();
                     sentence.Culture = info.Culture;
@@ -141,93 +308,104 @@ namespace EyeconVoice
                 engine.EndSilenceTimeout = TimeSpan.FromMilliseconds(250);
                 engine.EndSilenceTimeoutAmbiguous = TimeSpan.FromMilliseconds(sentences ? 900 : 350);
 
-                var finished = new ManualResetEvent(false);
+                Func<bool> ignore = () => live && (!listening || !Front.Is(app));
+                var known = phrases.SelectMany(p => p.Split('*')[0].Split('|')).ToArray();
+                engine.SpeechHypothesized += (s, e) =>
+                {
+                    // Early guesses at free speech are mostly wrong, so only show ones on the way to a command.
+                    if (!ignore()) { Subtitles.Show(known.Any(k => k.StartsWith(Words(e.Result.Text)[0])) ? e.Result.Text : "...", Subtitles.Hearing); }
+                };
                 engine.SpeechRecognized += (s, e) =>
                 {
-                    bool isCommand = e.Result.Grammar.Name == "commands";
-                    bool isSentence = !isCommand && sentences && (sentenceNext || e.Result.Grammar.Name == "sentence" || StartsWithWakeWord(e.Result.Text));
-                    string text = e.Result.Text;
-                    float confidence = e.Result.Confidence;
-                    if (!isCommand && !isSentence && pattern.IsMatch(Plain(text)))
-                    {
-                        // Dictation can beat the command list to a phrase. Landing on exactly those words,
-                        // out of everything that could have been said, is good evidence by itself.
-                        isCommand = true;
-                        text = Plain(text);
-                        confidence = Math.Max(confidence, SureFrom(text));
-                    }
-                    bool accepted = isSentence || (isCommand && confidence >= SureFrom(text));
-                    Subtitles.Show(isCommand && !accepted ? text + "?  Say it again" : text,
-                        accepted ? Subtitles.Accepted : Subtitles.NotUnderstood);
-                    if (!accepted && !isCommand) { return; }
-                    double age = e.Result.Audio == null ? 0 : (DateTime.Now - e.Result.Audio.StartTime).TotalMilliseconds;
-                    if (waveFile.Length > 0 || age < 0 || age > 15000) { age = 0; }
-                    if (isSentence)
-                    {
-                        if (e.Result.Audio == null) { return; }
-                        sentenceNext = false;
-                        Print(string.Format(CultureInfo.InvariantCulture, "{{\"type\":\"sentence\",\"ageMs\":{0:0},\"audio\":\"{1}\"}}",
-                            age, WavBase64(e.Result.Audio)));
-                        return;
-                    }
-                    Print(string.Format(CultureInfo.InvariantCulture,
-                        "{{\"type\":\"{3}\",\"text\":\"{0}\",\"confidence\":{1:0.000},\"ageMs\":{2:0}}}",
-                        text, confidence, age, accepted ? "heard" : "unsure"));   // "unsure" is only there to look back at
+                    if (ignore()) { return; }
+                    queue.Add(new Heard { Text = e.Result.Text, Confidence = e.Result.Confidence, Grammar = e.Result.Grammar.Name,
+                        Audio = e.Result.Audio, Forced = sentenceNext });
+                    sentenceNext = false;
                 };
-                engine.SpeechHypothesized += (s, e) => Subtitles.Show(e.Result.Text, Subtitles.Hearing);
-                engine.RecognizeCompleted += (s, e) => finished.Set();
-
-                if (waveFile.Length > 0)
+                engine.SpeechRecognitionRejected += (s, e) =>
                 {
+                    // Windows made nothing of it; Whisper may.
+                    if (whisper != null && !ignore() && e.Result != null && e.Result.Audio != null)
+                    {
+                        queue.Add(new Heard { Text = "", Grammar = "none", Audio = e.Result.Audio });
+                    }
+                };
+                engine.RecognizeCompleted += (s, e) => engineIdle.Set();
+                var worker = new Thread(() => { foreach (var h in queue.GetConsumingEnumerable()) { Decide(h, live); } });
+                worker.IsBackground = true;
+                worker.Start();
+
+                if (!live)
+                {
+                    engineIdle.Reset();
                     engine.SetInputToWaveFile(waveFile);
                     engine.RecognizeAsync(RecognizeMode.Multiple);
-                    finished.WaitOne();
+                    engineIdle.WaitOne();
+                    queue.CompleteAdding();
+                    worker.Join();
                     return 0;
                 }
 
-                try { engine.SetInputToDefaultAudioDevice(); }
-                catch (InvalidOperationException)
+                const string NoMicrophone = "No microphone found. Plug one in and make it the default in Windows sound settings.";
+                Subtitles.Clicked = () =>
                 {
-                    Error("No microphone found. Plug one in and make it the default in Windows sound settings.");
+                    if (!SetListening(!listening)) { Subtitles.Show("No microphone found", Subtitles.NotUnderstood); }
+                    ShowState();
+                };
+                if (!startPaused && !SetListening(true))
+                {
+                    Error(NoMicrophone);
                     return 3;
                 }
-                Subtitles.Start();
-                Subtitles.Show("Listening", Subtitles.Accepted);
-                if (!sentences)
-                {
-                    engine.RecognizeAsync(RecognizeMode.Multiple);
-                    Print("{\"type\":\"ready\"}");
-                    while (File.Exists(outFile) && Process.GetProcessesByName(whileRunning).Length > 0) { Thread.Sleep(300); }
-                    engine.RecognizeAsyncCancel();
-                    SayStopped();
-                    return 0;
-                }
-                int lastLevel = -1;
-                engine.AudioLevelUpdated += (s, e) =>
-                {
-                    if (e.AudioLevel == lastLevel) { return; }
-                    lastLevel = e.AudioLevel;
-                    Print("{\"type\":\"level\",\"value\":" + e.AudioLevel + "}");
-                };
-                engine.RecognizeAsync(RecognizeMode.Multiple);
+                var state = new System.Threading.Timer(_ => ShowState(), null, 0, 400);
                 Print("{\"type\":\"ready\"}");
-
-                string line;
-                while ((line = Console.In.ReadLine()) != null)
+                if (sentences) { ReadInput(); }
+                else
                 {
-                    if (line.StartsWith("KEYS ")) { Print("{\"type\":\"keys\",\"ok\":" + (Keys.Press(line.Substring(5).Trim()) ? "true" : "false") + "}"); }
-                    if (line == "SENTENCE") { sentenceNext = true; }
+                    while (File.Exists(outFile) && Process.GetProcessesByName(app).Length > 0) { Thread.Sleep(300); }
+                    File.Delete(outFile);
                 }
-                engine.RecognizeAsyncCancel();
-                SayStopped();
+                state.Dispose();
+                SetListening(false);
                 return 0;
+            }
+        }
+
+        static void ReadInput()
+        {
+            int lastLevel = -1;
+            engine.AudioLevelUpdated += (s, e) =>
+            {
+                if (e.AudioLevel == lastLevel) { return; }
+                lastLevel = e.AudioLevel;
+                Print("{\"type\":\"level\",\"value\":" + e.AudioLevel + "}");
+            };
+            string line;
+            while ((line = Console.In.ReadLine()) != null)
+            {
+                if (line.StartsWith("KEYS ")) { Print("{\"type\":\"keys\",\"ok\":" + (Keys.Press(line.Substring(5).Trim()) ? "true" : "false") + "}"); }
+                if (line == "SENTENCE") { SetListening(true); sentenceNext = true; }
+            }
+        }
+
+        static class Front
+        {
+            [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+            [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
+
+            // Whether the window in front belongs to this program.
+            public static bool Is(string app)
+            {
+                uint id;
+                GetWindowThreadProcessId(GetForegroundWindow(), out id);
+                try { return Process.GetProcessById((int)id).ProcessName.StartsWith(app, StringComparison.OrdinalIgnoreCase); }
+                catch (ArgumentException) { return false; }
+                catch (InvalidOperationException) { return false; }
             }
         }
 
         static class Keys
         {
-            [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
-            [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
             [DllImport("user32.dll")] static extern short VkKeyScan(char c);
             [DllImport("user32.dll")] static extern uint MapVirtualKey(uint code, uint mapType);
             [DllImport("user32.dll")] static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);
@@ -237,14 +415,6 @@ namespace EyeconVoice
                 { "ctrl", 0x11 }, { "shift", 0x10 }, { "alt", 0x12 }, { "enter", 0x0D }, { "delete", 0x2E }
             };
 
-            static bool PremiereInFront()
-            {
-                uint id;
-                GetWindowThreadProcessId(GetForegroundWindow(), out id);
-                try { return Process.GetProcessById((int)id).ProcessName.StartsWith("Adobe Premiere Pro", StringComparison.OrdinalIgnoreCase); }
-                catch (ArgumentException) { return false; }
-            }
-
             static void Send(byte key, bool up)
             {
                 uint flags = (key == 0x2E ? 1u : 0u) | (up ? 2u : 0u);   // Delete is an extended key
@@ -253,7 +423,7 @@ namespace EyeconVoice
 
             public static bool Press(string combo)
             {
-                if (!PremiereInFront()) { return false; }
+                if (!Front.Is(appName)) { return false; }
                 var keys = new List<byte>();
                 foreach (var part in combo.Split('+'))
                 {

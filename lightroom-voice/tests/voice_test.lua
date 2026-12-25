@@ -32,7 +32,8 @@ local catalog = {
 local function current() return LR.photos[LR.index].settings end
 local modules = {
     LrApplication = { activeCatalog = function() return catalog end },
-    LrApplicationView = { getCurrentModuleName = function() return LR.module end, switchToModule = function(m) LR.module = m end },
+    LrApplicationView = { getCurrentModuleName = function() return LR.module end, switchToModule = function(m) LR.module = m end,
+        showView = function(v) LR.view = v end, zoomIn = function() end, zoomOut = function() end },
     LrDevelopController = {
         getRange = function(p)
             if p == 'Temperature' and LR.raw then return 2000, 50000 end
@@ -42,15 +43,20 @@ local modules = {
         getValue = function(p) assert(LR.module == 'develop'); return current()[p] or 0 end,
         setValue = function(p, v) assert(LR.module == 'develop'); current()[p] = v end,
         resetToDefault = function(p) current()[p] = 0 end,
+        selectTool = function() end, setAutoTone = function() end, setAutoWhiteBalance = function() end,
+        resetAllDevelopAdjustments = function() end,
     },
     LrSelection = {
         nextPhoto = function() LR.index, LR.count = LR.index + 1, 1 end,
         previousPhoto = function() LR.index, LR.count = LR.index - 1, 1 end,
         setRating = function(n) LR.photos[LR.index].stars = n end,
-        extendSelection = function(_, n) LR.count = LR.count + n end,
+        extendSelection = function(side, n) LR.count = LR.count + n; if side == 'left' then LR.index = LR.index - n end end,
+        selectAll = function() LR.index, LR.count = 1, #LR.photos end,
+        selectNone = function() end, flagAsPick = function() end, flagAsReject = function() end, removeFlag = function() end,
+        setColorLabel = function(c) LR.label = c end,
     },
     LrTasks = { sleep = function() end, pcall = pcall },
-    LrUndo = { canUndo = function() return true end, undo = function() LR.undone = LR.undone + 1 end },
+    LrUndo = { canRedo = function() return true end, redo = function() end, canUndo = function() return true end, undo = function() LR.undone = LR.undone + 1 end },
     LrDialogs = { showBezel = function() end, message = function() end },
     LrFileUtils = {}, LrPathUtils = {},
 }
@@ -110,16 +116,25 @@ Voice.act('exposure'); Voice.act('plus plus'); near(current().Exposure, 0.2)
 assert(Voice.act('next') == 'Exposure +0.00')
 Voice.act('minus'); near(current().Exposure, -0.1)
 
+-- Everyday selecting. Stars on several pictures keep the selection.
+reset(); LR.module = 'library'
+Voice.act('select all'); assert(LR.count == 8)
+Voice.act('four'); assert(LR.index == 1 and LR.count == 8)
+reset(); LR.index = 6; Voice.act('select previous five'); assert(LR.index == 1 and LR.count == 6)
+Voice.act('red label'); assert(LR.label == 'red')
+
 Voice.act('undo that'); assert(LR.undone == 1)
 
 -- Everything the helper listens for does something, except "stop listening", which Session handles.
 for line in io.lines(root .. 'phrases.txt') do
     if line:find('^up') then line = 'up down plus minus' elseif line:find('%*') then line = 'next next previous' end
     if line ~= 'stop listening' then
-        reset(); LR.index = 2; Voice.lastPhoto = LR.photos[1]; Voice.slider = 'tint'
+        reset(); LR.index = 2; Voice.currentPhoto = nil; Voice.lastPhoto = LR.photos[1]; Voice.slider = 'tint'
         if line == 'copy to selected' then LR.count = 2 end
         local good, why = pcall(Voice.act, line)
         assert(good, line .. ': ' .. tostring(type(why) == 'table' and why.message or why))
+        assert(why ~= nil or line:find('^zoom') or line:find('view') or line:find('go to') or line:find('crop') or line:find('next')
+            or line == 'full picture' or line == 'compare', line .. ' did nothing')
     end
 end
 assert(Voice.act('something else') == nil)

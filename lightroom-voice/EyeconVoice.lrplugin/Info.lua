@@ -4,10 +4,11 @@ return {
     LrToolkitIdentifier = 'com.eyecon.lightroomvoice',
     LrPluginName = 'Voice Control',
     LrInitPlugin = 'Init.lua',
+    LrForceInitPlugin = true,   -- so the floating button is there as soon as Lightroom opens
     -- Shown in every module under File > Plug-in Extras.
     LrExportMenuItems = {
-        { title = 'Start or stop voice control', file = 'Toggle.lua' },
+        { title = 'Show or hide voice control', file = 'Toggle.lua' },
         { title = 'What can I say?', file = 'Help.lua' },
     },
-    VERSION = { major = 0, minor = 1, revision = 0 },
+    VERSION = { major = 0, minor = 2, revision = 0 },
 }

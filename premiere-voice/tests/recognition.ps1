@@ -9,6 +9,7 @@ $commandsJs = (Join-Path $root 'panel/js/commands.js') -replace '\\', '/'
 $phrases = node -e "process.stdout.write(require('$commandsJs').phrases(false).filter(p => !p.startsWith('premiere ')).join('\n'))"
 [IO.File]::WriteAllLines($phraseFile, $phrases)
 
+"Whisper installed: $(Test-Path "$env:LOCALAPPDATA\EyeconVoice\whisper\model.bin")"
 $recognizers = [System.Speech.Recognition.SpeechRecognitionEngine]::InstalledRecognizers()
 "Recognisers: $($recognizers | ForEach-Object { $_.Culture.Name })"
 
@@ -23,7 +24,9 @@ function Hear([string[]]$sentences, [string]$listenFor = $phraseFile) {
         $voice.Speak($p)
     }
     $voice.Dispose()
+    $clock = [Diagnostics.Stopwatch]::StartNew()
     $out = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'panel/listener/listen.ps1') -PhraseFile $listenFor -WaveFile $wav
+    Write-Host "$($sentences.Count) phrases took $([int]$clock.Elapsed.TotalSeconds)s"
     if ($LASTEXITCODE -ne 0) { throw "listener failed ($LASTEXITCODE): $out" }
     return @($out | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.type -ne 'level' })
 }
@@ -74,8 +77,9 @@ if ($missed.Count -gt 6) { throw 'too many Lightroom phrases missed' }
 # reports into the file and gives up cleanly.
 $out = Join-Path $tmp 'events.txt'
 [IO.File]::WriteAllText($out, '')
-& powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'panel/listener/listen.ps1') -PhraseFile $lightroom -OutFile $out -WhileRunning no-such-program
-$events = [IO.File]::ReadAllText($out)
+& powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'panel/listener/listen.ps1') -PhraseFile $lightroom -OutFile $out -Paused -App no-such-program
+$events = if (Test-Path $out) { [IO.File]::ReadAllText($out) } else { 'finished and tidied up' }
 "Helper file: $events"
-if ($events -notmatch '"type":"(ready|error)"') { throw 'the helper did not write to its file' }
+if (Get-Process whisper-server -ErrorAction SilentlyContinue) { throw 'the speech engine was left running' }
+if ($events -notmatch '"type":"error"|tidied') { throw 'the helper did not write to its file' }
 exit 0

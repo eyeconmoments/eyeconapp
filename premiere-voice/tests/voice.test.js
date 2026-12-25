@@ -145,7 +145,7 @@ test('every phrase leads to something that exists', () => {
   assert.strictEqual(all.length / 2, commands.GROUPS.flatMap((g) => g.commands.flatMap((c) => c.say)).length, 'no phrase used twice');
   for (const phrase of all) {
     const { command: c } = commands.resolve(phrase, 0.25);
-    assert.ok(c.jsx || c.keys || c.panel, phrase);
+    assert.ok(c.jsx || c.keys || c.helper, phrase);
     if (c.jsx) { assert.match(src, new RegExp(`^    ${c.jsx}: function`, 'm'), phrase); }
   }
   assert.deepStrictEqual(commands.resolve('back fifteen seconds').args, [-15]);
