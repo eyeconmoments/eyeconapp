@@ -329,8 +329,10 @@ namespace EyeconVoice
         // For the installer: which speech engine this PC ended up with, and how quick it is.
         public static int Check(string[] phrases)
         {
+            var loading = Stopwatch.StartNew();
             using (var engine = Whisper.Start(Prompt(phrases)))
             {
+                Console.WriteLine("(speech engine ready after {0} ms)", loading.ElapsedMilliseconds);
                 if (Whisper.Trouble.Length > 0) { Console.WriteLine("Speech check: a speech engine would not start. " + Whisper.Trouble); }
                 if (engine == null) { Console.WriteLine("Speech check: only Windows' own recognition is available."); return 1; }
                 using (var voice = new System.Speech.Synthesis.SpeechSynthesizer())
