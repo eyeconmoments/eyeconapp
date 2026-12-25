@@ -6,7 +6,9 @@ local LrSelection = import 'LrSelection'
 local LrTasks = import 'LrTasks'
 local LrUndo = import 'LrUndo'
 
-local Voice = { slider = nil, currentPhoto = nil, lastPhoto = nil }
+-- quick: after "quick edit", sliders change every selected picture and stay in the Library.
+-- pressKeys: set by Session; has the helper press a Lightroom shortcut.
+local Voice = { slider = nil, currentPhoto = nil, lastPhoto = nil, quick = false, pressKeys = nil }
 
 -- One "up" moves the slider by step. Temperature is in kelvin for raw files, so it has its own step there.
 local SLIDERS = {
@@ -59,14 +61,63 @@ local function ensureDevelop()
     end
 end
 
+local function quickEditing()
+    return Voice.quick and LrApplicationView.getCurrentModuleName() == 'library'
+end
+
+local function selectedPhotos()
+    local catalog = LrApplication.activeCatalog()
+    if not catalog:getTargetPhoto() then error({ message = 'Select a picture first' }) end
+    return catalog:getTargetPhotos()
+end
+
+local function pictures(count)
+    return count == 1 and '1 picture' or count .. ' pictures'
+end
+
+local function changePhotos(undoName, change)
+    local result = LrApplication.activeCatalog():withWriteAccessDo(undoName, change, { timeout = 10 })
+    if result == 'aborted' then error({ message = 'Lightroom was busy, please say it again' }) end
+end
+
 local function chosenSlider()
     if not Voice.slider then error({ message = 'Say "activate exposure" (or another slider) first' }) end
-    ensureDevelop()
+    if not quickEditing() then ensureDevelop() end
     return SLIDERS[Voice.slider]
+end
+
+local function isRaw(photo)
+    local format = photo:getRawMetadata('fileFormat')
+    return format == 'RAW' or format == 'DNG'
+end
+
+-- Quick edit: moves the slider on every selected picture from wherever each one is now.
+local function nudgeSelected(s, steps)
+    local photos = selectedPhotos()
+    local name = 'Quick edit ' .. Voice.slider
+    changePhotos(name, function()
+        for _, photo in ipairs(photos) do
+            local now, change = photo:getDevelopSettings(), {}
+            local key, step, low, high = s.param, s.step, -100, 100
+            if key == 'Temperature' or key == 'Tint' then
+                if not isRaw(photo) then key = 'Incremental' .. key
+                elseif s.rawStep then step, low, high = s.rawStep, 2000, 50000
+                else low, high = -150, 150 end
+                change.WhiteBalance = 'Custom'
+                if key == 'Temperature' then change.Tint = now.Tint elseif key == 'Tint' then change.Temperature = now.Temperature end
+            elseif now[key .. '2012'] then key = key .. '2012' end   -- what Lightroom calls today's version of the slider
+            if s.param == 'Exposure' then low, high = -5, 5 elseif s.param == 'Sharpness' then low, high = 0, 150 end
+            change[key] = math.max(low, math.min(high, (now[key] or 0) + steps * step))
+            photo:applyDevelopSettings(change, name)
+        end
+    end)
+    local moved = steps * (s.rawStep and isRaw(photos[1]) and s.rawStep or s.step)
+    return string.format(s.param == 'Exposure' and '%s %+.1f on %s' or '%s %+d on %s', Voice.slider, moved, pictures(#photos))
 end
 
 local function nudge(steps)
     local s = chosenSlider()
+    if quickEditing() then return nudgeSelected(s, steps) end
     local low, high = LrDevelopController.getRange(s.param)
     local step = (s.rawStep and high > 1000) and s.rawStep or s.step
     local value = LrDevelopController.getValue(s.param) + steps * step
@@ -86,15 +137,14 @@ local function copyLook(from, targets, undoName)
         if not own then look[key] = value end
     end
     local count = 0
-    local result = LrApplication.activeCatalog():withWriteAccessDo(undoName, function()
+    changePhotos(undoName, function()
         for _, photo in ipairs(targets) do
             if not samePhoto(photo, from) then
                 photo:applyDevelopSettings(look, undoName)
                 count = count + 1
             end
         end
-    end, { timeout = 10 })
-    if result == 'aborted' then error({ message = 'Lightroom was busy, please say it again' }) end
+    end)
     return count
 end
 
@@ -116,14 +166,41 @@ local function lastPhoto()
     return Voice.lastPhoto
 end
 
-local function selectedPhotos()
-    local catalog = LrApplication.activeCatalog()
-    if not catalog:getTargetPhoto() then error({ message = 'Select a picture first' }) end
-    return catalog:getTargetPhotos()
+-- In the Library grid, because elsewhere stars, labels and quick edits only reach the picture in front.
+local function selectAll()
+    LrApplicationView.showView('grid')
+    LrTasks.sleep(0.3)
+    LrSelection.selectAll()
+    LrTasks.sleep(0.2)
+    return 'Selected ' .. pictures(#selectedPhotos())
 end
 
-local function pictures(count)
-    return count == 1 and '1 picture' or count .. ' pictures'
+-- The Auto button. In quick edit the shortcut for Quick Develop's one, which does every selected picture.
+local function auto()
+    if quickEditing() then
+        Voice.pressKeys('ctrl+u')
+        return 'Auto on ' .. pictures(#selectedPhotos())
+    end
+    ensureDevelop()
+    LrDevelopController.setAutoTone()
+    return 'Auto'
+end
+
+-- Plugins can't press the crop tool's Auto button, so this uses Transform's Level, which finds the horizon the
+-- same way, and crops off the empty corners.
+local function straighten()
+    local photos = selectedPhotos()
+    if not quickEditing() then
+        ensureDevelop()
+        LrDevelopController.selectTool('loupe')
+        photos = { LrApplication.activeCatalog():getTargetPhoto() }
+    end
+    changePhotos('Straighten', function()
+        for _, photo in ipairs(photos) do
+            photo:applyDevelopSettings({ EnableTransform = true, PerspectiveUpright = 3, CropConstrainToWarp = 1 }, 'Straighten')
+        end
+    end)
+    return 'Straightened ' .. pictures(#photos)
 end
 
 local ACTIONS = {
@@ -142,7 +219,7 @@ local ACTIONS = {
         if #all < 2 then error({ message = 'Select the other pictures too' }) end
         return 'Copied to ' .. pictures(copyLook(LrApplication.activeCatalog():getTargetPhoto(), all, 'Copy to selected'))
     end,
-    ['select all'] = function() LrSelection.selectAll() return 'Selected all' end,
+    ['select all'] = selectAll,
     ['select none'] = function() LrSelection.selectNone() return 'Nothing selected' end,
     ['pick'] = function() LrSelection.flagAsPick() return 'Picked' end,
     ['reject'] = function() LrSelection.flagAsReject() return 'Rejected' end,
@@ -160,11 +237,26 @@ local ACTIONS = {
         return 'Say "full picture" to go back'
     end,
     ['go to library'] = function() LrApplicationView.switchToModule('library') end,
-    ['go to develop'] = function() LrApplicationView.switchToModule('develop') end,
+    ['go to develop'] = function() Voice.quick = false LrApplicationView.switchToModule('develop') end,
     ['open crop'] = function() ensureDevelop() LrDevelopController.selectTool('crop') end,
     ['close crop'] = function() ensureDevelop() LrDevelopController.selectTool('loupe') end,
-    ['auto tone'] = function() ensureDevelop() LrDevelopController.setAutoTone() return 'Auto tone' end,
-    ['auto white balance'] = function() ensureDevelop() LrDevelopController.setAutoWhiteBalance() return 'Auto white balance' end,
+    ['quick edit'] = function()
+        LrApplicationView.showView('grid')
+        Voice.quick = true
+        return 'Quick edit: ' .. pictures(#selectedPhotos()) .. '. Say "auto", or a slider'
+    end,
+    ['auto'] = auto,
+    ['auto tone'] = auto,
+    ['straighten'] = straighten,
+    ['auto straighten'] = straighten,
+    ['auto white balance'] = function()
+        if quickEditing() then
+            Voice.pressKeys('ctrl+shift+u')
+            return 'Auto white balance on ' .. pictures(#selectedPhotos())
+        end
+        ensureDevelop() LrDevelopController.setAutoWhiteBalance()
+        return 'Auto white balance'
+    end,
     ['reset picture'] = function() ensureDevelop() LrDevelopController.resetAllDevelopAdjustments() return 'Picture reset' end,
     ['redo that'] = function()
         if not LrUndo.canRedo() then error({ message = 'Nothing to redo' }) end
@@ -178,6 +270,7 @@ local ACTIONS = {
     end,
     ['reset that'] = function()
         local s = chosenSlider()
+        ensureDevelop()
         LrDevelopController.resetToDefault(s.param)
         return describe(Voice.slider, LrDevelopController.getValue(s.param))
     end,
@@ -198,8 +291,9 @@ function Voice.act(phrase)
     local stars = phrase:match('^(%a+) stars?$') or phrase
     local side, more = phrase:match('^select (%a+) (%a+)$')
     if slider and SLIDERS[slider] then
-        ensureDevelop()
         Voice.slider = slider
+        if quickEditing() then return slider .. ' on ' .. pictures(#selectedPhotos()) .. '  (say plus or minus)' end
+        ensureDevelop()
         message = describe(slider, LrDevelopController.getValue(SLIDERS[slider].param)) .. '  (say plus or minus)'
     elseif (side == 'next' or side == 'previous') and NUMBERS[more] then
         LrSelection.extendSelection(side == 'next' and 'right' or 'left', NUMBERS[more])

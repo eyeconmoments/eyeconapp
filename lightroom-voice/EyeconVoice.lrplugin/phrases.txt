@@ -106,3 +106,7 @@ reset picture
 undo
 redo
 redo that
+quick edit
+auto
+straighten
+auto straighten

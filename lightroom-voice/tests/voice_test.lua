@@ -4,6 +4,7 @@ package.path = root .. '?.lua;' .. package.path
 
 local function photo(id, settings)
     return {
+        getRawMetadata = function() return LR.raw and 'RAW' or 'JPG' end,
         localIdentifier = id, settings = settings,
         getDevelopSettings = function(self) return self.settings end,
         applyDevelopSettings = function(self, look)
@@ -33,7 +34,7 @@ local function current() return LR.photos[LR.index].settings end
 local modules = {
     LrApplication = { activeCatalog = function() return catalog end },
     LrApplicationView = { getCurrentModuleName = function() return LR.module end, switchToModule = function(m) LR.module = m end,
-        showView = function(v) LR.view = v end, zoomIn = function() end, zoomOut = function() end },
+        showView = function(v) LR.view = v; if v == 'grid' then LR.module = 'library' end end, zoomIn = function() end, zoomOut = function() end },
     LrDevelopController = {
         getRange = function(p)
             if p == 'Temperature' and LR.raw then return 2000, 50000 end
@@ -122,6 +123,19 @@ Voice.act('select all'); assert(LR.count == 8)
 Voice.act('four'); assert(LR.index == 1 and LR.count == 8)
 reset(); LR.index = 6; Voice.act('select previous five'); assert(LR.index == 1 and LR.count == 6)
 Voice.act('red label'); assert(LR.label == 'red')
+
+-- Quick edit: every selected picture moves from where it was, without leaving the Library.
+LR.keys = nil; Voice.pressKeys = function(k) LR.keys = k end
+reset(); for _, p in ipairs(LR.photos) do p.settings = { Exposure2012 = p.localIdentifier / 10, Temperature = 5000, Tint = 3 } end
+Voice.act('select all'); Voice.act('quick edit')
+Voice.act('exposure'); assert(Voice.act('plus plus') == 'exposure +0.2 on 8 pictures')
+near(LR.photos[1].settings.Exposure2012, 0.3); near(LR.photos[8].settings.Exposure2012, 1)
+Voice.act('temperature'); Voice.act('minus'); near(LR.photos[5].settings.Temperature, 4800); near(LR.photos[5].settings.Tint, 3)
+Voice.act('auto'); assert(LR.keys == 'ctrl+u' and LR.module == 'library')
+Voice.act('straighten'); assert(LR.photos[8].settings.PerspectiveUpright == 3 and LR.module == 'library')
+LR.raw = false; Voice.act('plus'); near(LR.photos[2].settings.IncrementalTemperature, 5); LR.raw = true
+Voice.act('go to develop'); LR.keys = nil; Voice.act('auto'); assert(LR.keys == nil and LR.module == 'develop')
+reset(); Voice.act('straighten'); assert(current().PerspectiveUpright == 3 and current().CropConstrainToWarp == 1)
 
 Voice.act('undo that'); assert(LR.undone == 1)
 

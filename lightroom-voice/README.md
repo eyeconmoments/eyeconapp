@@ -1,7 +1,8 @@
 # Voice Control for Lightroom Classic (Windows)
 
 Set phrases only, recognised on the PC by Windows and by [whisper.cpp](https://github.com/ggml-org/whisper.cpp), which the
-installer downloads (about 70 MB). Free, offline, nothing leaves the PC.
+installer downloads (about 70 MB, or 1 GB on a PC with a good NVIDIA card, where a far more accurate model runs).
+What the speakers play is taken out of the microphone. Free, offline, nothing leaves the PC.
 
 **Install:** run `Install Lightroom Voice.cmd` and restart Lightroom Classic. The cloud version of Lightroom can't load plugins.
 

@@ -52,6 +52,11 @@ function Session.start(paused)
     end
     file:close()
     _G.eyeconVoiceSession = path
+    -- The helper presses what it finds in this file, then deletes it.
+    Voice.pressKeys = function(keys)
+        local request = io.open(path .. '.keys', 'wb')
+        if request then request:write(keys) request:close() end
+    end
 
     LrTasks.startAsyncTask(function()
         -- cmd removes the outermost quotes; "start" returns at once and leaves the helper running.
