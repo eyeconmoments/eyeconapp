@@ -384,7 +384,7 @@ namespace EyeconVoice
         {
             string words = heard.Words;
             if (words.Length == 0) { return; }
-            if (!sentences && DateTime.Now < answerUntil && Plain(words) != "stop listening") { Think(words); return; }
+            if (DateTime.Now < answerUntil && !Plain(words).EndsWith("stop listening")) { Request(h, words); return; }
             var commands = heard.Kind == "command" ? AllMeant(heard.Command) : AllMeant(words);
             if (commands.Count > 0)
             {
@@ -397,10 +397,26 @@ namespace EyeconVoice
                 return;
             }
             bool request = wakeWordOnly ? StartsWithWakeWord(words) : IsRequest(words) || heard.Kind == "request" || StartsWithWakeWord(words);
-            if (sentences) { if (request) { Report(h, words, false, true, true); return; } }
             // The AI can tell whether it is being spoken to, but a single stray word is nobody's request.
-            else if (request || (Words(Plain(words)).Length > 1 && Words(Plain(words)).Length <= 25)) { Think(words); return; }
+            if (request || (!wakeWordOnly && Words(Plain(words)).Length > 1 && Words(Plain(words)).Length <= 25)) { Request(h, words); return; }
             Subtitles.Show("\"" + words + "\" isn't a command", Subtitles.NotUnderstood);
+        }
+
+        // Something for the AI. In Premiere the panel does the asking.
+        static void Request(Heard h, string words)
+        {
+            if (!sentences) { Think(words); return; }
+            answerUntil = DateTime.MinValue;
+            Subtitles.Show(words + "  (on it...)", Subtitles.Hearing);
+            Print(string.Format(CultureInfo.InvariantCulture, "{{\"type\":\"sentence\",\"ageMs\":{0:0},\"text\":\"{1}\"}}",
+                Age(h), Regex.Replace(words, "[^\\w .,:=()'?%+-]+", " ")));
+        }
+
+        // How long ago it was said, so that a cut lands where the playhead was then.
+        static double Age(Heard h)
+        {
+            double age = h.Audio == null || !live ? 0 : (DateTime.Now - h.Audio.StartTime).TotalMilliseconds;
+            return age < 0 || age > 15000 ? 0 : age;
         }
 
         // The commands in what was said, in order: "exposure, plus plus", "select the first three photos. Next image."
@@ -548,13 +564,7 @@ namespace EyeconVoice
                 var plan = Editor.Think(words, screen, picture, allPhrasesAsGiven, pattern);
                 Note("ai", !plan.ForYou ? "not for me" : string.Join("; ", plan.Steps) + ". " + plan.Say + " " + plan.Question, "", clock.ElapsedMilliseconds);
                 foreach (string step in plan.Steps) { Print("{\"type\":\"step\",\"text\":\"" + step + "\"}"); }
-                if (plan.Question.Length > 0)
-                {
-                    Subtitles.Show(plan.Question, Subtitles.Hearing, 12000);
-                    answerUntil = DateTime.Now.AddSeconds(30);   // they may answer before it has finished asking
-                    Speak(plan.Question);
-                    answerUntil = DateTime.Now.AddSeconds(15);
-                }
+                if (plan.Question.Length > 0) { AskThem(plan.Question); }
                 else if (plan.ForYou) { Subtitles.Show(plan.Say.Length > 0 ? plan.Say : "Done", plan.Steps.Count > 0 ? Subtitles.Accepted : Subtitles.NotUnderstood, 5000); }
             }
             catch (Exception e)   // a request that fails mustn't take the listening down with it
@@ -562,6 +572,15 @@ namespace EyeconVoice
                 Note("aiProblem", e.GetBaseException().Message, "", clock.ElapsedMilliseconds);
                 Subtitles.Show(e is Assistant.Problem ? e.Message : "That went wrong, please say it again", Subtitles.NotUnderstood, 5000);
             }
+        }
+
+        static void AskThem(string question)
+        {
+            Subtitles.Show(question, Subtitles.Hearing, 12000);
+            var until = DateTime.Now.AddSeconds(30);
+            answerUntil = until;   // they may answer before it has finished asking
+            Speak(question);
+            if (answerUntil == until) { answerUntil = DateTime.Now.AddSeconds(15); }
         }
 
         // Asks the plugin what is on screen. If it is busy, the AI has to do without.
@@ -652,9 +671,7 @@ namespace EyeconVoice
 
         static void Report(Heard h, string text, bool command, bool sentence, bool accepted)
         {
-            // How long ago it was said, so that a cut lands where the playhead was then.
-            double age = h.Audio == null || !live ? 0 : (DateTime.Now - h.Audio.StartTime).TotalMilliseconds;
-            if (age < 0 || age > 15000) { age = 0; }
+            double age = Age(h);
             Subtitles.Show(accepted ? text : command ? text + "?  Say it again" : "Didn't catch that", accepted ? Subtitles.Accepted : Subtitles.NotUnderstood);
             if (sentence)
             {
@@ -1011,6 +1028,10 @@ namespace EyeconVoice
             while ((line = Console.In.ReadLine()) != null)
             {
                 if (line.StartsWith("KEYS ")) { Print("{\"type\":\"keys\",\"ok\":" + (Keys.Press(line.Substring(5).Trim()) ? "true" : "false") + "}"); }
+                // What the panel's AI has to say.
+                if (line.StartsWith("ASK ")) { string question = line.Substring(4); Task.Run(() => AskThem(question)); }
+                if (line.StartsWith("DONE ")) { Subtitles.Show(line.Substring(5), Subtitles.Accepted, 5000); }
+                if (line.StartsWith("SORRY ")) { Subtitles.Show(line.Substring(6), Subtitles.NotUnderstood, 5000); }
                 if (line == "SENTENCE") { SetListening(true); sentenceNext = true; }
             }
         }

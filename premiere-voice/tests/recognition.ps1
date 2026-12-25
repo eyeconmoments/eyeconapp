@@ -131,7 +131,7 @@ if (-not (Test-Path $keyFile)) {
         $summary = ($events | ForEach-Object { "$($_.type) $($_.text)".Trim() }) -join ', '
         "With answers from ${server}: $summary (open line: $([EyeconVoice.LiveEar]::Trouble))"
         if ($server -match '18999' -and [EyeconVoice.LiveEar]::Trouble) { throw 'the open line broke' }
-        if ($server -match '18999' -and $summary -ne 'heard cull these pictures, sentence') { throw 'the answers were not acted on properly' }
+        if ($server -match '18999' -and $summary -ne 'heard cull these pictures, sentence Make it a bit warmer.') { throw 'the answers were not acted on properly' }
         if ($server -match '18998' -and $summary) { throw 'something was made up with no internet' }
     }
     [EyeconVoice.Assistant]::Server = 'http://127.0.0.1:18999'

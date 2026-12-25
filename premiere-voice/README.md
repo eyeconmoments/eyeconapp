@@ -9,8 +9,8 @@ installer downloads (about 70 MB, or 1 GB on a PC with a good NVIDIA card). What
 On Google's free plan, what is sent may be used to improve its products.
 
 Requests in your own words ("move this up so I can put something at the bottom", or anything after "Premiere") are sent
-to Gemini along with nearby clip names, and come back as a list of steps from
-`panel/js/planner.js`. Anything not on that list is refused.
+to Gemini along with nearby clip names, the frame on screen and the last few things said, and come back as a list of steps from
+`panel/js/planner.js`, or as a question asked out loud. Anything not on that list is refused. Set phrases still work while it thinks.
 
 **Install:** double-click `Install Voice Editor.cmd`, restart Premiere, then open Window > Extensions > Voice Editor.
 

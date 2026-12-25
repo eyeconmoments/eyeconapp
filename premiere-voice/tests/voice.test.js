@@ -233,3 +233,68 @@ test('a slow or busy model does not hold up a request', async () => {
   await assert.rejects(planner.firstAnswer(() => later(300), 10, 50), /too slow/);
   await assert.rejects(planner.firstAnswer(() => Promise.reject(new Error('bad key')), 1000, 2000), /bad key/);
 });
+
+/* The panel itself, with stand-ins for the page, the listening helper, Premiere and Google. */
+function panel(answers) {
+  const elements = {};
+  const element = (id) => (elements[id] = elements[id] || { id, value: '', style: {}, appendChild() {}, setAttribute() {}, on: {}, addEventListener(e, f) { this.on[e] = f; } });
+  const ran = [], told = [], asked = [];
+  let timeline = 1, hear;
+  const nodeRequire = (name) => {
+    if (name === 'child_process') {
+      return { spawn: () => ({ stdout: { on: (e, f) => { hear = (m) => f(Buffer.from(JSON.stringify(m) + '\n')); } }, stderr: { on() {} }, stdin: { on() {}, end() {}, write: (t) => told.push(t.trim()) }, on() {} }) };
+    }
+    if (name === 'fs') {
+      return { readFileSync: (f) => { if (/key/.test(f)) { return 'k'; } throw new Error('none'); }, writeFileSync() {}, unlinkSync() {} };
+    }
+    if (name === 'https') {
+      return { request: (o, done) => ({ on() {}, end: (body) => {
+        asked.push(JSON.parse(body).contents[0].parts.map((p) => p.text).join('\n'));
+        const text = JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify(answers.shift()) }] } }] });
+        setTimeout(() => done({ statusCode: 200, setEncoding() {}, on: (e, f) => f(e === 'data' ? text : undefined) }), 300);
+      } }) };
+    }
+    return require(name);
+  };
+  const evalScript = (script, done) => {
+    const name = /VE\.run\("(\w+)"/.exec(script)[1];
+    ran.push(name);
+    if (name === 'moveBy') { timeline++; }
+    setTimeout(done, 1, 'ok|' + ({ position: '5', describe: 'timeline ' + timeline }[name] || ''));
+  };
+  const window = { VoiceCommands: commands, VoicePlanner: planner, __adobe_cep__: { evalScript }, addEventListener() {}, location: { pathname: '/C:/panel/index.html' } };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../panel/js/main.js'), 'utf8'), {
+    window, require: nodeRequire, setTimeout, clearTimeout, process, localStorage: { getItem: () => null, setItem() {} },
+    document: { getElementById: element, createElement: () => element(Math.random()), hasFocus: () => false }
+  });
+  elements.mic.on.click();
+  return { ran, told, asked, hear: (m) => hear({ ageMs: 0, ...m }), status: () => elements.status.textContent };
+}
+const wait = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
+const until = async (ok) => { for (let i = 0; i < 100 && !ok(); i++) { await wait(50); } assert.ok(ok()); };
+const plan = (o) => ({ for_you: true, heard: '', steps: [], say: '', question: '', ...o });
+
+test('commands are done while the AI is thinking, and it asks again if they changed the timeline', async () => {
+  const p = panel([plan({ steps: [{ do: 'mute' }] }), plan({ steps: [{ do: 'mute' }], say: 'Muted it' })]);
+  p.hear({ type: 'sentence', text: 'get rid of the sound on this one' });
+  await until(() => p.asked.length === 1);
+  p.hear({ type: 'heard', text: 'move up' });
+  await wait(100);
+  assert.ok(p.ran.includes('moveBy') && !p.ran.includes('muteClip'));
+  await until(() => p.told.includes('DONE Muted it'));
+  assert.strictEqual(p.asked.length, 2);
+  assert.match(p.asked[1], /get rid of the sound/);
+  assert.strictEqual(p.ran.filter((n) => n === 'muteClip').length, 1);
+});
+
+test('it asks out loud when unsure, remembers, and keeps quiet when not spoken to', async () => {
+  const p = panel([plan({ question: 'Which clip?' }), plan({ steps: [{ do: 'mute' }], say: 'Muted' }), plan({ for_you: false })]);
+  p.hear({ type: 'sentence', text: 'mute that one' });
+  await until(() => p.told.includes('ASK Which clip?'));
+  p.hear({ type: 'sentence', text: 'the first' });
+  await until(() => p.told.includes('DONE Muted'));
+  assert.match(p.asked[1], /mute that one[^]*You asked: Which clip\?/);
+  p.hear({ type: 'sentence', text: 'what is for dinner' });
+  await until(() => p.asked.length === 3 && p.status() === 'Listening.');
+  assert.strictEqual(p.told.length, 2);
+});
