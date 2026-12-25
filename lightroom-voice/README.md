@@ -1,8 +1,9 @@
 # Voice Control for Lightroom Classic (Windows)
 
-Set phrases are recognised on the PC by Windows and by [whisper.cpp](https://github.com/ggml-org/whisper.cpp), which the
-installer downloads (about 70 MB, or 1 GB on a PC with a good NVIDIA card, where a far more accurate model runs).
-What the speakers play is taken out of the microphone. Free, offline, nothing leaves the PC.
+**Listening:** with a Gemini key, Google hears each phrase you say while Lightroom is in front and picks from the command list.
+Without a key or internet the PC does it itself, less well, with Windows and [whisper.cpp](https://github.com/ggml-org/whisper.cpp), which the
+installer downloads (about 70 MB, or 1 GB on a PC with a good NVIDIA card). What the speakers play is taken out of the microphone.
+On Google's free plan, what is sent may be used to improve its products.
 
 **Install:** run `Install Lightroom Voice.cmd` and restart Lightroom Classic. The cloud version of Lightroom can't load plugins.
 
@@ -17,6 +18,6 @@ and `Voice.lua` does the edit. Phrases are in `phrases.txt`.
 
 **Tests:** `lua5.1 lightroom-voice/tests/voice_test.lua` from the repo root, and `premiere-voice/tests/recognition.ps1` on Windows.
 
-**With a Gemini key** (File > Plug-in Extras > Gemini key, shared with the Premiere panel): requests in your own words
-("make these a bit warmer") send the words to Google, and "cull these pictures" sends 768 pixel copies of the pictures.
+**With a Gemini key** (File > Plug-in Extras > Gemini key, shared with the Premiere panel): you can also ask in your own words
+("make these a bit warmer"), and "cull these pictures" sends 768 pixel copies of the pictures.
 Culling only sets pick and reject flags, skips pictures already flagged, and never deletes.

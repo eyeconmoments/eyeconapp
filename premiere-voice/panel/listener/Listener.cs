@@ -112,8 +112,13 @@ namespace EyeconVoice
             return letters >= 8 ? 0.1f : 0.3f;
         }
 
-        // With Whisper: at or above this Windows is trusted by itself, which is instant. Below it Whisper decides.
-        const float CertainFrom = 0.7f;
+        // At or above this Windows is trusted by itself, which is instant. Below it Whisper decides. Only used
+        // when Google can't be asked. Longer phrases are hard to hear by mistake.
+        static float CertainFrom(string text)
+        {
+            if (IsRepeat(text)) { return SureFrom(text); }
+            return Words(text).Distinct().Sum(word => word.Length) >= 8 ? 0.5f : 0.7f;
+        }
 
         static readonly string[] Numbers = ("zero one two three four five six seven eight nine ten eleven twelve thirteen " +
             "fourteen fifteen sixteen seventeen eighteen nineteen twenty").Split(' ');
@@ -160,22 +165,36 @@ namespace EyeconVoice
             { "white", "whites" }, { "black", "blacks" }, { "straight", "straighten" }, { "straight in", "straighten" }, { "order", "auto" }
         };
 
-        // The command that was meant, allowing for a letter or two misheard ("high lights", "shadow"). Null if none.
-        static string Meant(string plain)
+        // Different ways of saying the same thing, made the same: "cull those photos please", "call the images".
+        static string Tidy(string plain)
+        {
+            plain = Regex.Replace(plain, "^((ok|okay|now|right|um|uh|and|please|just|can you|could you|lets|let s) )+| (please|now|for me)$", "");
+            plain = Regex.Replace(plain, " (photo|photos|photograph|photographs|image|images|picture|pics|shots|ones)\\b", " pictures");
+            plain = Regex.Replace(plain, " (the|those|them|this|all these|all the|all of these|all of the|my)\\b", " these");
+            plain = Regex.Replace(plain, "^(call|cool|coal|cole|kill|curl|cold|color|colour|pull) (?=(these )?pictures)", "cull ");
+            return Regex.Replace(plain, "^cull pictures", "cull these pictures");
+        }
+
+        // The command that was meant, allowing for other words for it and a letter or two misheard ("high lights",
+        // "shadow"). Null if none.
+        public static string Meant(string plain)
         {
             string other;
             if (SoundsLike.TryGetValue(plain, out other) && pattern.IsMatch(other)) { return other; }
             if (pattern.IsMatch(plain)) { return plain; }
-            string joined = plain.Replace(" ", "");
+            string tidy = Tidy(plain);
+            if (pattern.IsMatch(tidy)) { return tidy; }
+            string joined = tidy.Replace(" ", "");
             string best = null;
             int bestDistance = int.MaxValue;
             bool tie = false;
             foreach (string phrase in allPhrases)
             {
-                string target = phrase.Replace(" ", "");
+                string target = Tidy(phrase).Replace(" ", "");
                 if (target.Length < 6 || Math.Abs(target.Length - joined.Length) > target.Length / 5) { continue; }
                 int distance = Distance(joined, target);
                 if (distance > target.Length / 5 || distance > bestDistance) { continue; }
+                if (distance == bestDistance && Tidy(phrase) == Tidy(best)) { continue; }   // same thing in other words
                 tie = distance == bestDistance;   // "select next five" or "select next nine"? Better to ask again.
                 best = phrase;
                 bestDistance = distance;
@@ -189,6 +208,8 @@ namespace EyeconVoice
             public float Confidence;
             public string Grammar;
             public RecognizedAudio Audio;
+            public byte[] Wav;
+            public Task<Assistant.Hearing> Google;
             public bool Forced;   // the "Say a whole sentence" button was pressed
         }
 
@@ -211,7 +232,51 @@ namespace EyeconVoice
             return string.IsNullOrEmpty(better) ? quick : better;
         }
 
+        static readonly TimeSpan Conversation = TimeSpan.FromSeconds(15);   // longer than any command
+        static DateTime googleFrom;   // rested until then, after a problem: no internet, or the free limit is used up
+
+        // Asked as soon as a phrase ends, so that quick phrases one after another don't wait for each other.
+        // Null if Google can't be asked, so the engines on this PC have to do.
+        static Assistant.Hearing AskGoogle(Heard h)
+        {
+            if (!GoogleReady || h.Audio == null || h.Forced || h.Audio.Duration > Conversation) { return null; }
+            string windows = Plain(h.Text);
+            var clock = Stopwatch.StartNew();
+            try
+            {
+                h.Wav = Wav(h.Audio);
+                var heard = Assistant.Listen(h.Wav, wakeWordOnly ? allPhrasesAsGiven : allPhrasesAsGiven.Where(p => !p.StartsWith("premiere ")).ToArray());
+                // Only to look back at. The Lightroom file is deleted when voice control closes.
+                Note("google", heard.Kind + ": " + heard.Words + (heard.Command.Length == 0 ? "" : " = " + heard.Command), windows, clock.ElapsedMilliseconds);
+                return heard;
+            }
+            catch (Exception e)   // whatever it is, the PC's own engines take over
+            {
+                googleFrom = DateTime.Now.AddSeconds(30);
+                Note("googleProblem", e.Message, windows, clock.ElapsedMilliseconds);
+                return null;
+            }
+        }
+
+        static bool GoogleReady { get { return Assistant.HasKey && DateTime.Now >= googleFrom; } }
+
+        static void Act(Heard h, Assistant.Hearing heard)
+        {
+            string command = heard.Kind == "command" ? Meant(Plain(heard.Command)) : null;
+            bool request = heard.Kind == "request" && (!wakeWordOnly || StartsWithWakeWord(heard.Words));
+            if (command != null) { Report(h, command, true, false, true); }
+            else if (request && !sentences) { WorkOut(heard.Words, h.Wav); }
+            else if (request) { Report(h, heard.Words, false, true, true); }
+            else if (heard.Words.Length > 0) { Subtitles.Show("\"" + heard.Words + "\" isn't a command", Subtitles.NotUnderstood); }
+        }
+
+        static void Note(string type, string text, string windows, long ms)
+        {
+            if (!sentences) { Print("{\"type\":\"" + type + "\",\"text\":\"" + Regex.Replace(text, "[^\\w .,:=()']+", " ") + "\",\"windows\":\"" + windows + "\",\"ms\":" + ms + "}"); }
+        }
+
         static bool sentences;
+        static bool live;                  // a microphone, not a recording
         static bool wakeWordOnly;          // the panel's "needs Premiere first" setting
         static string[] allPhrasesAsGiven;
 
@@ -223,16 +288,20 @@ namespace EyeconVoice
         }
 
         // Decides what was said and passes it on. Runs on one thread, so phrases are acted on in the order spoken.
-        static void Decide(Heard h, bool live, bool busy)
+        static void Decide(Heard h, bool busy)
         {
-            double age = h.Audio == null || !live ? 0 : (DateTime.Now - h.Audio.StartTime).TotalMilliseconds;
-            if (age < 0 || age > 15000) { age = 0; }
+            if (h.Audio != null && !h.Forced && h.Audio.Duration > Conversation) { return; }
+            var heard = h.Google.Result;
+            if (heard != null) { Act(h, heard); return; }
+
+            // No internet, or no key: what this PC makes of it.
             string text = h.Text;
             bool command = h.Grammar == "commands";
             bool sentence = !command && sentences && (h.Forced || h.Grammar == "sentence" || StartsWithWakeWord(text));
             bool accepted;
 
-            if (whisper != null && h.Audio != null && !h.Forced && !(command && h.Confidence >= (IsRepeat(text) ? SureFrom(text) : CertainFrom)))
+            bool certain = h.Audio == null || h.Forced || (command && h.Confidence >= CertainFrom(text));
+            if (!certain && whisper != null)
             {
                 var clip = h.Audio.Duration > TimeSpan.FromSeconds(10) ? h.Audio.GetRange(TimeSpan.Zero, TimeSpan.FromSeconds(10)) : h.Audio;
                 string better = Transcribe(Wav(clip), command ? text : null, busy);
@@ -271,8 +340,8 @@ namespace EyeconVoice
                         if (!sentences) { Print("{\"type\":\"other\",\"text\":\"" + plain + "\",\"windows\":\"" + Plain(h.Text) + "\"}"); }
                     }
                     sentence = !command && sentences && (StartsWithWakeWord(better) || (!wakeWordOnly && IsRequest(better)));
-                    if (!command && !sentences && IsRequest(better)) { WorkOut(better); return; }
-                    Report(h, text, command, sentence, command || sentence, age);
+                    if (!command && !sentences && IsRequest(better)) { WorkOut(better, Wav(clip)); return; }
+                    Report(h, text, command, sentence, command || sentence);
                     return;
                 }
             }
@@ -285,16 +354,16 @@ namespace EyeconVoice
                 text = Plain(text);
             }
             else { accepted = sentence || (command && h.Confidence >= SureFrom(text)); }
-            Report(h, text, command, sentence, accepted, age);
+            Report(h, text, command, sentence, accepted);
         }
 
         // Lightroom: Gemini turns a loose request into commands, which are then acted on as if they had been said.
-        static void WorkOut(string request)
+        static void WorkOut(string request, byte[] wav)
         {
             Subtitles.Show(request + "  (working it out...)", Subtitles.Hearing);
             try
             {
-                var commands = Assistant.Commands(request, allPhrasesAsGiven, pattern);
+                var commands = Assistant.Commands(request, wav, allPhrasesAsGiven, pattern);
                 Subtitles.Show(string.Join(", ", commands), Subtitles.Accepted);
                 foreach (string command in commands) { Print("{\"type\":\"heard\",\"text\":\"" + command + "\"}"); }
             }
@@ -322,9 +391,12 @@ namespace EyeconVoice
             });
         }
 
-        static void Report(Heard h, string text, bool command, bool sentence, bool accepted, double age)
+        static void Report(Heard h, string text, bool command, bool sentence, bool accepted)
         {
-            Subtitles.Show(command && !accepted ? text + "?  Say it again" : text, accepted ? Subtitles.Accepted : Subtitles.NotUnderstood);
+            // How long ago it was said, so that a cut lands where the playhead was then.
+            double age = h.Audio == null || !live ? 0 : (DateTime.Now - h.Audio.StartTime).TotalMilliseconds;
+            if (age < 0 || age > 15000) { age = 0; }
+            Subtitles.Show(accepted ? text : command ? text + "?  Say it again" : "Didn't catch that", accepted ? Subtitles.Accepted : Subtitles.NotUnderstood);
             if (sentence)
             {
                 if (h.Audio == null) { return; }
@@ -388,6 +460,7 @@ namespace EyeconVoice
             if (starting) { return; }
             if (!listening) { Subtitles.Button("\u25CB  Start listening", Subtitles.Off); }
             else if (!Front.Is(appName)) { Subtitles.Button("\u25CF  Waiting for " + app + "  \u25A0 Stop", Subtitles.Hearing); }
+            else if (!GoogleReady) { Subtitles.Button("\u25CF  Listening without Google  \u25A0 Stop", Subtitles.Accepted); }
             else { Subtitles.Button("\u25CF  Listening  \u25A0 Stop", Subtitles.Accepted); }
         }
 
@@ -425,6 +498,21 @@ namespace EyeconVoice
                         }
                     }
                 }
+                voice.SetOutputToAudioStream(sound, new SpeechAudioFormatInfo(16000, AudioBitsPerSample.Sixteen, AudioChannel.Mono));
+                sound.SetLength(0);
+                voice.Speak("cull these images");
+                voice.SetOutputToNull();
+                for (int i = 0; i < 4 && Assistant.HasKey; i++)
+                {
+                    var clock = Stopwatch.StartNew();
+                    try
+                    {
+                        var heard = Assistant.Listen(Whisper.Wave(sound.ToArray()), phrases);
+                        Console.WriteLine("Google check: heard \"{0}\", so \"{1}\", in {2} ms.", heard.Words, heard.Command, clock.ElapsedMilliseconds);
+                    }
+                    catch (Assistant.Problem e) { Console.WriteLine("Google check: {0} ({1} ms).", e.Message, clock.ElapsedMilliseconds); break; }
+                }
+                if (!Assistant.HasKey) { Console.WriteLine("Google check: no Gemini key saved yet, so only the engines on this PC are used."); }
                 if (Whisper.Trouble.Length > 0) { Console.WriteLine("Speech check: a speech engine would not start. " + Whisper.Trouble); }
             }
             for (int i = 0; i < 3; i++)
@@ -450,7 +538,7 @@ namespace EyeconVoice
             allPhrases = phrases.Where(p => !p.Contains("*")).Select(Plain).ToArray();
             allPhrasesAsGiven = phrases;
             wakeWordOnly = phrases.All(p => p.StartsWith("premiere"));
-            bool live = waveFile.Length == 0;
+            live = waveFile.Length == 0;
             var info = PickRecognizer();
             if (info == null)
             {
@@ -487,30 +575,32 @@ namespace EyeconVoice
                 engine.EndSilenceTimeout = TimeSpan.FromMilliseconds(250);
                 engine.EndSilenceTimeoutAmbiguous = TimeSpan.FromMilliseconds(sentences ? 900 : 350);
 
+                Action<Heard> add = h => { h.Google = Task.Run(() => AskGoogle(h)); queue.Add(h); };
                 Func<bool> ignore = () => live && (!listening || !Front.Is(app));
                 var known = phrases.SelectMany(p => p.Split('*')[0].Split('|')).ToArray();
                 engine.SpeechHypothesized += (s, e) =>
                 {
+                    if (!ignore()) { Assistant.GetReady(); }
                     // Early guesses at free speech are mostly wrong, so only show ones on the way to a command.
                     if (!ignore()) { Subtitles.Show(known.Any(k => k.StartsWith(Words(e.Result.Text)[0])) ? e.Result.Text : "...", Subtitles.Hearing); }
                 };
                 engine.SpeechRecognized += (s, e) =>
                 {
                     if (ignore()) { return; }
-                    queue.Add(new Heard { Text = e.Result.Text, Confidence = e.Result.Confidence, Grammar = e.Result.Grammar.Name,
+                    add(new Heard { Text = e.Result.Text, Confidence = e.Result.Confidence, Grammar = e.Result.Grammar.Name,
                         Audio = e.Result.Audio, Forced = sentenceNext });
                     sentenceNext = false;
                 };
                 engine.SpeechRecognitionRejected += (s, e) =>
                 {
-                    // Windows made nothing of it; Whisper may.
-                    if (whisper != null && !ignore() && e.Result != null && e.Result.Audio != null)
+                    // Windows made nothing of it; the others may.
+                    if ((whisper != null || Assistant.HasKey) && !ignore() && e.Result != null && e.Result.Audio != null)
                     {
-                        queue.Add(new Heard { Text = "", Grammar = "none", Audio = e.Result.Audio });
+                        add(new Heard { Text = "", Grammar = "none", Audio = e.Result.Audio });
                     }
                 };
                 engine.RecognizeCompleted += (s, e) => engineIdle.Set();
-                var worker = new Thread(() => { foreach (var h in queue.GetConsumingEnumerable()) { Decide(h, live, queue.Count > 0); } });
+                var worker = new Thread(() => { foreach (var h in queue.GetConsumingEnumerable()) { Decide(h, queue.Count > 0); } });
                 worker.IsBackground = true;
                 worker.Start();
 

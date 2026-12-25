@@ -114,5 +114,8 @@ cull these pictures
 cull these
 cull the pictures
 cull these photos
+cull these images
+cull the images
+cull the photos
 start culling
 stop culling

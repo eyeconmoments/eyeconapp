@@ -1,6 +1,6 @@
 /*
- * Voice Editor panel. A small Windows helper (listener/listen.ps1) does the listening with the speech
- * recognition built into Windows, so set phrases never leave this PC. Whole sentences are sent
+ * Voice Editor panel. A small Windows helper (listener/listen.ps1) does the listening: Google's Gemini
+ * hears each phrase, or engines on this PC without a key or internet. Whole sentences are sent
  * to Gemini to be understood (planner.js). This file runs the resulting edits.
  */
 (function () {
