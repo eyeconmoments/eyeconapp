@@ -304,6 +304,11 @@ function Voice.act(phrase)
     elseif (side == 'next' or side == 'previous') and NUMBERS[more] then
         LrSelection.extendSelection(side == 'next' and 'right' or 'left', NUMBERS[more])
         message = 'Selected the ' .. side .. ' ' .. more
+    elseif side == 'first' and NUMBERS[more] then
+        LrSelection.selectFirstPhoto()
+        LrTasks.sleep(0.1)
+        LrSelection.extendSelection('right', NUMBERS[more] - 1)
+        message = 'Selected the first ' .. more
     elseif stars and NUMBERS[stars] and NUMBERS[stars] <= 5 then
         LrSelection.setRating(NUMBERS[stars])
         message = NUMBERS[stars] == 0 and 'No stars' or string.rep('\226\152\133', NUMBERS[stars])   -- that many stars

@@ -4,7 +4,12 @@ package.path = root .. '?.lua;' .. package.path
 
 local function photo(id, settings)
     return {
-        getRawMetadata = function() return LR.raw and 'RAW' or 'JPG' end,
+        getRawMetadata = function(self, k)
+            if k == 'fileFormat' then return LR.raw and 'RAW' or 'JPG' end
+            return k == 'rating' and self.stars or k == 'pickStatus' and (self.flag or 0) or nil
+        end,
+        getFormattedMetadata = function() return id .. '.jpg' end,
+        requestJpegThumbnail = function(_, _, _, fn) fn('jpeg' .. id) return {} end,
         localIdentifier = id, settings = settings,
         getDevelopSettings = function(self) return self.settings end,
         applyDevelopSettings = function(self, look)
@@ -23,6 +28,7 @@ end
 reset()
 local catalog = {
     getTargetPhoto = function() return LR.photos[LR.index] end,
+    setSelectedPhotos = function(_, _, list) LR.chosen = list end,
     getTargetPhotos = function()
         local out = {}
         for i = LR.index, LR.index + LR.count - 1 do out[#out + 1] = LR.photos[i] end
@@ -49,6 +55,7 @@ local modules = {
         resetAllDevelopAdjustments = function() end,
     },
     LrSelection = {
+        selectFirstPhoto = function() LR.index, LR.count = 1, 1 end,
         nextPhoto = function() LR.index, LR.count = LR.index + 1, 1 end,
         previousPhoto = function() LR.index, LR.count = LR.index - 1, 1 end,
         setRating = function(n) LR.photos[LR.index].stars = n end,
@@ -178,7 +185,7 @@ LR.whileWaiting = nil; LR.cull = { LR.cull[1] }; Cull.start = function() return 
 -- Everything the helper listens for does something, except "stop listening", which Session handles.
 for line in io.lines(root .. 'phrases.txt') do
     if line:find('^up') then line = 'up down plus minus' elseif line:find('%*') then line = 'next next previous' end
-    if line ~= 'stop listening' and not line:find('cull') then
+    if line ~= 'stop listening' and line ~= 'stop editing' and not line:find('cull') then
         reset(); LR.index = 2; Voice.currentPhoto = LR.photos[2]; Voice.lastPhoto = LR.photos[1]; Voice.slider = 'tint'
         if line == 'copy to selected' then LR.count = 2 end
         local good, why = pcall(Voice.act, line)
@@ -188,6 +195,42 @@ for line in io.lines(root .. 'phrases.txt') do
     end
 end
 assert(Voice.act('something else') == nil)
+
+-- The AI editor. It is told what is on screen, and its steps change only what they say.
+local Editor = require 'Editor'
+Editor.requestFile = os.tmpname()
+local function read(name) local f = assert(io.open(Editor.requestFile .. name, 'rb')); local t = f:read('*a'); f:close(); return t end
+reset(); LR.module = 'library'; LR.index, LR.count = 2, 3; current().Exposure2012 = 0.5
+Editor.look()
+local seen = read('.look.txt')
+assert(seen:find('Pictures selected: 3', 1, true) and seen:find('Exposure 0.5 (-5 to 5)', 1, true) and seen:find('\nend$'), seen)
+assert(read('.look.jpg') == 'jpeg2')
+os.remove(Editor.requestFile .. '.look.txt'); os.remove(Editor.requestFile .. '.look.jpg')
+assert(Editor.run('adjust selected Exposure+0.3 Contrast=-20 SaturationAdjustmentGreen-15 Temperature+400') == 'Edited 3 pictures')
+near(LR.photos[2].settings.Exposure2012, 0.8); near(LR.photos[3].settings.Exposure, 0.3); near(LR.photos[4].settings.Contrast, -20)
+near(LR.photos[3].settings.SaturationAdjustmentGreen, -15); near(LR.photos[3].settings.Temperature, 5400); near(LR.photos[5].settings.Exposure, 0)
+Editor.run('adjust current ConvertToGrayscale=1 Exposure=99'); assert(LR.photos[2].settings.ConvertToGrayscale == true)
+near(LR.photos[2].settings.Exposure2012, 5); assert(LR.photos[3].settings.ConvertToGrayscale == nil)
+for _, bad in ipairs({ 'adjust current CropLeft=1', 'adjust current', 'adjust current nothing', 'delete all', 'select everything 0' }) do
+    assert(not pcall(Editor.run, bad), bad)
+end
+LR.photos[3].stars, LR.photos[6].stars = 4, 5
+assert(Editor.run('select rated 4') == 'Selected 2 pictures' and LR.chosen[2] == LR.photos[6])
+assert(not pcall(Editor.run, 'select picked 0'))
+Editor.run('go_to 5'); assert(LR.index == 5)
+Voice.act('select first three'); assert(LR.index == 1 and LR.count == 3)
+reset(); LR.count = 3
+local asked = {}
+LR.whileWaiting = function()
+    local f = io.open(Editor.requestFile .. '.each', 'rb')
+    if not f then return end
+    asked[#asked + 1] = f:read('*a'); f:close(); os.remove(Editor.requestFile .. '.each')
+    if #asked == 3 then Editor.reply(nil, 'The limit is used up') else Editor.reply('Exposure=' .. #asked, nil) end
+end
+Editor.run('edit_each make them warm'); LR.whileWaiting = nil
+near(LR.photos[1].settings.Exposure, 1); near(LR.photos[2].settings.Exposure, 2); near(LR.photos[3].settings.Exposure, 0)
+assert(asked[2]:find('^make them warm\nExposure=1\n') and LR.shown == 'The limit is used up. Edited 2 pictures', LR.shown)
+assert(not Editor.running)
 
 -- Reading the helper's file: only whole lines, each once.
 local Session = require 'Session'

@@ -4,7 +4,11 @@ const http = require('http');
 const crypto = require('crypto');
 
 // Each connection starts from the top. The steady hum of the timing check is always the first one.
-const LIVE = ['Cull these images.', 'Zebra crossing.', ''];
+const LIVE = ['Cull these images.', 'Make it a bit warmer.', ''];
+const PLAN = {
+  for_you: true, question: '', say: 'Warmed it up',
+  steps: [{ do: 'adjust', on: 'current', settings: [{ name: 'Temperature', how: 'change', value: 300 }, { name: 'Exposure', how: 'set', value: -0.25 }] }],
+};
 const CLOSER = { words: 'Make it all a bit warmer', kind: 'request', command: '' };
 
 const server = http.createServer((request, response) => {
@@ -12,7 +16,7 @@ const server = http.createServer((request, response) => {
   request.on('data', (d) => { asked += d; });
   request.on('end', () => {
     if (request.url.includes('gemini-3.8-flash')) { response.statusCode = 503; response.end('{}'); return; }   // busy
-    const answer = asked.includes('Lightroom') ? { commands: ['temperature'], say: '' } : CLOSER;
+    const answer = asked.includes('photo editor') ? PLAN : CLOSER;
     response.end(request.method === 'GET' ? '{}' : JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify(answer) }] } }] }));
   });
 });

@@ -61,7 +61,7 @@ if ($mistaken.Count -gt 0) { throw 'ordinary talking set off commands' }
 
 # Looser requests: which talk counts as one, and only commands we know can come back.
 $listenerDir = Join-Path $root 'panel/listener'
-Add-Type -Path ('Listener.cs', 'Subtitles.cs', 'Whisper.cs', 'ClearMic.cs', 'Assistant.cs', 'LiveEar.cs' | ForEach-Object { Join-Path $listenerDir $_ }) -ReferencedAssemblies System.Speech, System.Core, System.Windows.Forms, System.Drawing, System.Net.Http, System.Web.Extensions
+Add-Type -Path ('Listener.cs', 'Subtitles.cs', 'Whisper.cs', 'ClearMic.cs', 'Assistant.cs', 'LiveEar.cs', 'Editor.cs' | ForEach-Object { Join-Path $listenerDir $_ }) -ReferencedAssemblies System.Speech, System.Core, System.Windows.Forms, System.Drawing, System.Net.Http, System.Web.Extensions
 foreach ($t in 'Move this video up so I can put something at the bottom of it.', 'Can you make these a bit warmer?', 'So, um, get rid of the blurry ones', "I'd like to brighten all of them please") {
     if (-not [EyeconVoice.Listener]::IsRequest($t)) { throw "not seen as a request: $t" }
 }
@@ -69,11 +69,15 @@ foreach ($t in 'So today I want to talk about our wedding packages', 'You can bo
     if ([EyeconVoice.Listener]::IsRequest($t)) { throw "wrongly seen as a request: $t" }
 }
 $allowed = [regex]'^(quick edit|temperature|(plus)( plus)*|stop listening)$'
-$got = [EyeconVoice.Assistant]::ReadCommands('{"commands":["Quick edit","temperature","plus plus"],"say":""}', $allowed) -join ','
-if ($got -ne 'quick edit,temperature,plus plus') { throw "commands read wrongly: $got" }
-foreach ($bad in '{"commands":["quick edit","format disk"]}', '{"commands":["stop listening"]}', '{"commands":[],"say":"Cannot"}', 'nonsense', '{}') {
+# The AI editor's answers become steps for the plugin, and anything odd is refused.
+$plan = [EyeconVoice.Editor]::ReadPlan('{"for_you":true,"say":"Done","question":"","steps":[{"do":"command","command":"Quick edit"},{"do":"adjust","on":"selected","settings":[{"name":"Exposure","how":"change","value":-0.3},{"name":"Contrast","how":"set","value":12}]},{"do":"select","which":"rated","count":4},{"do":"edit_each","goal":"warm \"glow\""}]}', $allowed)
+$got = $plan.Steps -join ' | '
+if ($got -ne 'command quick edit | adjust selected Exposure-0.3 Contrast=12 | select rated 4 | edit_each warm glow') { throw "steps read wrongly: $got" }
+if ([EyeconVoice.Editor]::ReadPlan('{"for_you":true,"steps":[],"say":"","question":"Which one?"}', $allowed).Question -ne 'Which one?') { throw 'the question was lost' }
+if ([EyeconVoice.Editor]::ReadPlan('{"for_you":false,"steps":[{"do":"go_to","count":2}]}', $allowed).Steps.Count) { throw 'acted on talk that was not for it' }
+foreach ($bad in '{"steps":[{"do":"command","command":"format disk"}]}', '{"steps":[{"do":"command","command":"stop listening"}]}', '{"steps":[{"do":"adjust","on":"current","settings":[{"name":"x\";","how":"set","value":1}]}]}', '{"steps":[{"do":"delete"}]}', '{"steps":[]}', 'nonsense') {
     $refused = $false
-    try { [EyeconVoice.Assistant]::ReadCommands($bad, $allowed) | Out-Null } catch { $refused = $_.Exception.InnerException -is [EyeconVoice.Assistant+Problem] }
+    try { [EyeconVoice.Editor]::ReadPlan($bad, $allowed) | Out-Null } catch { $refused = $_.Exception.InnerException -is [EyeconVoice.Assistant+Problem] }
     if (-not $refused) { throw "should have been refused: $bad" }
 }
 $verdicts = [EyeconVoice.Assistant]::ReadVerdicts('{"pictures":[{"number":3,"verdict":"reject"},{"number":1,"verdict":"pick"}]}', 4) -join ' '
@@ -87,7 +91,7 @@ if (-not (Test-Path $keyFile)) {
     Add-Type -AssemblyName System.Drawing
     $b = New-Object Drawing.Bitmap 8, 8; $b.Save($dot, [Drawing.Imaging.ImageFormat]::Jpeg); $b.Dispose()
     $noise = [byte[]](,0 * 3200)
-    foreach ($call in { [EyeconVoice.Assistant]::Listen($noise, @('temperature')) }, { [EyeconVoice.Assistant]::Cull(@($dot)) }, { [EyeconVoice.Assistant]::Commands('make it warmer', $noise, @('temperature'), $allowed) }) {
+    foreach ($call in { [EyeconVoice.Assistant]::Listen($noise, @('temperature')) }, { [EyeconVoice.Assistant]::Cull(@($dot)) }, { [EyeconVoice.Editor]::Think('make it warmer', 'Screen: develop', $null, @('temperature'), $allowed) }) {
         try { & $call; throw 'a made-up key was accepted' } catch { "Gemini with a made-up key: $($_.Exception.InnerException.Message)"; if ("$($_.Exception.InnerException.Message)" -notmatch 'accept the key') { throw } }
     }
     # A stand-in for Google, to see what is done with its answers.
@@ -107,6 +111,16 @@ if (-not (Test-Path $keyFile)) {
     "$printed"
     # Google's answers must not slip to the next phrase, even after one was acted on early.
     if (([regex]::Matches("$printed", 'heard "Cull these images\.?" in') | Measure-Object).Count -ne 8) { throw 'phrases sent while speaking were not heard properly' }
+    [EyeconVoice.Assistant]::Server = 'http://127.0.0.1:18999'
+    # The same three phrases in Lightroom: a command, a request for the AI, and nothing.
+    [EyeconVoice.LiveEar]::Server = 'ws://127.0.0.1:18999'
+    $file = Join-Path $tmp 'lightroom.txt'
+    [IO.File]::WriteAllText($file, '')
+    [EyeconVoice.Listener]::Run($list, $wav, $file, 'none', $false) | Out-Null
+    $events = @([IO.File]::ReadAllLines($file) | ForEach-Object { $_ | ConvertFrom-Json })
+    $summary = ($events | Where-Object { $_.type -in 'heard', 'look', 'step' } | ForEach-Object { "$($_.type) $($_.text)".Trim() }) -join ', '
+    "Lightroom: $summary"
+    if ($summary -ne 'heard cull these pictures, look, step adjust current Temperature+300 Exposure=-0.25') { throw "the AI editor did not get through: $([IO.File]::ReadAllText($file))" }
     foreach ($server in '127.0.0.1:18999', '127.0.0.1:18998') {
         $said = New-Object IO.StringWriter
         [EyeconVoice.Assistant]::Server = "http://$server"
@@ -117,16 +131,23 @@ if (-not (Test-Path $keyFile)) {
         $summary = ($events | ForEach-Object { "$($_.type) $($_.text)".Trim() }) -join ', '
         "With answers from ${server}: $summary (open line: $([EyeconVoice.LiveEar]::Trouble))"
         if ($server -match '18999' -and [EyeconVoice.LiveEar]::Trouble) { throw 'the open line broke' }
-        if ($server -match '18999' -and $summary -ne 'heard cull these pictures, sentence') { throw 'the answers were not acted on properly' }
+        if ($server -match '18999' -and $summary -ne 'heard cull these pictures, sentence Make it a bit warmer.') { throw 'the answers were not acted on properly' }
         if ($server -match '18998' -and $summary) { throw 'something was made up with no internet' }
     }
     [EyeconVoice.Assistant]::Server = 'http://127.0.0.1:18999'
     $clock = [Diagnostics.Stopwatch]::StartNew()
-    $got = [EyeconVoice.Assistant]::Commands('make it warmer', $noise, @('temperature'), $allowed) -join ','
+    $got = [EyeconVoice.Editor]::Think('make it warmer', 'Screen: develop', $null, @('temperature'), $allowed).Steps -join ','
     "With the better model busy: $got after $($clock.ElapsedMilliseconds) ms"
-    if ($got -ne 'temperature' -or $clock.ElapsedMilliseconds -gt 3000) { throw 'the other model did not step in' }
+    if ($got -ne 'adjust current Temperature+300 Exposure=-0.25' -or $clock.ElapsedMilliseconds -gt 3000) { throw 'the other model did not step in' }
     $standIn | Stop-Process
     Remove-Item $keyFile
+    [EyeconVoice.Listener]::Run([string[]]('next|previous*10', 'select first three', 'select next ten', 'exposure', 'plus|minus*10', 'cull these pictures'), $wav, '', 'none', $false) | Out-Null
+    foreach ($pair in ('Next image.', 'next'), ('Select the first three photos. Next image.', 'select first three,next'), ('Sorry, select the first three photos.', 'select first three'),
+        ('Exposure plus plus', 'exposure,plus plus'), ('exposure, minus and next', 'exposure,minus,next'), ('Select the next 10 images', 'select next ten'), ('Next to me', ''), ('Make it warmer', '')) {
+        $meant = [EyeconVoice.Listener]::AllMeant($pair[0]) -join ','
+        if ($meant -ne $pair[1]) { throw "'$($pair[0])' was taken for '$meant'" }
+    }
+    [EyeconVoice.Listener]::Run($list, $wav, '', 'none', $false) | Out-Null
     foreach ($pair in ('cull these images', 'cull these pictures'), ('call the photos please', 'cull these pictures'), ('can you cull those pictures', 'cull these pictures'), ('high light', 'highlights'), ('up up', 'up up'), ('select next fine', ''), ('call them back', '')) {
         $meant = [string][EyeconVoice.Listener]::Meant($pair[0])
         if ($meant -ne $pair[1]) { throw "'$($pair[0])' was taken for '$meant'" }

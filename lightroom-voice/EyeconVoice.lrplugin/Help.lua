@@ -1,12 +1,15 @@
 local LrDialogs = import 'LrDialogs'
 LrDialogs.message('Things you can say', table.concat({
+    'Just talk to it: "make this warmer and bring back the sky", "a bit less", "make them all black and white", "select the ones with four stars". It sees the picture, remembers what you said, and asks if it is not sure',
+    '"Edit these pictures": it looks at each selected picture and edits it by itself. "Stop editing" stops it',
+    'These are quicker, because they need no thinking:',
     '"Exposure" (or temperature, tint, contrast, highlights, shadows, whites, blacks, texture, clarity, dehaze, vibrance, saturation, sharpening)',
     '"Plus, plus" or "minus" ("up" and "down" work too): moves that slider one step for each word. It stays on that slider when you change picture',
     '"Reset that": puts that slider back',
     '"Next, next, next" and "previous": change picture',
     '"Five" or "five star" (one to five): rates the picture and goes to the next one. "No stars" clears it and stays',
     '"Same again": gives this picture the look of the last picture you were on',
-    '"Select all", "select none", "select next ten" or "select previous ten" (one to ten, fifteen, twenty, thirty, fifty)',
+    '"Select all", "select none", "select first three", "select next ten" or "select previous ten" (one to ten, fifteen, twenty, thirty, fifty)',
     '"Batch edit": gives every selected picture the look of the last picture you were on',
     '"Copy to selected": gives the other selected pictures the look of this one',
     '"Pick", "reject", "remove flag", "red label" (or yellow, green, blue, purple), "no label"',
@@ -15,6 +18,5 @@ LrDialogs.message('Things you can say', table.concat({
     '"Straighten": levels the picture and stays on the colour page',
     '"Open crop", "close crop", "auto tone", "auto white balance", "reset picture", "undo", "redo"',
     '"Cull these pictures": Gemini flags the best as picks and the bad ones as rejects. It does the selected pictures, or all of them if only one is selected. Nothing is deleted. "Stop culling" stops it',
-    'Or just ask: "make these a bit warmer", "can you brighten all of them". This and culling need a Gemini key (File > Plug-in Extras > Gemini key)',
     '"Stop listening", or click the floating button. Click it again to start',
 }, '\n\n'), 'info')

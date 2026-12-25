@@ -89,6 +89,7 @@
    * Where the playhead was when you started speaking. If the video is playing it has moved on since,
    * so measure how fast it is moving and wind back by how long ago you started.
    */
+  var lastHead = -1;   // where it was a moment ago
   function playheadWhenSpoken(startedAt) {
     var TICKS_PER_MS = 254016000;
     var t1, p1;
@@ -97,6 +98,7 @@
       t1 = Date.now();
       return new Promise(function (r) { setTimeout(r, 150); });
     }).then(function () { return premiere('position', []); }).then(function (p2) {
+      lastHead = Number(p2);
       var speed = Math.round((Number(p2) - p1) / ((Date.now() - t1) * TICKS_PER_MS));
       return speed === 0 ? p1 : Math.max(0, p1 - speed * (t1 - startedAt) * TICKS_PER_MS);
     });
@@ -118,10 +120,25 @@
     });
   }
 
-  function askGemini(wavBase64, timeline) {
+  function askGemini(said, timeline, picture) {
     var key = readKey();
     if (!key) { return Promise.reject(new Error('Paste your Gemini key in the panel first.')); }
-    return planner.firstAnswer(function (model) { return ask(planner.request(model, wavBase64, timeline, amount()), key); }, 2500, 10000);
+    var before = history.filter(function (h) { return Date.now() - h.at < 600000; }).map(function (h) { return h.text; }).join('\n');
+    return planner.firstAnswer(function (model) {
+      return ask(planner.request(model, said, timeline, picture, before, amount()), key);
+    }, 2500, 10000);
+  }
+
+  // So that "a bit more" means something.
+  var history = [];
+  function remember(text) {
+    history.push({ at: Date.now(), text: text });
+    history = history.slice(-8);
+  }
+
+  // Shown over Premiere, or asked out loud, by the helper.
+  function tell(how, text) {
+    if (helper) { helper.stdin.write(how + ' ' + text.replace(/\s+/g, ' ') + '\n'); }
   }
 
   function ask(call, key) {
@@ -167,19 +184,80 @@
     });
   }
 
-  function sentence(wavBase64, startedAt) {
-    queue = queue.then(function () {
-      status('Working that out…');
-      return playheadWhenSpoken(startedAt)
-        .then(function (at) { return premiere('describe', [at]); })
-        .then(function (timeline) { return askGemini(wavBase64, timeline); })
-        .then(function (plan) {
-          status('“' + plan.heard + '”: ' + plan.say);
-          return Promise.resolve().then(function () { return runSteps(plan); }).then(function () {
-            status('Done. “' + plan.heard + '”: ' + plan.say);
-          }, function (e) { throw new Error('“' + plan.heard + '”: ' + e.message); });
+  /* The frame on screen as a jpeg in base64, or '' if Premiere won't give one: the AI can do without. */
+  function frameOnScreen() {
+    var fs = nodeRequire('fs');
+    var file = nodeRequire('path').join(nodeRequire('os').tmpdir(), 'eyecon-voice-frame.jpg');
+    var names = [file, file + '.jpg'];   // some versions add their own ending
+    function clear() { names.forEach(function (n) { try { fs.unlinkSync(n); } catch (e) { /* not there */ } }); }
+    function read(tries) {
+      for (var i = 0; i < names.length; i++) {
+        try {
+          var jpeg = fs.readFileSync(names[i]);
+          var n = jpeg.length;
+          if (n > 4 && n < 4000000 && jpeg[n - 2] === 0xFF && jpeg[n - 1] === 0xD9) { return jpeg.toString('base64'); }   // all written
+        } catch (e) { /* not there yet */ }
+      }
+      if (!tries) { return ''; }
+      return new Promise(function (r) { setTimeout(r, 100); }).then(function () { return read(tries - 1); });
+    }
+    clear();
+    return premiere('frame', [file.replace(/\\/g, '/')]).then(function () { return read(8); }).catch(function () { return ''; })
+      .then(function (jpeg) { clear(); return jpeg; });
+  }
+
+  /*
+   * Works out a request without holding up the commands said meanwhile. If one of those changed the timeline, the
+   * answer no longer fits, so it is asked again.
+   */
+  function workOut(said, at, picture, tries) {
+    var seen;
+    return inTurn(function () { return premiere('describe', [at]); }).then(function (timeline) {
+      seen = timeline;
+      return askGemini(said, timeline, picture);
+    }).then(function (plan) {
+      if (!plan.forYou) { status('Listening.'); return; }
+      var heard = '“' + (said.text || plan.heard) + '”: ';
+      if (plan.question) {
+        remember('They said: ' + (said.text || plan.heard) + '\nYou asked: ' + plan.question);
+        status(heard + plan.question);
+        tell('ASK', plan.question);
+        return;
+      }
+      return inTurn(function () {
+        return premiere('describe', [at]).then(function (now) {
+          if (now !== seen) { return false; }
+          return Promise.resolve().then(function () { return runSteps(plan); }).then(function () { return true; });
         });
-    }).catch(function (e) { status(e.message, true); });
+      }).then(function (done) {
+        if (!done) {
+          if (!tries) { throw new Error('The timeline changed while I was working that out. Please say it again.'); }
+          return workOut(said, at, picture, tries - 1);
+        }
+        remember('They said: ' + (said.text || plan.heard) + '\nYou did: ' + JSON.stringify(plan.steps) + '\nYou said: ' + plan.say);
+        status('Done. ' + heard + plan.say);
+        tell('DONE', plan.say || 'Done');
+      }, function (e) {
+        remember('They said: ' + (said.text || plan.heard) + '\nIt went wrong: ' + e.message);
+        throw new Error(heard + e.message);
+      });
+    });
+  }
+
+  var thinking = Promise.resolve();
+  function sentence(said, startedAt) {
+    // Both as they are now, even if an earlier request is still being worked out.
+    var now = playheadWhenSpoken(startedAt).then(function (at) {
+      return (at === lastHead ? frameOnScreen() : Promise.resolve('')).then(function (picture) { return { at: at, picture: picture }; });
+    });
+    now.catch(function () { /* reported below */ });
+    thinking = thinking.then(function () {
+      status('Working that out…');
+      return now;
+    }).then(function (n) { return workOut(said, n.at, n.picture, 2); }).catch(function (e) {
+      status(e.message, true);
+      tell('SORRY', e.message);
+    });
   }
 
   function act(hit, startedAt) {
@@ -201,10 +279,15 @@
 
   // One edit at a time, in the order they were said.
   var queue = Promise.resolve();
+  function inTurn(work) {
+    var result = queue.then(work);
+    queue = result.catch(function () { /* whoever asked for it reports it */ });
+    return result;
+  }
   function heard(text, startedAt) {
     var hit = commands.resolve(text, amount());
     if (!hit) { return; }
-    queue = queue.then(function () { return act(hit, startedAt); }).catch(function (e) {
+    inTurn(function () { return act(hit, startedAt); }).then(function () { remember('They used the command "' + hit.phrase + '"'); }).catch(function (e) {
       status('“' + hit.phrase + '”: ' + e.message, true);
     });
   }
@@ -216,7 +299,7 @@
     if (m.type === 'ready') { status('Listening. Click your timeline, then speak.'); }
     else if (m.type === 'level') { $('bar').style.width = Math.min(100, m.value) + '%'; }
     else if (m.type === 'heard') { heard(m.text, Date.now() - m.ageMs); }
-    else if (m.type === 'sentence') { sentence(m.audio, Date.now() - m.ageMs); }
+    else if (m.type === 'sentence') { sentence(m, Date.now() - m.ageMs); }
     else if (m.type === 'keys') { if (keysDone) { keysDone(m.ok); } }
     else if (m.type === 'error') { status(m.message, true); }
   }

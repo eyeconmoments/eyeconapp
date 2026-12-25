@@ -5,6 +5,7 @@ local LrFileUtils = import 'LrFileUtils'
 local LrPathUtils = import 'LrPathUtils'
 local LrTasks = import 'LrTasks'
 local Cull = require 'Cull'
+local Editor = require 'Editor'
 local Voice = require 'Voice'
 
 local Session = {}
@@ -18,10 +19,15 @@ local function handle(line)
     end
     local verdicts, trouble = line:match('"type":"culled","verdicts":"([^"]*)"'), line:match('"type":"cullProblem","message":"([^"]*)"')
     if verdicts or trouble then Cull.reply(verdicts, trouble) return end
-    local phrase = line:match('"type":"heard","text":"([^"]*)"')
+    local changes, stuck = line:match('"type":"each","text":"([^"]*)"'), line:match('"type":"eachProblem","message":"([^"]*)"')
+    if changes or stuck then Editor.reply(changes, stuck) return end
+    local act, phrase = Voice.act, line:match('"type":"heard","text":"([^"]*)"')
+    if line:find('"type":"look"', 1, true) then act, phrase = Editor.look, ''
+    elseif line:find('"type":"step"', 1, true) then act, phrase = Editor.run, line:match('"text":"([^"]*)"') end
     if not phrase then return end
+    if phrase == 'stop editing' then act = Editor.stop end
     -- LrTasks.pcall, because plain pcall can't be used around calls that wait for Lightroom.
-    local ok, result = LrTasks.pcall(Voice.act, phrase)
+    local ok, result = LrTasks.pcall(act, phrase)
     if ok then
         if result then LrDialogs.showBezel(result, 1) end
     else
@@ -56,6 +62,7 @@ function Session.start(paused)
     file:close()
     _G.eyeconVoiceSession = path
     Cull.requestFile = path .. '.cull'
+    Editor.requestFile = path
     -- The helper presses what it finds in this file, then deletes it.
     Voice.pressKeys = function(keys)
         local request = io.open(path .. '.keys', 'wb')

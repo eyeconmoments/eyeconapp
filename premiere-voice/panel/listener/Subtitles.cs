@@ -38,7 +38,7 @@ namespace EyeconVoice
                 MakeDraggable();
                 var hide = new System.Windows.Forms.Timer { Interval = CaptionMs };
                 hide.Tick += (s, e) => { hide.Stop(); caption.Hide(); };
-                caption.Refreshed = () => { hide.Stop(); hide.Start(); };
+                caption.Refreshed = ms => { hide.Stop(); hide.Interval = ms; hide.Start(); };
                 ready.Set();
                 Application.Run();
             });
@@ -58,7 +58,9 @@ namespace EyeconVoice
             }));
         }
 
-        public static void Show(string text, Color color)
+        public static void Show(string text, Color color) { Show(text, color, CaptionMs); }
+
+        public static void Show(string text, Color color, int ms)
         {
             if (caption == null || string.IsNullOrEmpty(text)) { return; }
             if (text.Length > MaxLength) { text = "..." + text.Substring(text.Length - MaxLength); }
@@ -70,7 +72,7 @@ namespace EyeconVoice
                 int y = button.Top - size.Height - 6;
                 if (y < area.Top) { y = button.Bottom + 6; }   // button dragged to the top: caption goes under it
                 caption.PutAt(new Point(x, y), size);
-                caption.Refreshed();
+                caption.Refreshed(ms);
             }));
         }
 
@@ -129,7 +131,7 @@ namespace EyeconVoice
             [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int width, int height, uint flags);
 
             public readonly Label Face = new Label();
-            public Action Refreshed;
+            public Action<int> Refreshed;
             readonly bool clickThrough;
 
             public Floating(float fontSize, bool clickThrough)

@@ -268,6 +268,13 @@ VE.commands = {
             ',"clips_shown":' + parts.length + ',"clips_nearby":' + near.length + ',"clips":[' + parts.join(',') + ']}';
     },
 
+    /* Saves the frame at the playhead as a jpeg. */
+    frame: function (path) {
+        var q = qe.project.getActiveSequence();
+        q.exportFrameJPEG(q.CTI.timecode, path);
+        return '';
+    },
+
     /* Everything between begin and finish is undone together. */
     begin: function () {
         VE.sentenceStart = VE.undoIndex();
