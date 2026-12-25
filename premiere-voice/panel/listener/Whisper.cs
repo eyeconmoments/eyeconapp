@@ -29,11 +29,9 @@ namespace EyeconVoice
         readonly string address;
         readonly string prompt;
 
-        // Null if the engine isn't installed or won't start; Windows' own recognition is used alone then.
-        public static Whisper Start(string prompt)
-        {
-            return Start("whisper-gpu", prompt, true) ?? Start("whisper", prompt, false);
-        }
+        // Null if the engine isn't installed or won't start.
+        public static Whisper Quick(string prompt) { return Start("whisper", prompt, false); }
+        public static Whisper Careful(string prompt) { return Start("whisper-gpu", prompt, true); }
 
         static Whisper Start(string folder, string prompt, bool graphicsCard)
         {
@@ -65,10 +63,12 @@ namespace EyeconVoice
             int port = ((IPEndPoint)probe.LocalEndpoint).Port;
             probe.Stop();
             address = "http://127.0.0.1:" + port;
-            // -ac 512 looks at 10 seconds instead of 30, which makes a phrase about three times quicker on a processor.
-            string speed = graphicsCard ? "" : "-ac 512 ";
+            // -ac 512 looks at 10 seconds instead of 30, which makes a phrase about three times quicker. The big model
+            // repeats itself with that, so it gets -fa, which halves its time on a graphics card instead.
+            int cores = Environment.ProcessorCount / 2;
+            string speed = graphicsCard ? "-fa " : "-ac 512 ";
             server = Process.Start(new ProcessStartInfo(exe, string.Format(
-                "-m \"{0}\" --host 127.0.0.1 --port {1} -nt -sns -nf {2}-t {3}", model, port, speed, Math.Min(4, Environment.ProcessorCount)))
+                "-m \"{0}\" --host 127.0.0.1 --port {1} -nt -sns -nf {2}-t {3}", model, port, speed, Math.Max(Math.Min(4, Environment.ProcessorCount), Math.Min(8, cores))))
                 { UseShellExecute = false, CreateNoWindow = true, RedirectStandardError = true, RedirectStandardOutput = true, WorkingDirectory = Path.GetDirectoryName(exe) });
             // Both have to be read, or the engine stops when they fill up.
             server.OutputDataReceived += (s, e) => { };
@@ -106,7 +106,7 @@ namespace EyeconVoice
         }
 
         // What was said, or null if the engine didn't answer.
-        public string Hear(byte[] wav) { return Ask(wav, prompt, 10); }
+        public string Hear(byte[] wav, int seconds) { return Ask(wav, prompt, seconds); }
 
         string Ask(byte[] wav, string hints, int seconds)
         {
