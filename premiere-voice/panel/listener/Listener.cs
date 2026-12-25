@@ -295,6 +295,11 @@ namespace EyeconVoice
             }
         }
 
+        static void CloseEar()
+        {
+            lock (EarGate) { if (ear != null) { ear.Dispose(); ear = null; } }
+        }
+
         // Opening takes about as long as saying something, so it is done while the person is still speaking.
         static void GetReady()
         {
@@ -820,6 +825,7 @@ namespace EyeconVoice
                     engineIdle.WaitOne();
                     queue.CompleteAdding();
                     worker.Join();
+                    CloseEar();
                     return 0;
                 }
 
@@ -849,6 +855,7 @@ namespace EyeconVoice
                 }
                 state.Dispose();
                 SetListening(false);
+                CloseEar();
                 return 0;
             }
         }
