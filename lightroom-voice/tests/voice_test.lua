@@ -150,8 +150,8 @@ Voice.act('red label'); assert(LR.label == 'red')
 LR.keys = nil; Voice.pressKeys = function(k) LR.keys = k end
 reset(); for _, p in ipairs(LR.photos) do p.settings = { Exposure2012 = p.localIdentifier / 10, Temperature = 5000, Tint = 3 } end
 Voice.act('select all'); Voice.act('quick edit')
-Voice.act('exposure'); assert(Voice.act('plus plus') == 'exposure +0.2 on 8 pictures')
-near(LR.photos[1].settings.Exposure2012, 0.3); near(LR.photos[8].settings.Exposure2012, 1)
+Voice.act('exposure'); assert(Voice.act('plus plus') == 'exposure +0.4 on 8 pictures')
+near(LR.photos[1].settings.Exposure2012, 0.5); near(LR.photos[8].settings.Exposure2012, 1.2)
 Voice.act('temperature'); Voice.act('minus'); near(LR.photos[5].settings.Temperature, 4800); near(LR.photos[5].settings.Tint, 3)
 Voice.act('auto'); assert(LR.keys == 'ctrl+u' and LR.module == 'library')
 Voice.act('straighten'); assert(LR.photos[8].settings.PerspectiveUpright == 3 and LR.module == 'library')
@@ -197,7 +197,7 @@ LR.whileWaiting = nil; LR.cull = { LR.cull[1] }; Cull.start = function() return 
 
 -- Everything the helper listens for does something, except "stop listening", which Session handles.
 for line in io.lines(root .. 'phrases.txt') do
-    if line:find('^up') then line = 'up down plus minus' elseif line:find('%*') then line = 'next next previous' end
+    if line:find('^up') then line = 'up down plus minus drop plus' elseif line:find('%*') then line = 'next next previous' end
     if line ~= 'stop listening' and line ~= 'stop editing' and not line:find('cull') then
         reset(); LR.index = 2; Voice.currentPhoto = LR.photos[2]; Voice.lastPhoto = LR.photos[1]; Voice.slider = 'tint'
         if line == 'copy to selected' then LR.count = 2 end

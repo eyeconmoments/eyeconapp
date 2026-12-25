@@ -326,6 +326,8 @@ end
 -- Carries out a phrase and returns the text to show, if any. Problems you can fix are raised as {message = ...}.
 function Voice.act(phrase)
     Voice.track()
+    local justMovedOn = LrDate.currentTime() - movedOn < 1.5
+    movedOn = 0
     local message
     local slider = phrase:match('^activate (%a+)$') or phrase   -- "activate" is optional
     local stars = phrase:match('^(%a+) stars?$') or phrase
@@ -352,8 +354,7 @@ function Voice.act(phrase)
             LrTasks.sleep(0.1)   -- so the stars land on this picture, not the next
             changePicture(1)
         end
-    elseif phrase == 'next' and LrDate.currentTime() - movedOn < 1.5 then
-        movedOn = 0
+    elseif phrase == 'next' and justMovedOn then
         message = 'Already on the next picture'
     elseif ACTIONS[phrase] then
         message = ACTIONS[phrase]()
