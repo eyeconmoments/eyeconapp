@@ -4,6 +4,7 @@
 // It gives 16 kHz, 16 bit, mono sound, read here as an endless stream.
 using System;
 using System.IO;
+using System.Media;
 using System.Runtime.InteropServices;
 using System.Threading;
 
@@ -17,6 +18,7 @@ namespace EyeconVoice
         readonly ManualResetEvent firstSound = new ManualResetEvent(false);
         long written, taken;
         volatile bool closed;
+        readonly SoundPlayer silence = new SoundPlayer(new MemoryStream(Whisper.Wave(new byte[BytesPerSecond])));
 
         public static string Problem = "";
 
@@ -25,10 +27,13 @@ namespace EyeconVoice
         {
             Problem = "no sound from it";
             var mic = new ClearMic();
+            // Windows only compares the microphone with the speakers while the speakers are awake, so keep them awake
+            // with silence.
+            mic.silence.PlayLooping();
             var pump = new Thread(mic.Pump) { IsBackground = true, Priority = ThreadPriority.AboveNormal };
             pump.SetApartmentState(ApartmentState.MTA);
             pump.Start();
-            if (mic.firstSound.WaitOne(3000)) { return mic; }
+            if (mic.firstSound.WaitOne(8000)) { return mic; }
             mic.Dispose();
             return null;
         }
@@ -133,6 +138,7 @@ namespace EyeconVoice
 
         protected override void Dispose(bool disposing)
         {
+            if (!closed) { silence.Stop(); }
             closed = true;
             lock (gate) { Monitor.PulseAll(gate); }
             base.Dispose(disposing);

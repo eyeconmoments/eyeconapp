@@ -2,7 +2,12 @@
 # Plays a few seconds of a computer voice twice, once without and once with the speakers taken out. Nothing is saved.
 $ErrorActionPreference = 'Stop'
 $source = Get-Content (Join-Path $PSScriptRoot '..\panel\listener\ClearMic.cs') -Raw
+$source = $source -replace 'Whisper\.Wave\(new byte\[BytesPerSecond\]\)', 'Silence()' -replace 'const int BytesPerSecond', 'static byte[] Silence() { return System.IO.File.ReadAllBytes(System.IO.Path.Combine(System.IO.Path.GetTempPath(), "eyecon-silence.wav")); } const int BytesPerSecond'
 Add-Type -AssemblyName System.Speech
+$quiet = New-Object System.Speech.Synthesis.SpeechSynthesizer
+$quiet.SetOutputToWaveFile((Join-Path ([IO.Path]::GetTempPath()) 'eyecon-silence.wav'))
+$pause = New-Object System.Speech.Synthesis.PromptBuilder
+$pause.AppendBreak([TimeSpan]::FromSeconds(1)); $quiet.Speak($pause); $quiet.Dispose()
 Add-Type -TypeDefinition $source
 # 5 is the same thing with only the background noise reduction.
 Add-Type -TypeDefinition ($source -replace 'namespace EyeconVoice', 'namespace Plain' -replace 'Number = 0', 'Number = 5')
