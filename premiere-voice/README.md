@@ -1,10 +1,15 @@
 # Voice Editor for Premiere Pro (Windows)
 
-A docked panel that edits when you speak. Set phrases are recognised on the PC by Windows and by
-[whisper.cpp](https://github.com/ggml-org/whisper.cpp), which the installer downloads (about 70 MB, or 1 GB on a PC with a good NVIDIA card, where a far more accurate model runs), so they are free, work
-offline and never leave it. A floating button starts and stops listening, and speech counts only while Premiere is in front.
-What the speakers play is taken out of the microphone. Requests in your own words ("move this up so I can put something at the bottom", or anything after "Premiere")
-are sent to Gemini with your own key, along with nearby clip names, and come back as a list of steps from
+A docked panel that edits when you speak. A floating button starts and stops listening, and speech counts only while
+Premiere is in front.
+
+**Listening:** with a Gemini key, Google hears each phrase you say while Premiere is in front and picks from the command list.
+Without a key or internet the PC does it itself, less well, with Windows and [whisper.cpp](https://github.com/ggml-org/whisper.cpp), which the
+installer downloads (about 70 MB, or 1 GB on a PC with a good NVIDIA card). What the speakers play is taken out of the microphone.
+On Google's free plan, what is sent may be used to improve its products.
+
+Requests in your own words ("move this up so I can put something at the bottom", or anything after "Premiere") are sent
+to Gemini along with nearby clip names, and come back as a list of steps from
 `panel/js/planner.js`. Anything not on that list is refused.
 
 **Install:** double-click `Install Voice Editor.cmd`, restart Premiere, then open Window > Extensions > Voice Editor.

@@ -1,5 +1,6 @@
-// Lightroom's looser requests ("make these warmer", "get rid of the bad ones") and culling, worked out by Gemini.
-// A request sends the words only. Culling sends small copies of the pictures. Needs the key saved from the
+// What Google's Gemini does: hears every phrase (the engines on this PC are for when there is no internet), works out Lightroom's looser
+// requests ("make these warmer", "get rid of the bad ones"), and culls. The first two send the recording of that
+// phrase, culling sends small copies of the pictures. Needs the key saved from the
 // Lightroom menu or the Premiere panel. Gemini can only choose from the commands below; anything else is dropped.
 using System;
 using System.Collections;
@@ -10,6 +11,7 @@ using System.Net;
 using System.Net.Http;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 
@@ -18,21 +20,85 @@ namespace EyeconVoice
     public static class Assistant
     {
         const string Model = "gemini-3.8-flash";
+        const string QuickModel = "gemini-3.5-flash-lite";   // for hearing: the quickest there is
+        public static string Server = "https://generativelanguage.googleapis.com";   // changed only by the tests
         static readonly HttpClient http = new HttpClient { Timeout = TimeSpan.FromSeconds(60) };
+
+        static Assistant()
+        {
+            ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
+            ServicePointManager.DefaultConnectionLimit = 8;   // or quick phrases would queue up two at a time
+        }
 
         public class Problem : Exception { public Problem(string message) : base(message) { } }
 
+        static readonly string KeyFile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), @"EyeconVoiceEditor\gemini-key.txt");
+
+        public static bool HasKey { get { return File.Exists(KeyFile); } }
+
         static string Key()
         {
-            string file = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), @"EyeconVoiceEditor\gemini-key.txt");
-            string key = File.Exists(file) ? File.ReadAllText(file).Trim() : "";
+            string key = HasKey ? File.ReadAllText(KeyFile).Trim() : "";
             if (key.Length == 0) { throw new Problem("Add your Gemini key first: File, Plug-in Extras, Gemini key"); }
             return key;
         }
 
+        // ---- hearing
+        const string HearingRules =
+            "You are the ears of a hands-free controller for photo and video editing software. The recording is one phrase from the person editing, who has a British accent. Almost always it is one of the commands listed. " +
+            "Listen, then answer with:\n" +
+            "- words: exactly what was said.\n" +
+            "- kind: \"command\" if it is one of the commands, or another way of saying one (\"cull these images\" is \"cull these pictures\"). If the sound is close to a command and makes little sense as anything else, it is that command. " +
+            "\"request\" if they ask for an edit that no single command does. \"other\" if they are talking to someone else or about something else, or it isn't speech.\n" +
+            "- command: for \"command\", the command spelled exactly as in the list, with a repeated word as many times as it was said. Otherwise empty.";
+
+        public class Hearing { public string Words, Kind, Command; }
+
+        public static Hearing Listen(byte[] wav, string[] phrases)
+        {
+            var schema = Map("type", "object", "properties", Map(
+                "words", Map("type", "string"),
+                "kind", Map("type", "string", "enum", new[] { "command", "request", "other" }),
+                "command", Map("type", "string")), "required", new[] { "words", "kind", "command" });
+            var parts = new object[] { Map("text", "Commands:\n" + CommandList(phrases)), Sound(wav) };
+            return ReadHearing(Ask(HearingRules, parts, schema, QuickModel, "minimal", 4, 1));
+        }
+
+        public static Hearing ReadHearing(string answer)
+        {
+            var reply = Read(answer);
+            Func<string, string> field = name => reply.ContainsKey(name) ? Convert.ToString(reply[name]).Trim() : "";
+            return new Hearing { Words = field("words"), Kind = field("kind"), Command = field("command") };
+        }
+
+        // Connecting takes as long as an answer does, so it is done while the person is still speaking.
+        static DateTime lastContact;
+        public static void GetReady()
+        {
+            if (!HasKey || (DateTime.Now - lastContact).TotalSeconds < 60) { return; }
+            lastContact = DateTime.Now;
+            Task.Run(() =>
+            {
+                try
+                {
+                    var hello = new HttpRequestMessage(HttpMethod.Get, Server + "/v1beta/models/" + QuickModel);
+                    hello.Headers.Add("x-goog-api-key", Key());
+                    http.SendAsync(hello).Result.Dispose();
+                }
+                catch (Exception) { }   // only a head start: the real question reports any problem
+            });
+        }
+
+        static object Sound(byte[] wav) { return Map("inlineData", Map("mimeType", "audio/wav", "data", Convert.ToBase64String(wav))); }
+
+        static string CommandList(string[] phrases)
+        {
+            return string.Join("\n", phrases.Select(p => p.Contains("*") ? p.Split('*')[0].Replace("|", ", ") + " (repeat the word for more)" : p).Where(p => !p.StartsWith("activate ")));
+        }
+
         // ---- "make these a bit warmer" to ["quick edit", "temperature", "plus plus"]
         const string RequestRules =
-            "You control Adobe Lightroom Classic for a wedding photographer who is speaking to you. The text is what a speech engine heard, so a word may be wrong. " +
+            "You control Adobe Lightroom Classic for a wedding photographer who is speaking to you. Go by the recording: the text is only what a speech engine made of it. " +
             "Work out what they are trying to achieve, even if they say it loosely, and answer with the commands that do it, in order. Use only commands from the list, spelled exactly.\n" +
             "- To change a slider, say its name, then plus or minus once for each step: \"exposure\", \"plus plus\". A step is 0.1 of exposure, 200 kelvin of temperature and 5 of anything else. \"A bit\" is 2 or 3 steps, no amount is 3, \"a lot\" is 6 to 8. Never more than 10 in one command.\n" +
             "- Sliders normally change the picture in front. For several pictures (these, all of them), first \"select all\" if they mean every picture, then \"quick edit\".\n" +
@@ -40,14 +106,13 @@ namespace EyeconVoice
             "- \"cull these pictures\" sorts the good from the bad by itself. It covers getting rid of blurry pictures, closed eyes or duplicates.\n" +
             "- If it isn't a request about the pictures, or the commands can't do it, return no commands and say why in `say`, in at most eight words.";
 
-        public static List<string> Commands(string request, string[] phrases, Regex allowed)
+        public static List<string> Commands(string request, byte[] wav, string[] phrases, Regex allowed)
         {
-            var list = phrases.Select(p => p.Contains("*") ? p.Split('*')[0].Replace("|", ", ") + " (repeat the word for more)" : p).Where(p => !p.StartsWith("activate "));
             var schema = Map("type", "object", "properties", Map(
                 "commands", Map("type", "array", "items", Map("type", "string")),
                 "say", Map("type", "string")), "required", new[] { "commands", "say" });
-            var parts = new object[] { Map("text", "Commands:\n" + string.Join("\n", list) + "\n\nHeard: " + request) };
-            return ReadCommands(Ask(RequestRules, parts, schema), allowed);
+            var parts = new object[] { Map("text", "Commands:\n" + CommandList(phrases) + "\n\nHeard: " + request), Sound(wav) };
+            return ReadCommands(Ask(RequestRules, parts, schema, Model, "low", 60, 4), allowed);
         }
 
         public static List<string> ReadCommands(string answer, Regex allowed)
@@ -85,7 +150,7 @@ namespace EyeconVoice
             var schema = Map("type", "object", "properties", Map("pictures", Map("type", "array", "items", Map(
                 "type", "object", "properties", Map("number", Map("type", "integer"), "verdict", Map("type", "string", "enum", new[] { "pick", "keep", "reject" })),
                 "required", new[] { "number", "verdict" }))), "required", new[] { "pictures" });
-            return ReadVerdicts(Ask(CullRules, parts.ToArray(), schema), files.Length);
+            return ReadVerdicts(Ask(CullRules, parts.ToArray(), schema, Model, "low", 60, 4), files.Length);
         }
 
         public static int[] ReadVerdicts(string answer, int count)
@@ -125,29 +190,30 @@ namespace EyeconVoice
             return map.TryGetValue(name, out list) && list is IEnumerable && !(list is string) ? ((IEnumerable)list).Cast<object>() : new object[0];
         }
 
-        static string Ask(string rules, object[] parts, object schema)
+        static string Ask(string rules, object[] parts, object schema, string model, string thinking, int seconds, int attempts)
         {
             string key = Key();
-            ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
             string body = Json().Serialize(Map(
                 "systemInstruction", Map("parts", new[] { Map("text", rules) }),
                 "contents", new[] { Map("role", "user", "parts", parts) },
-                "generationConfig", Map("responseMimeType", "application/json", "responseJsonSchema", schema, "thinkingConfig", Map("thinkingLevel", "LOW"))));
+                "generationConfig", Map("responseMimeType", "application/json", "responseJsonSchema", schema, "thinkingConfig", Map("thinkingLevel", thinking))));
             for (int attempt = 1; ; attempt++)
             {
-                var request = new HttpRequestMessage(HttpMethod.Post, "https://generativelanguage.googleapis.com/v1beta/models/" + Model + ":generateContent");
+                var request = new HttpRequestMessage(HttpMethod.Post, Server + "/v1beta/models/" + model + ":generateContent");
                 request.Headers.Add("x-goog-api-key", key);
+                request.Headers.ExpectContinue = false;   // saves a trip there and back
                 request.Content = new StringContent(body, Encoding.UTF8, "application/json");
                 HttpResponseMessage response;
                 string text;
                 try
                 {
-                    response = http.SendAsync(request).Result;
+                    using (var limit = new CancellationTokenSource(TimeSpan.FromSeconds(seconds))) { response = http.SendAsync(request, limit.Token).Result; }
                     text = response.Content.ReadAsStringAsync().Result;
+                    lastContact = DateTime.Now;
                 }
                 catch (AggregateException) { throw new Problem("Could not reach Gemini. Check the internet"); }
                 int status = (int)response.StatusCode;
-                if ((status == 429 || status == 503) && attempt < 4) { Task.Delay(attempt * 8000).Wait(); continue; }
+                if ((status == 429 || status == 503) && attempt < attempts) { Task.Delay(attempt * 8000).Wait(); continue; }
                 if (status == 429) { throw new Problem("Gemini's limit is used up for now"); }
                 if (status == 401 || status == 403 || (status == 400 && text.IndexOf("api key", StringComparison.OrdinalIgnoreCase) >= 0)) { throw new Problem("Gemini did not accept the key"); }
                 if (status != 200) { throw new Problem("Gemini had a problem (" + status + ")"); }

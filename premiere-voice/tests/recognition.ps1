@@ -86,10 +86,40 @@ if (-not (Test-Path $keyFile)) {
     $dot = Join-Path $tmp 'dot.jpg'
     Add-Type -AssemblyName System.Drawing
     $b = New-Object Drawing.Bitmap 8, 8; $b.Save($dot, [Drawing.Imaging.ImageFormat]::Jpeg); $b.Dispose()
-    foreach ($call in { [EyeconVoice.Assistant]::Cull(@($dot)) }, { [EyeconVoice.Assistant]::Commands('make it warmer', @('temperature'), $allowed) }) {
+    $noise = [byte[]](,0 * 3200)
+    foreach ($call in { [EyeconVoice.Assistant]::Listen($noise, @('temperature')) }, { [EyeconVoice.Assistant]::Cull(@($dot)) }, { [EyeconVoice.Assistant]::Commands('make it warmer', $noise, @('temperature'), $allowed) }) {
         try { & $call; throw 'a made-up key was accepted' } catch { "Gemini with a made-up key: $($_.Exception.InnerException.Message)"; if ("$($_.Exception.InnerException.Message)" -notmatch 'accept the key') { throw } }
     }
+    # A stand-in for Google, to see what is done with its answers.
+    $answers = '{"words":"Cull these images","kind":"command","command":"cull these pictures"}', '{"words":"Make it all a bit warmer","kind":"request","command":""}', '{"words":"See you later","kind":"other","command":""}'
+    $script = Join-Path $tmp 'stand-in.js'
+    [IO.File]::WriteAllText($script, "const a=[$($answers -join ',')];let n=0;require('http').createServer((q,r)=>{q.resume();q.on('end',()=>{r.end(q.method==='GET'?'{}':JSON.stringify({candidates:[{content:{parts:[{text:JSON.stringify(a[Math.min(n++,2)])}]}}]}))})}).listen(18999,'127.0.0.1')")
+    $standIn = Start-Process node $script -PassThru -WindowStyle Hidden
+    Start-Sleep 2
+    $wav = Join-Path $tmp 'google.wav'
+    $voice = New-Object System.Speech.Synthesis.SpeechSynthesizer
+    $voice.SetOutputToWaveFile($wav)
+    foreach ($s in 'Separate the wheat from the chaff', 'Everything is rather chilly', 'Until tomorrow then') { $p = New-Object System.Speech.Synthesis.PromptBuilder; $p.AppendText($s); $p.AppendBreak([TimeSpan]::FromSeconds(1.5)); $voice.Speak($p) }
+    $voice.Dispose()
+    $list = [string[]]('cull these pictures', 'cull these photos', 'exposure', 'highlights', 'select next five', 'select next nine', 'up|down*10')
+    $console = [Console]::Out
+    foreach ($server in 'http://127.0.0.1:18999', 'http://127.0.0.1:18998') {
+        $said = New-Object IO.StringWriter
+        [EyeconVoice.Assistant]::Server = $server
+        [Console]::SetOut($said)
+        try { [EyeconVoice.Listener]::Run($list, $wav, '', 'none', $false) | Out-Null } finally { [Console]::SetOut($console) }
+        $events = @($said.ToString() -split "`n" | Where-Object { $_.Trim() } | ForEach-Object { $_ | ConvertFrom-Json })
+        $summary = ($events | ForEach-Object { "$($_.type) $($_.text)".Trim() }) -join ', '
+        "With answers from ${server}: $summary"
+        if ($server -match '18999' -and $summary -ne 'heard cull these pictures, sentence') { throw 'the answers were not acted on properly' }
+        if ($server -match '18998' -and $summary) { throw 'something was made up with no internet' }
+    }
+    $standIn | Stop-Process
     Remove-Item $keyFile
+    foreach ($pair in ('cull these images', 'cull these pictures'), ('call the photos please', 'cull these pictures'), ('can you cull those pictures', 'cull these pictures'), ('high light', 'highlights'), ('up up', 'up up'), ('select next fine', ''), ('call them back', '')) {
+        $meant = [string][EyeconVoice.Listener]::Meant($pair[0])
+        if ($meant -ne $pair[1]) { throw "'$($pair[0])' was taken for '$meant'" }
+    }
 }
 
 # Lightroom

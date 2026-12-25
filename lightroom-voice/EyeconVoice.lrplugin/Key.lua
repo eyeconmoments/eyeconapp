@@ -23,7 +23,7 @@ LrTasks.startAsyncTask(function()
                 spacing = f:control_spacing(),
                 f:static_text { title = saved and 'A key is saved. Paste a new one to replace it.' or 'Paste your Gemini key. Get one at aistudio.google.com/apikey' },
                 f:password_field { value = LrView.bind 'key', width_in_chars = 45, immediate = true },
-                f:static_text { title = 'Requests in your own words send the words to Google. Culling sends small copies of the pictures.' },
+                f:static_text { title = 'What you say while Lightroom is in front goes to Google. Culling sends small copies of the pictures.' },
             },
         })
         local key = typed.key:gsub('%s', '')

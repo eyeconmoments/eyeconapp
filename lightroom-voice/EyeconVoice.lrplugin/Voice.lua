@@ -277,7 +277,8 @@ local ACTIONS = {
     end,
 }
 
-for _, words in ipairs({ 'cull these pictures', 'cull these', 'cull the pictures', 'cull these photos', 'start culling' }) do
+for _, words in ipairs({ 'cull these pictures', 'cull these', 'cull the pictures', 'cull these photos', 'cull these images', 'cull the images',
+    'cull the photos', 'start culling' }) do
     ACTIONS[words] = Cull.start
 end
 ACTIONS['stop culling'] = Cull.stop
