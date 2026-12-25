@@ -19,7 +19,7 @@ $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false
 try {
     Add-Type -AssemblyName System.Speech
-    $source = 'Listener.cs', 'Subtitles.cs', 'Whisper.cs', 'ClearMic.cs', 'Assistant.cs' | ForEach-Object { Join-Path $PSScriptRoot $_ }
+    $source = 'Listener.cs', 'Subtitles.cs', 'Whisper.cs', 'ClearMic.cs', 'Assistant.cs', 'LiveEar.cs' | ForEach-Object { Join-Path $PSScriptRoot $_ }
     Add-Type -Path $source -ReferencedAssemblies 'System.Speech', 'System.Core', 'System.Windows.Forms', 'System.Drawing', 'System.Net.Http', 'System.Web.Extensions'
 } catch {
     $problem = '{"type":"error","message":"Windows speech recognition is not available on this PC."}'

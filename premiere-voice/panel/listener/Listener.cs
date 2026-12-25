@@ -245,17 +245,88 @@ namespace EyeconVoice
             try
             {
                 h.Wav = Wav(h.Audio);
-                var heard = Assistant.Listen(h.Wav, wakeWordOnly ? allPhrasesAsGiven : allPhrasesAsGiven.Where(p => !p.StartsWith("premiere ")).ToArray());
+                string live = h.Audio.Format.SamplesPerSecond == 16000 ? HearLive(h.Wav) : null;
+                if (live != null) { Note("live", live, windows, clock.ElapsedMilliseconds); }
+                var heard = (live == null ? null : Understand(live)) ?? Assistant.Listen(h.Wav, wakeWordOnly ? allPhrasesAsGiven : allPhrasesAsGiven.Where(p => !p.StartsWith("premiere ")).ToArray());
                 // Only to look back at. The Lightroom file is deleted when voice control closes.
                 Note("google", heard.Kind + ": " + heard.Words + (heard.Command.Length == 0 ? "" : " = " + heard.Command), windows, clock.ElapsedMilliseconds);
                 return heard;
             }
             catch (Exception e)   // whatever it is, the PC's own engines take over
             {
-                googleFrom = DateTime.Now.AddSeconds(30);
+                // Busy passes quickly; having no internet or no free use left doesn't.
+                googleFrom = DateTime.Now.AddSeconds(e.Message.Contains("(5") ? 2 : 30);
                 Note("googleProblem", e.Message, windows, clock.ElapsedMilliseconds);
                 return null;
             }
+        }
+
+        // ---- the open line to Google
+        static readonly object EarGate = new object();
+        static LiveEar ear;
+        static DateTime earFrom;   // not tried again until then, after it wouldn't open
+
+        static LiveEar OpenEar()
+        {
+            lock (EarGate)
+            {
+                if (ear != null && !ear.Usable) { ear.Dispose(); ear = null; }
+                if (ear == null && DateTime.Now >= earFrom)
+                {
+                    ear = LiveEar.Open(Assistant.Key(), Vocabulary(allPhrasesAsGiven), 3000);
+                    if (ear == null) { earFrom = DateTime.Now.AddSeconds(20); Note("liveProblem", LiveEar.Trouble, "", 0); }
+                }
+                return ear;
+            }
+        }
+
+        // Opening takes about as long as saying something, so it is done while the person is still speaking.
+        static void GetReady()
+        {
+            if (!GoogleReady) { return; }
+            Assistant.GetReady();
+            if (ear == null || !ear.Usable) { Task.Run(() => { try { OpenEar(); } catch (Exception) { } }); }   // the phrase itself reports any problem
+        }
+
+        // Null if the line isn't working.
+        static string HearLive(byte[] wav)
+        {
+            lock (EarGate)
+            {
+                var line = OpenEar();
+                if (line == null) { return null; }
+                int start = SoundStart(wav);
+                line.Begin();
+                line.Sound(wav, start, wav.Length - start);
+                string text = line.End(2000);
+                if (text == null) { Note("liveProblem", LiveEar.Trouble, "", 0); }
+                return text;
+            }
+        }
+
+        // Past the header of a .wav, which isn't always the same length.
+        static int SoundStart(byte[] wav)
+        {
+            for (int i = 12; i + 8 < wav.Length; i += 8 + BitConverter.ToInt32(wav, i + 4))
+            {
+                if (Encoding.ASCII.GetString(wav, i, 4) == "data") { return i + 8; }
+            }
+            return 44;
+        }
+
+        static string[] Vocabulary(string[] phrases)
+        {
+            return phrases.Where(p => !Regex.IsMatch(p, "^(premiere|activate) | stars?$|^select (next|previous) (?!ten$)|^(back|forward) (?!ten |one )"))
+                .SelectMany(p => p.Split('*')[0].Split('|')).Distinct().Take(100).ToArray();
+        }
+
+        // What to do about the words heard. Null if they are nearly nothing we know, which needs a closer listen.
+        static Assistant.Hearing Understand(string text)
+        {
+            string plain = Plain(text), meant = plain.Length == 0 ? null : Meant(plain);
+            string kind = meant != null ? "command" : (sentences && StartsWithWakeWord(text)) || IsRequest(text) ? "request" : "other";
+            if (kind == "other" && plain.Length > 0 && Words(plain).Length <= 6 && !wakeWordOnly) { return null; }
+            return new Assistant.Hearing { Words = text, Kind = kind, Command = meant ?? "" };
         }
 
         static bool GoogleReady { get { return Assistant.HasKey && DateTime.Now >= googleFrom; } }
@@ -441,6 +512,7 @@ namespace EyeconVoice
                     engineIdle.Reset();
                     engine.RecognizeAsync(RecognizeMode.Multiple);
                     listening = true;
+                    GetReady();
                 }
                 else if (!on && listening)
                 {
@@ -473,6 +545,36 @@ namespace EyeconVoice
             return "Commands: " + (all.Length > 400 ? all.Substring(0, all.LastIndexOf(',', 400)) : all) + ".";
         }
 
+        // How long after the last word the open line answers, sent all at once or while speaking.
+        static void CheckLive(byte[] sound, string[] phrases)
+        {
+            if (!Assistant.HasKey) { return; }
+            int end = sound.Length;
+            while (end > 2 && Math.Abs((int)BitConverter.ToInt16(sound, end - 2)) < 200) { end -= 2; }
+            end = Math.Min(sound.Length, end + 9600);   // three tenths of a second after it, as when really listening
+            var clock = Stopwatch.StartNew();
+            using (var line = LiveEar.Open(Assistant.Key(), Vocabulary(phrases), 10000))
+            {
+                if (line == null) { Console.WriteLine("Live check: it would not open: " + LiveEar.Trouble); return; }
+                long ready = clock.ElapsedMilliseconds;
+                for (int i = 0; i < 8; i++)
+                {
+                    bool whileSpeaking = i % 2 == 1;
+                    line.Begin();
+                    clock.Restart();
+                    for (int at = 0; at < end; at += 3200)
+                    {
+                        line.Sound(sound, at, Math.Min(3200, end - at));
+                        if (whileSpeaking) { Thread.Sleep(Math.Max(0, (at + 3200) / 32 - (int)clock.ElapsedMilliseconds)); }
+                    }
+                    clock.Restart();
+                    string text = line.End(6000);
+                    if (text == null) { Console.WriteLine("Live check: " + LiveEar.Trouble); return; }
+                    Console.WriteLine("Live check: heard \"{0}\" in {1} ms, sent {2} (ready after {3} ms).", text, clock.ElapsedMilliseconds, whileSpeaking ? "while speaking" : "at once", ready);
+                }
+            }
+        }
+
         // For the installer: which speech engine this PC ended up with, and how quick it is.
         public static int Check(string[] phrases)
         {
@@ -502,6 +604,7 @@ namespace EyeconVoice
                 sound.SetLength(0);
                 voice.Speak("cull these images");
                 voice.SetOutputToNull();
+                CheckLive(sound.ToArray(), phrases);
                 for (int i = 0; i < 4 && Assistant.HasKey; i++)
                 {
                     var clock = Stopwatch.StartNew();
@@ -580,7 +683,7 @@ namespace EyeconVoice
                 var known = phrases.SelectMany(p => p.Split('*')[0].Split('|')).ToArray();
                 engine.SpeechHypothesized += (s, e) =>
                 {
-                    if (!ignore()) { Assistant.GetReady(); }
+                    if (!ignore()) { GetReady(); }
                     // Early guesses at free speech are mostly wrong, so only show ones on the way to a command.
                     if (!ignore()) { Subtitles.Show(known.Any(k => k.StartsWith(Words(e.Result.Text)[0])) ? e.Result.Text : "...", Subtitles.Hearing); }
                 };

@@ -61,7 +61,7 @@ if ($mistaken.Count -gt 0) { throw 'ordinary talking set off commands' }
 
 # Looser requests: which talk counts as one, and only commands we know can come back.
 $listenerDir = Join-Path $root 'panel/listener'
-Add-Type -Path ('Listener.cs', 'Subtitles.cs', 'Whisper.cs', 'ClearMic.cs', 'Assistant.cs' | ForEach-Object { Join-Path $listenerDir $_ }) -ReferencedAssemblies System.Speech, System.Core, System.Windows.Forms, System.Drawing, System.Net.Http, System.Web.Extensions
+Add-Type -Path ('Listener.cs', 'Subtitles.cs', 'Whisper.cs', 'ClearMic.cs', 'Assistant.cs', 'LiveEar.cs' | ForEach-Object { Join-Path $listenerDir $_ }) -ReferencedAssemblies System.Speech, System.Core, System.Windows.Forms, System.Drawing, System.Net.Http, System.Web.Extensions
 foreach ($t in 'Move this video up so I can put something at the bottom of it.', 'Can you make these a bit warmer?', 'So, um, get rid of the blurry ones', "I'd like to brighten all of them please") {
     if (-not [EyeconVoice.Listener]::IsRequest($t)) { throw "not seen as a request: $t" }
 }
@@ -91,26 +91,25 @@ if (-not (Test-Path $keyFile)) {
         try { & $call; throw 'a made-up key was accepted' } catch { "Gemini with a made-up key: $($_.Exception.InnerException.Message)"; if ("$($_.Exception.InnerException.Message)" -notmatch 'accept the key') { throw } }
     }
     # A stand-in for Google, to see what is done with its answers.
-    $answers = '{"words":"Cull these images","kind":"command","command":"cull these pictures"}', '{"words":"Make it all a bit warmer","kind":"request","command":""}', '{"words":"See you later","kind":"other","command":""}'
-    $script = Join-Path $tmp 'stand-in.js'
-    [IO.File]::WriteAllText($script, "const a=[$($answers -join ',')];let n=0;require('http').createServer((q,r)=>{q.resume();q.on('end',()=>{r.end(q.method==='GET'?'{}':JSON.stringify({candidates:[{content:{parts:[{text:JSON.stringify(a[Math.min(n++,2)])}]}}]}))})}).listen(18999,'127.0.0.1')")
-    $standIn = Start-Process node $script -PassThru -WindowStyle Hidden
+    $standIn = Start-Process node (Join-Path $PSScriptRoot 'stand-in.js') -PassThru -WindowStyle Hidden
     Start-Sleep 2
     $wav = Join-Path $tmp 'google.wav'
     $voice = New-Object System.Speech.Synthesis.SpeechSynthesizer
-    $voice.SetOutputToWaveFile($wav)
+    $voice.SetOutputToWaveFile($wav, (New-Object System.Speech.AudioFormat.SpeechAudioFormatInfo 16000, Sixteen, Mono))
     foreach ($s in 'Separate the wheat from the chaff', 'Everything is rather chilly', 'Until tomorrow then') { $p = New-Object System.Speech.Synthesis.PromptBuilder; $p.AppendText($s); $p.AppendBreak([TimeSpan]::FromSeconds(1.5)); $voice.Speak($p) }
     $voice.Dispose()
     $list = [string[]]('cull these pictures', 'cull these photos', 'exposure', 'highlights', 'select next five', 'select next nine', 'up|down*10')
     $console = [Console]::Out
-    foreach ($server in 'http://127.0.0.1:18999', 'http://127.0.0.1:18998') {
+    foreach ($server in '127.0.0.1:18999', '127.0.0.1:18998') {
         $said = New-Object IO.StringWriter
-        [EyeconVoice.Assistant]::Server = $server
+        [EyeconVoice.Assistant]::Server = "http://$server"
+        [EyeconVoice.LiveEar]::Server = "ws://$server"
         [Console]::SetOut($said)
         try { [EyeconVoice.Listener]::Run($list, $wav, '', 'none', $false) | Out-Null } finally { [Console]::SetOut($console) }
         $events = @($said.ToString() -split "`n" | Where-Object { $_.Trim() } | ForEach-Object { $_ | ConvertFrom-Json })
         $summary = ($events | ForEach-Object { "$($_.type) $($_.text)".Trim() }) -join ', '
-        "With answers from ${server}: $summary"
+        "With answers from ${server}: $summary (open line: $([EyeconVoice.LiveEar]::Trouble))"
+        if ($server -match '18999' -and [EyeconVoice.LiveEar]::Trouble) { throw 'the open line broke' }
         if ($server -match '18999' -and $summary -ne 'heard cull these pictures, sentence') { throw 'the answers were not acted on properly' }
         if ($server -match '18998' -and $summary) { throw 'something was made up with no internet' }
     }
