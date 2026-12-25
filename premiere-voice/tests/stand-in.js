@@ -5,6 +5,8 @@ const crypto = require('crypto');
 
 // Each connection starts from the top. The steady hum of the timing check is always the first one.
 const LIVE = ['Cull these images.', 'Make it a bit warmer.', ''];
+// What the real one wrote once instead of what it heard.
+const MADE_UP = ['* **The "Why":** Explain the "why" behind the current state.\n * **The "How":** Explain how to'];
 const PLAN = {
   for_you: true, question: '', say: 'Warmed it up',
   steps: [{ do: 'adjust', on: 'current', settings: [{ name: 'Temperature', how: 'change', value: 300 }, { name: 'Exposure', how: 'set', value: -0.25 }] }],
@@ -29,7 +31,7 @@ server.on('upgrade', (request, socket) => {
     const body = Buffer.from(JSON.stringify(message));
     socket.write(Buffer.concat([body.length < 126 ? Buffer.from([0x82, body.length]) : Buffer.from([0x82, 126, body.length >> 8, body.length & 255]), body]));
   };
-  let waiting = Buffer.alloc(0), heard = 0, sound = 0, hinted = false, hum = false, answer = null;
+  let waiting = Buffer.alloc(0), heard = 0, sound = 0, hinted = false, hum = false, answer = null, live = LIVE;
   socket.on('data', (data) => {
     waiting = Buffer.concat([waiting, data]);
     while (waiting.length >= 6) {
@@ -43,7 +45,10 @@ server.on('upgrade', (request, socket) => {
       waiting = waiting.subarray(at + 4 + length);
       if (kind !== 1) { continue; }
       const message = JSON.parse(body.toString());
-      if (message.setup) { send({ setupComplete: {} }); }
+      if (message.setup) {
+        if (JSON.stringify(message.setup).includes('made up')) { live = MADE_UP; }
+        send({ setupComplete: {} });
+      }
       const input = message.realtimeInput || {};
       if (input.activityStart) { clearTimeout(answer); sound = 0; hinted = false; hum = false; }
       if (input.audio) {
@@ -54,10 +59,10 @@ server.on('upgrade', (request, socket) => {
       // Not finished, but already right.
       if (hum && sound > 48000 && !hinted) { hinted = true; send({ serverContent: { interimInputTranscription: { text: LIVE[0] } } }); }
       if (input.activityEnd) {
-        const text = hum ? LIVE[0] : sound > 16000 ? LIVE[heard++] || '' : 'not enough sound arrived';
+        const text = hum ? LIVE[0] : sound > 16000 ? live[heard++] || '' : 'not enough sound arrived';
         // Like Google, takes a moment, and never answers if the next phrase begins first.
         answer = setTimeout(() => {
-          if (text) { send({ serverContent: { interimInputTranscription: { text: text.slice(0, 4) } } }); send({ serverContent: { inputTranscription: { text } } }); }
+          if (text) { send({ serverContent: { interimInputTranscription: { text: live === MADE_UP ? text : text.slice(0, 4) } } }); send({ serverContent: { inputTranscription: { text } } }); }
           if (text) { send({ serverContent: { generationComplete: true } }); }   // and nothing at all for a noise
         }, 300);
       }

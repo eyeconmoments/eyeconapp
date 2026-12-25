@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Net.WebSockets;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -35,6 +36,7 @@ namespace EyeconVoice
         int begun, answered;
         string final, interim = "";
         bool answerSeen, set, broken;
+        long sent;   // bytes of this phrase
 
         // The words so far, for the captions. Called on a background thread.
         public Action<string> Hearing = text => { };
@@ -47,6 +49,14 @@ namespace EyeconVoice
         public static string Trouble = "";
 
         public bool Usable { get { lock (gate) { return !broken && DateTime.Now - opened < Lifetime; } } }
+
+        // Now and then the model writes something of its own instead of what it heard: headings, lists, whole paragraphs.
+        // Nobody speaks asterisks, or that many words in the time.
+        public const string MadeUpText = "it wrote something nobody said";
+        public static bool MadeUp(string words, double seconds)
+        {
+            return Regex.IsMatch(words, "[*#`|{}\u2022]") || Regex.Matches(words, "\\w+").Count > 5 + 6 * seconds;
+        }
 
         // words: what to expect, a hundred at most. Throws nothing: null if it can't connect.
         public static LiveEar Open(string key, string[] words, int ms)
@@ -88,13 +98,14 @@ namespace EyeconVoice
                 while (answered < begun && !broken && DateTime.Now < until) { Monitor.Wait(gate, 50); }
                 if (answered < begun && !broken) { Trouble = "no final answer"; broken = true; }
                 begun++;
-                final = null; interim = "";
+                final = null; interim = ""; sent = 0;
             }
             Send(Input("activityStart", new Dictionary<string, object>()));
         }
 
         public void Sound(byte[] pcm, int start, int count)
         {
+            lock (gate) { sent += count; }
             for (int i = start; i < start + count; i += ChunkBytes)
             {
                 Send(Input("audio", Assistant.Map("mimeType", "audio/pcm;rate=16000", "data", Convert.ToBase64String(pcm, i, Math.Min(ChunkBytes, start + count - i)))));
@@ -198,7 +209,9 @@ namespace EyeconVoice
                 var content = Part(reply, "serverContent");
                 foreach (string kind in content != null ? content.Keys : reply.Keys) { kinds.Enqueue(kind); if (kinds.Count > 12) { kinds.Dequeue(); } }
                 string words = Text(content, "inputTranscription"), guess = Text(content, "interimInputTranscription");
-                if (words != null) { Answer(words); answerSeen = true; }
+                // It tends to carry on like that, so the line is dropped, and the phrase is listened to again another way.
+                if (answered == begun - 1 && MadeUp(words ?? guess ?? "", sent / 32000.0)) { Trouble = MadeUpText; broken = true; }
+                else if (words != null) { Answer(words); answerSeen = true; }
                 else if (guess != null && answered == begun - 1) { interim = soFar = guess; }
                 if (content != null && content.ContainsKey("turnComplete"))
                 {

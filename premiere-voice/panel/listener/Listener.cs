@@ -286,12 +286,13 @@ namespace EyeconVoice
             {
                 h.Wav = Wav(h.Audio);
                 string live = h.Turn != null ? h.Turn.Answer.Result : h.Audio.Format.SamplesPerSecond == 16000 ? HearLive(h) : null;
-                if (live == null && h.Grammar == "none") { live = ""; }   // a noise, most likely
+                if (live == null && h.Grammar == "none" && LiveEar.Trouble != LiveEar.MadeUpText) { live = ""; }   // a noise, most likely
                 if (live == "" && h.Grammar == "commands" && h.Confidence >= CertainFrom(windows)) { live = null; }
                 GetReady();   // a new line, if that was the end of this one
                 if (live != null) { Note("live", live, windows, clock.ElapsedMilliseconds); }
                 if (live != null) { return new Assistant.Hearing { Words = live, Kind = "", Command = "" }; }
                 var heard = Assistant.Listen(h.Wav, wakeWordOnly ? allPhrasesAsGiven : allPhrasesAsGiven.Where(p => !p.StartsWith("premiere ")).ToArray());
+                if (LiveEar.MadeUp(heard.Words, h.Audio.Duration.TotalSeconds)) { heard = new Assistant.Hearing { Words = "", Kind = "", Command = "" }; }
                 // Only to look back at. The Lightroom file is deleted when voice control closes.
                 Note("google", heard.Kind + ": " + heard.Words + (heard.Command.Length == 0 ? "" : " = " + heard.Command), windows, clock.ElapsedMilliseconds);
                 return heard;
