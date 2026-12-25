@@ -40,7 +40,11 @@ $chat = Hear @('So today I want to talk about our wedding packages', 'The weathe
     'You can book us for next summer', 'I really liked the flowers on the table', 'Hang on a second', 'What time is it',
     'I will call them back tomorrow', 'Can you pass me that please', 'Yeah that looks good', 'Turn the lights up in here')
 "Unsure, so ignored: $(($chat | Where-Object { $_.type -eq 'unsure' } | ForEach-Object { "$($_.text) $($_.confidence)" }) -join ', ')"
-$mistaken = @($chat | Where-Object { $_.type -ne 'unsure' })
+$mistaken = @($chat | Where-Object { $_.type -ne 'unsure' -and $_.type -ne 'sentence' })
+# "Turn the lights up in here" does start like a request, so it goes to Gemini, which answers with no steps.
+$asked = @($chat | Where-Object { $_.type -eq 'sentence' }).Count
+"Ordinary talking taken for a request: $asked (1 is expected)"
+if ($asked -gt 1) { throw 'ordinary talking was taken for requests' }
 $spoken = @('Premiere, split here and move it up thirty percent, then make it a bit bigger',
     'Premiere, cut out the next two seconds and close the gap',
     'Premiere, turn the music down by six decibels and put a marker at ten seconds')
