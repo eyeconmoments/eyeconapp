@@ -170,6 +170,10 @@ function Voice.act(phrase)
     elseif stars and NUMBERS[stars] and NUMBERS[stars] <= 5 then
         LrSelection.setRating(NUMBERS[stars])
         message = NUMBERS[stars] == 0 and 'No stars' or string.rep('\226\152\133', NUMBERS[stars])   -- that many stars
+        if NUMBERS[stars] > 0 then
+            LrTasks.sleep(0.1)   -- so the stars land on this picture, not the next
+            changePicture(1)
+        end
     elseif ACTIONS[phrase] then
         message = ACTIONS[phrase]()
     else
