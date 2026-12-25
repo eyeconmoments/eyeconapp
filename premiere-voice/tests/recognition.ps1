@@ -35,8 +35,8 @@ $missed = @($phrases | Where-Object { $sure -notcontains $_ })
 $wrong = @($sure | Where-Object { $phrases -notcontains $_ })
 $chat = Hear @('So today I want to talk about our wedding packages', 'The weather was lovely and everyone had a great time',
     'You can book us for next summer', 'I really liked the flowers on the table')
-$false = @($chat | Where-Object { $_.confidence -ge 0.6 })
-"Ordinary talking set off $($false.Count) commands: $(($false | ForEach-Object { $_.text }) -join ', ')"
+$mistaken = @($chat | Where-Object { $_.confidence -ge 0.6 })
+"Ordinary talking set off $($mistaken.Count) commands: $(($mistaken | ForEach-Object { $_.text }) -join ', ')"
 if ($sure -notcontains 'split here move up') { throw 'did not recognise "split here move up"' }
 if ($missed.Count -gt $phrases.Count * 0.15) { throw 'too many phrases missed' }
-if ($false.Count -gt 0) { throw 'ordinary talking set off commands' }
+if ($mistaken.Count -gt 0) { throw 'ordinary talking set off commands' }
