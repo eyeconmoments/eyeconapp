@@ -112,7 +112,7 @@ namespace EyeconVoice
                 "commands", Map("type", "array", "items", Map("type", "string")),
                 "say", Map("type", "string")), "required", new[] { "commands", "say" });
             var parts = new object[] { Map("text", "Commands:\n" + CommandList(phrases) + "\n\nHeard: " + request), Sound(wav) };
-            return ReadCommands(Ask(RequestRules, parts, schema, Model, "low", 60, 4), allowed);
+            return ReadCommands(AskEither(RequestRules, parts, schema), allowed);
         }
 
         public static List<string> ReadCommands(string answer, Regex allowed)
@@ -190,6 +190,24 @@ namespace EyeconVoice
             return map.TryGetValue(name, out list) && list is IEnumerable && !(list is string) ? ((IEnumerable)list).Cast<object>() : new object[0];
         }
 
+        // For when someone is waiting: the quicker model is asked too if the better one fails or is still quiet after
+        // 2.5 seconds, and whichever answers first wins.
+        static string AskEither(string rules, object[] parts, object schema)
+        {
+            var asked = new List<Task<string>> { Task.Run(() => Ask(rules, parts, schema, Model, "low", 9, 1)) };
+            if (Task.WaitAny(asked.ToArray(), 2500) == 0 && asked[0].Status == TaskStatus.RanToCompletion) { return asked[0].Result; }
+            asked.Add(Task.Run(() => Ask(rules, parts, schema, QuickModel, "low", 7, 1)));
+            Exception problem = null;
+            while (asked.Count > 0)
+            {
+                int done = Task.WaitAny(asked.ToArray());
+                if (asked[done].Status == TaskStatus.RanToCompletion) { return asked[done].Result; }
+                problem = asked[done].Exception.GetBaseException();
+                asked.RemoveAt(done);
+            }
+            throw problem as Problem ?? new Problem("Google is too slow right now, please say it again");
+        }
+
         static string Ask(string rules, object[] parts, object schema, string model, string thinking, int seconds, int attempts)
         {
             string key = Key();
@@ -199,7 +217,7 @@ namespace EyeconVoice
                 "generationConfig", Map("responseMimeType", "application/json", "responseJsonSchema", schema, "thinkingConfig", Map("thinkingLevel", thinking))));
             for (int attempt = 1; ; attempt++)
             {
-                var request = new HttpRequestMessage(HttpMethod.Post, Server + "/v1beta/models/" + model + ":generateContent");
+                var request = new HttpRequestMessage(HttpMethod.Post, Server + "/v1beta/models/" + (attempt > 2 ? QuickModel : model) + ":generateContent");
                 request.Headers.Add("x-goog-api-key", key);
                 request.Headers.ExpectContinue = false;   // saves a trip there and back
                 request.Content = new StringContent(body, Encoding.UTF8, "application/json");
@@ -213,7 +231,7 @@ namespace EyeconVoice
                 }
                 catch (AggregateException) { throw new Problem("Could not reach Gemini. Check the internet"); }
                 int status = (int)response.StatusCode;
-                if ((status == 429 || status == 503) && attempt < attempts) { Task.Delay(attempt * 8000).Wait(); continue; }
+                if ((status == 429 || status == 503) && attempt < attempts) { Task.Delay(attempt * 3000).Wait(); continue; }   // the last tries go to the other model
                 if (status == 429) { throw new Problem("Gemini's limit is used up for now"); }
                 if (status == 401 || status == 403 || (status == 400 && text.IndexOf("api key", StringComparison.OrdinalIgnoreCase) >= 0)) { throw new Problem("Gemini did not accept the key"); }
                 if (status != 200) { throw new Problem("Gemini had a problem (" + status + ")"); }

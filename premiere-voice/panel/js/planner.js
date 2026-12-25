@@ -5,7 +5,8 @@
 (function (root) {
   'use strict';
 
-  var MODEL = 'gemini-3.8-flash';
+  // The second is quicker but not as clever, for when the first is slow or busy.
+  var MODELS = ['gemini-3.8-flash', 'gemini-3.5-flash-lite'];
   var TICKS_PER_SECOND = 254016000000;
   var MAX_STEPS = 60;
 
@@ -95,9 +96,34 @@
     required: ['heard', 'steps', 'say']
   };
 
-  function request(wavBase64, timeline, amount) {
+  /*
+   * Asks the first model, and the second as well if the first fails or is still quiet after `patience`. Whichever
+   * answers first wins. Never takes longer than `limit`. ask(model) gives a promise.
+   */
+  function firstAnswer(ask, patience, limit) {
+    return new Promise(function (resolve, reject) {
+      var asked = 0, failed = 0;
+      function next() {
+        if (asked === MODELS.length) { return; }
+        ask(MODELS[asked++]).then(function (answer) { finish(resolve, answer); }, function (e) {
+          failed++;
+          if (failed === MODELS.length) { finish(reject, e); } else { next(); }
+        });
+      }
+      function finish(how, what) {
+        clearTimeout(hurry);
+        clearTimeout(end);
+        how(what);
+      }
+      var hurry = setTimeout(next, patience);
+      var end = setTimeout(function () { reject(new Error('Google is too slow right now. Please say it again.')); }, limit);
+      next();
+    });
+  }
+
+  function request(model, wavBase64, timeline, amount) {
     return {
-      path: '/v1beta/models/' + MODEL + ':generateContent',
+      path: '/v1beta/models/' + model + ':generateContent',
       body: {
         systemInstruction: { parts: [{ text: instructions(amount) }] },
         contents: [{ role: 'user', parts: [
@@ -157,7 +183,7 @@
     });
   }
 
-  var api = { STEPS: STEPS, request: request, parse: parse, toCalls: toCalls };
+  var api = { STEPS: STEPS, firstAnswer: firstAnswer, request: request, parse: parse, toCalls: toCalls };
   if (typeof module !== 'undefined' && module.exports) { module.exports = api; }
   root.VoicePlanner = api;
 }(typeof window !== 'undefined' ? window : globalThis));

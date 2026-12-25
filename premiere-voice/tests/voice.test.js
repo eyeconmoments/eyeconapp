@@ -222,3 +222,14 @@ test('replies from Gemini', () => {
   assert.throws(() => planner.parse(400, '{"error":{"message":"API key not valid."}}'), /did not accept the key/);
   assert.throws(() => planner.parse(429, ''), /limit/);
 });
+
+test('a slow or busy model does not hold up a request', async () => {
+  const later = (ms, answer) => new Promise((resolve) => { setTimeout(resolve, ms, answer); });
+  const busy = (model) => (/lite/.test(model) ? later(5, model) : Promise.reject(new Error('busy')));
+  assert.match(await planner.firstAnswer(busy, 1000, 2000), /lite/);
+  const slow = (model) => later(/lite/.test(model) ? 5 : 400, model);
+  assert.match(await planner.firstAnswer(slow, 20, 2000), /lite/);
+  assert.match(await planner.firstAnswer((model) => later(5, model), 1000, 2000), /3\.8/);
+  await assert.rejects(planner.firstAnswer(() => later(300), 10, 50), /too slow/);
+  await assert.rejects(planner.firstAnswer(() => Promise.reject(new Error('bad key')), 1000, 2000), /bad key/);
+});
