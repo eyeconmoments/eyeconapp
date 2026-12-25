@@ -298,7 +298,7 @@ namespace EyeconVoice
         static readonly object SwitchLock = new object();
         static readonly ManualResetEvent engineIdle = new ManualResetEvent(true);
         static SpeechRecognitionEngine engine;
-        static volatile bool listening;
+        static volatile bool listening, starting;
         static ClearMic clearMic;
         static string appName;
 
@@ -309,8 +309,11 @@ namespace EyeconVoice
             {
                 if (on && !listening)
                 {
+                    starting = true;
+                    Subtitles.Button("Starting...", Subtitles.Off);
                     clearMic = ClearMic.Open();
-                    Print("{\"type\":\"microphone\",\"speakersRemoved\":" + (clearMic != null ? "true" : "false") + "}");
+                    starting = false;
+                    Print("{\"type\":\"microphone\",\"speakersRemoved\":" + (clearMic != null ? "true" : "false,\"why\":\"" + Regex.Replace(ClearMic.Problem, "[^\\w .:()]+", " ").Trim() + "\"") + "}");
                     try
                     {
                         if (clearMic != null) { engine.SetInputToAudioStream(clearMic, new SpeechAudioFormatInfo(16000, AudioBitsPerSample.Sixteen, AudioChannel.Mono)); }
@@ -336,6 +339,7 @@ namespace EyeconVoice
         static void ShowState()
         {
             string app = appName == "Lightroom" ? "Lightroom" : "Premiere";
+            if (starting) { return; }
             if (!listening) { Subtitles.Button("\u25CB  Start listening", Subtitles.Off); }
             else if (!Front.Is(appName)) { Subtitles.Button("\u25CF  Waiting for " + app + "  \u25A0 Stop", Subtitles.Hearing); }
             else { Subtitles.Button("\u25CF  Listening  \u25A0 Stop", Subtitles.Accepted); }
@@ -377,9 +381,13 @@ namespace EyeconVoice
                 }
                 if (Whisper.Trouble.Length > 0) { Console.WriteLine("Speech check: a speech engine would not start. " + Whisper.Trouble); }
             }
-            using (var mic = ClearMic.Open())
+            for (int i = 0; i < 3; i++)
             {
-                Console.WriteLine("Microphone check: " + (mic != null ? "speaker sound is taken out." : "speaker sound can't be taken out here (" + ClearMic.Problem.Trim() + ")."));
+                var opening = Stopwatch.StartNew();
+                using (var mic = ClearMic.Open())
+                {
+                    Console.WriteLine("Microphone check: " + (mic != null ? "speaker sound is taken out." : "speaker sound can't be taken out here (" + ClearMic.Problem.Trim() + ").") + " (" + opening.ElapsedMilliseconds + " ms)");
+                }
             }
             return 0;
         }
