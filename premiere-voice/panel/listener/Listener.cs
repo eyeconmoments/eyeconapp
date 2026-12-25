@@ -836,6 +836,19 @@ namespace EyeconVoice
                     }
                     catch (Assistant.Problem e) { Console.WriteLine("Google check: {0} ({1} ms).", e.Message, clock.ElapsedMilliseconds); break; }
                 }
+                foreach (string request in new[] { "it's too dark and a bit cold", "a bit less than that", "edit these pictures", "fix that one", "what's for dinner tonight mum" })
+                {
+                    if (!Assistant.HasKey) { break; }
+                    var clock = Stopwatch.StartNew();
+                    try
+                    {
+                        var plan = Editor.Think(request, "Screen: develop\nPictures selected: 3\nThe picture in front:\nIMG_1.CR3, 1 of 40, no stars, no flag\nTemperature=4800 Tint=5 Exposure=-1.2 Contrast=0 Highlights=0 Shadows=0",
+                            null, phrases, ToPattern(phrases));
+                        Console.WriteLine("AI check: \"{0}\" gave [{1}] say \"{2}\" ask \"{3}\"{4} in {5} ms.", request, string.Join("; ", plan.Steps), plan.Say, plan.Question,
+                            plan.ForYou ? "" : " (not for me)", clock.ElapsedMilliseconds);
+                    }
+                    catch (Assistant.Problem e) { Console.WriteLine("AI check: {0} ({1} ms).", e.Message, clock.ElapsedMilliseconds); }
+                }
                 if (!Assistant.HasKey) { Console.WriteLine("Google check: no Gemini key saved yet, so only the engines on this PC are used."); }
                 if (Whisper.Trouble.Length > 0) { Console.WriteLine("Speech check: a speech engine would not start. " + Whisper.Trouble); }
             }
