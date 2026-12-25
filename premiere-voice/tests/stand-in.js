@@ -8,9 +8,13 @@ const LIVE = ['Cull these images.', 'Zebra crossing.', ''];
 const CLOSER = { words: 'Make it all a bit warmer', kind: 'request', command: '' };
 
 const server = http.createServer((request, response) => {
-  request.resume();
-  request.on('end', () => response.end(request.method === 'GET' ? '{}'
-    : JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify(CLOSER) }] } }] })));
+  let asked = '';
+  request.on('data', (d) => { asked += d; });
+  request.on('end', () => {
+    if (request.url.includes('gemini-3.8-flash')) { response.statusCode = 503; response.end('{}'); return; }   // busy
+    const answer = asked.includes('Lightroom') ? { commands: ['temperature'], say: '' } : CLOSER;
+    response.end(request.method === 'GET' ? '{}' : JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify(answer) }] } }] }));
+  });
 });
 
 server.on('upgrade', (request, socket) => {

@@ -120,6 +120,11 @@ if (-not (Test-Path $keyFile)) {
         if ($server -match '18999' -and $summary -ne 'heard cull these pictures, sentence') { throw 'the answers were not acted on properly' }
         if ($server -match '18998' -and $summary) { throw 'something was made up with no internet' }
     }
+    [EyeconVoice.Assistant]::Server = 'http://127.0.0.1:18999'
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $got = [EyeconVoice.Assistant]::Commands('make it warmer', $noise, @('temperature'), $allowed) -join ','
+    "With the better model busy: $got after $($clock.ElapsedMilliseconds) ms"
+    if ($got -ne 'temperature' -or $clock.ElapsedMilliseconds -gt 3000) { throw 'the other model did not step in' }
     $standIn | Stop-Process
     Remove-Item $keyFile
     foreach ($pair in ('cull these images', 'cull these pictures'), ('call the photos please', 'cull these pictures'), ('can you cull those pictures', 'cull these pictures'), ('high light', 'highlights'), ('up up', 'up up'), ('select next fine', ''), ('call them back', '')) {

@@ -74,6 +74,8 @@
   function premiere(name, args) {
     var list = ['"' + name + '"'].concat(args.map(function (a) { return JSON.stringify(a); }));
     return new Promise(function (resolve, reject) {
+      // It answers nothing while one of its own windows is waiting for a click, which would hold up everything after.
+      setTimeout(function () { reject(new Error('Premiere is not answering. Close any window it has open, then say it again.')); }, 20000);
       window.__adobe_cep__.evalScript('VE.run(' + list.join(',') + ')', function (raw) {
         var text = String(raw);
         var bar = text.indexOf('|');
@@ -119,11 +121,14 @@
   function askGemini(wavBase64, timeline) {
     var key = readKey();
     if (!key) { return Promise.reject(new Error('Paste your Gemini key in the panel first.')); }
-    var call = planner.request(wavBase64, timeline, amount());
+    return planner.firstAnswer(function (model) { return ask(planner.request(model, wavBase64, timeline, amount()), key); }, 2500, 10000);
+  }
+
+  function ask(call, key) {
     var body = JSON.stringify(call.body);
     return new Promise(function (resolve, reject) {
       var req = nodeRequire('https').request({
-        hostname: 'generativelanguage.googleapis.com', path: call.path, method: 'POST', timeout: 30000,
+        hostname: 'generativelanguage.googleapis.com', path: call.path, method: 'POST', timeout: 10000,
         headers: { 'Content-Type': 'application/json', 'Content-Length': nodeRequire('buffer').Buffer.byteLength(body), 'x-goog-api-key': key }
       }, function (res) {
         var text = '';
