@@ -77,7 +77,7 @@ namespace EyeconVoice
                 "^(make|move|turn|bring|give|lift|raise|lower|reduce|increase|warm|cool|brighten|darken|copy|select|show me|rate|flag|mark|cull|fix|crop|straighten|reset|remove|get rid|cut|split|delete|trim|put|add|zoom|shift|slide|push|pull|centre|center|fade|mute|sort|pick out|choose) ");
         }
 
-        // "next" is a phrase; "up|down*10" is any of those words, said one to ten times in a row.
+        // "next" is a phrase; "up|down*10" is any of those words, said one to ten times in a row, or "up five times".
         static GrammarBuilder ToGrammar(string[] phrases)
         {
             var choices = new Choices();
@@ -85,7 +85,13 @@ namespace EyeconVoice
             {
                 int star = phrase.IndexOf('*');
                 if (star < 0) { choices.Add(phrase.Trim()); continue; }
-                choices.Add(new GrammarBuilder(new Choices(phrase.Substring(0, star).Split('|')), 1, int.Parse(phrase.Substring(star + 1))));
+                var words = new Choices(phrase.Substring(0, star).Split('|'));
+                int most = int.Parse(phrase.Substring(star + 1));
+                choices.Add(new GrammarBuilder(words, 1, most));
+                var times = new GrammarBuilder(words);
+                times.Append(new Choices(Numbers.Skip(1).Take(most).ToArray()));
+                times.Append(new Choices("times", "time"));
+                choices.Add(times);
             }
             return new GrammarBuilder(choices);
         }
@@ -101,6 +107,34 @@ namespace EyeconVoice
                 return word + "( " + word + "){0," + (int.Parse(p.Substring(star + 1)) - 1) + "}";
             });
             return new Regex("^(" + string.Join("|", parts) + ")$");
+        }
+
+        // "plus 5 times" written out as "plus plus plus plus plus", so it is a command like any other and the AI isn't
+        // needed. Also "+5 times", "minus 3x", "plus times 4" and "plus for times". More times than the phrase list allows is left alone.
+        static string WriteOut(string text)
+        {
+            // One command, so that its "and" doesn't split it in two.
+            text = Regex.Replace(text, @"\b(temp(erature)? and exposure|exposure and temp(erature)?)( (mode|settings?))?\b", "temperature exposure", RegexOptions.IgnoreCase);
+            // "Drop contrast" is that slider and then "drop", not the other way round.
+            string sliders = string.Join("|", allPhrasesAsGiven.Where(p => p.StartsWith("activate ")).Select(p => p.Substring(9)));
+            if (sliders.Length > 0) { text = Regex.Replace(text, @"\bdrop (" + sliders + @")\b", "$1 drop", RegexOptions.IgnoreCase); }
+            string number = @"\d+|to|too|for|won|" + string.Join("|", Numbers);
+            foreach (string phrase in allPhrasesAsGiven.Where(p => p.Contains("*")))
+            {
+                string[] words = phrase.Split('*')[0].Split('|');
+                int most = int.Parse(phrase.Split('*')[1]);
+                string signs = (words.Contains("plus") ? @"|\+" : "") + (words.Contains("minus") ? @"|[-\u2212\u2013]" : "");
+                text = Regex.Replace(text, @"(?<!\w)(" + string.Join("|", words) + signs + @")(?<=\W|\b)[\s,.]*(?:(?<n>" + number + @")[\s-]*(?:more )?(?:times|time|x)|(?:times |time |x ?)(?<n>" + number + @"))\b", m =>
+                {
+                    string word = m.Groups[1].Value.ToLowerInvariant(), said = Plain(m.Groups["n"].Value), other;
+                    if (SoundsLike.TryGetValue(said, out other)) { said = other; }
+                    int count = Array.IndexOf(Numbers, said);
+                    if (count < 1 || count > most) { return m.Value; }
+                    if (!words.Contains(word)) { word = word == "+" ? "plus" : "minus"; }
+                    return string.Join(" ", Enumerable.Repeat(word, count));
+                }, RegexOptions.IgnoreCase);
+            }
+            return text;
         }
 
         // Without Whisper: how sure Windows must be before a command is acted on. A command has already beaten
@@ -174,6 +208,8 @@ namespace EyeconVoice
             plain = Regex.Replace(plain, "^(call|cool|coal|cole|kill|curl|cold|color|colour|pull) (?=(these )?pictures)", "cull ");
             plain = Regex.Replace(plain, "^(go to )?(these )?(next|previous) pictures$", "$3");
             plain = Regex.Replace(plain, "^select (these )?(first|next|previous) (\\w+)( pictures)?$", "select $2 $3");
+            // "Same as previous", "same as the last picture".
+            plain = Regex.Replace(plain, "^((do|make it|apply) )?(these )?same (edit )?(as|is) (these )?((previous|last)( (one|pictures|edit|edits))?|((one|pictures) )?before)$", "same again");
             return Regex.Replace(plain, "^cull pictures", "cull these pictures");
         }
 
@@ -182,6 +218,7 @@ namespace EyeconVoice
         public static string Meant(string plain)
         {
             string other;
+            plain = WriteOut(plain);
             if (SoundsLike.TryGetValue(plain, out other) && pattern.IsMatch(other)) { return other; }
             if (pattern.IsMatch(plain)) { return plain; }
             string tidy = Tidy(plain);
@@ -423,6 +460,7 @@ namespace EyeconVoice
         // None if any of it is something else.
         public static List<string> AllMeant(string text)
         {
+            text = WriteOut(text);
             string whole = Meant(Plain(text));
             if (whole != null) { return new List<string> { whole }; }
             var all = new List<string>();
@@ -445,7 +483,7 @@ namespace EyeconVoice
             from[words.Length] = new List<string>();
             for (int i = words.Length - 1; i >= 0; i--)
             {
-                for (int length = Math.Min(6, words.Length - i); length > 0; length--)
+                for (int length = Math.Min(10, words.Length - i); length > 0; length--)
                 {
                     string piece = string.Join(" ", words.Skip(i).Take(length));
                     if (from[i + length] == null || !pattern.IsMatch(piece)) { continue; }
@@ -505,7 +543,7 @@ namespace EyeconVoice
                     else if (match)
                     {
                         // Whisper gets carried away with "up up up", so never act more times than Windows heard words.
-                        if (IsRepeat(plain) && text.Length > 0)
+                        if (IsRepeat(Plain(better)) && text.Length > 0)
                         {
                             var words = Words(plain);
                             plain = string.Join(" ", words.Take(Math.Min(words.Length, Words(text).Length)));
@@ -731,6 +769,21 @@ namespace EyeconVoice
             }
         }
 
+        static volatile string mode = "";   // which sliders the Lightroom plugin is moving
+
+        static void ReadMode(string request)
+        {
+            if (!File.Exists(request)) { return; }
+            try
+            {
+                string text = File.ReadAllText(request).Trim();
+                if (text.Length == 0) { return; }   // still being written
+                File.Delete(request);
+                mode = text;
+            }
+            catch (IOException) { }   // still being written: next time round
+        }
+
         static void ShowState()
         {
             string app = appName == "Lightroom" ? "Lightroom" : "Premiere";
@@ -738,7 +791,7 @@ namespace EyeconVoice
             if (!listening) { Subtitles.Button("\u25CB  Start listening", Subtitles.Off); }
             else if (!Front.Is(appName)) { Subtitles.Button("\u25CF  Waiting for " + app + "  \u25A0 Stop", Subtitles.Hearing); }
             else if (!GoogleReady) { Subtitles.Button("\u25CF  Listening without Google  \u25A0 Stop", Subtitles.Accepted); }
-            else { Subtitles.Button("\u25CF  Listening  \u25A0 Stop", Subtitles.Accepted); }
+            else { Subtitles.Button("\u25CF  Listening" + (mode.Length > 0 ? ": " + mode : "") + "  \u25A0 Stop", Subtitles.Accepted); }
         }
 
         // Words the better engine should expect, most used first. Much over 400 letters makes it ten times slower.
@@ -947,7 +1000,7 @@ namespace EyeconVoice
                 engine.SpeechRecognized += (s, e) =>
                 {
                     if (ignore()) { finish(null); return; }
-                    var h = new Heard { Text = e.Result.Text, Confidence = e.Result.Confidence, Grammar = e.Result.Grammar.Name,
+                    var h = new Heard { Text = WriteOut(e.Result.Text), Confidence = e.Result.Confidence, Grammar = e.Result.Grammar.Name,
                         Audio = e.Result.Audio, Forced = sentenceNext };
                     finish(h);
                     add(h);
@@ -1001,6 +1054,7 @@ namespace EyeconVoice
                     while (File.Exists(outFile) && Process.GetProcessesByName(app).Length > 0)
                     {
                         PressRequestedKeys(outFile + ".keys");
+                        ReadMode(outFile + ".mode");
                         CullRequestedPictures(outFile + ".cull");
                         EditRequestedPicture(outFile + ".each");
                         Thread.Sleep(100);

@@ -147,6 +147,12 @@ if (-not (Test-Path $keyFile)) {
         $meant = [EyeconVoice.Listener]::AllMeant($pair[0]) -join ','
         if ($meant -ne $pair[1]) { throw "'$($pair[0])' was taken for '$meant'" }
     }
+    [EyeconVoice.Listener]::Run([string[]]('next|previous*10', 'activate contrast', 'contrast', 'temperature exposure', 'same again', 'up|down|plus|minus|drop*10'), $wav, '', 'none', $false) | Out-Null
+    foreach ($pair in ('Plus 5 times.', 'plus plus plus plus plus'), ('+3 times', 'plus plus plus'), ('minus for times', 'minus minus minus minus'), ('Drop contrast', 'contrast,drop'), ('plus 50 times', ''),
+        ('Temperature and exposure', 'temperature exposure'), ('Same as previous.', 'same again'), ('Same again, next', 'same again,next'), ('drop', 'drop')) {
+        $meant = [EyeconVoice.Listener]::AllMeant($pair[0]) -join ','
+        if ($meant -ne $pair[1]) { throw "'$($pair[0])' was taken for '$meant'" }
+    }
     [EyeconVoice.Listener]::Run($list, $wav, '', 'none', $false) | Out-Null
     foreach ($pair in ('cull these images', 'cull these pictures'), ('call the photos please', 'cull these pictures'), ('can you cull those pictures', 'cull these pictures'), ('high light', 'highlights'), ('up up', 'up up'), ('select next fine', ''), ('call them back', '')) {
         $meant = [string][EyeconVoice.Listener]::Meant($pair[0])

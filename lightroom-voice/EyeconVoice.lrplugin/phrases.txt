@@ -12,7 +12,7 @@ activate dehaze
 activate vibrance
 activate saturation
 activate sharpening
-up|down|plus|minus*10
+up|down|plus|minus|drop*10
 next|previous*10
 one
 one star
@@ -32,6 +32,9 @@ five stars
 zero stars
 no stars
 same again
+temperature and exposure
+exposure and temperature
+temperature exposure
 batch edit
 copy to selected
 undo that
