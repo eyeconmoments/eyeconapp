@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const commands = require('../panel/js/commands.js');
+const planner = require('../panel/js/planner.js');
 
 const SECOND = 254016000000;
 const FRAME = SECOND / 25;
@@ -21,12 +22,13 @@ function premiere(opts = {}) {
   function clip(track, node, start, end, o = {}) {
     const c = {
       projectItem: { nodeId: node }, start: time(start), end: time(end), disabled: false, sel: !!o.selected,
-      pos: prop('Position', o.pos || [0.5, 0.5], o.keyed), scale: prop('Scale', 100), level: prop('Level', 0.17782794),
+      pos: prop('Position', o.pos || [0.5, 0.5], o.keyed), scale: prop('Scale', 100), level: prop('Level', 0.17782794), opacity: prop('Opacity', 100), name: node + ' "take" é.mp4',
       isSelected: () => c.sel, setSelected: (v) => { c.sel = v; },
       remove: () => { track.list.splice(track.list.indexOf(c), 1); state.undo++; }
     };
     c.components = track.video
-      ? coll([{ matchName: 'AE.ADBE Motion', displayName: 'Motion', properties: coll([c.pos, c.scale], 'numItems') }], 'numItems')
+      ? coll([{ matchName: 'AE.ADBE Motion', displayName: 'Motion', properties: coll([c.pos, c.scale], 'numItems') },
+        { matchName: 'AE.ADBE Opacity', displayName: 'Opacity', properties: coll([c.opacity], 'numItems') }], 'numItems')
       : coll([{ matchName: 'internalVolume', displayName: 'Volume', properties: coll([prop('Bypass', false), c.level], 'numItems') }], 'numItems');
     return c;
   }
@@ -140,13 +142,83 @@ test('everyday commands', () => {
 test('every phrase leads to something that exists', () => {
   const src = fs.readFileSync(path.join(__dirname, '../panel/jsx/voice.jsx'), 'utf8');
   const all = commands.phrases(false);
-  assert.strictEqual(all.length, commands.GROUPS.flatMap((g) => g.commands.flatMap((c) => c.say)).length, 'no phrase used twice');
+  assert.strictEqual(all.length / 2, commands.GROUPS.flatMap((g) => g.commands.flatMap((c) => c.say)).length, 'no phrase used twice');
   for (const phrase of all) {
-    const { command: c } = commands.resolve('Premiere ' + phrase, 0.25);
+    const { command: c } = commands.resolve(phrase, 0.25);
     assert.ok(c.jsx || c.keys || c.panel, phrase);
     if (c.jsx) { assert.match(src, new RegExp(`^    ${c.jsx}: function`, 'm'), phrase); }
   }
   assert.deepStrictEqual(commands.resolve('back fifteen seconds').args, [-15]);
   assert.deepStrictEqual(commands.resolve('split here move up', 0.3).args, [0.3]);
   assert.strictEqual(commands.resolve('hello there'), null);
+});
+
+function runPlan(p, steps) {
+  p.run('begin');
+  for (const s of planner.toCalls(steps)) {
+    for (const c of s.calls) { assert.match(p.run(c.jsx, ...c.args), /^ok/, s.name); }
+  }
+  p.run('finish');
+}
+
+test('a sentence of several edits lands on the right clips and is undone in one go', () => {
+  const p = premiere();
+  const before = p.state.undo;
+  // "Split at five, move up 30 percent and scale to 120, then cut out ten to twelve"
+  runPlan(p, [
+    { do: 'split', at: 5 }, { do: 'move', at: 5, y: -30 }, { do: 'set_scale', at: 5, value: 120 },
+    { do: 'split', at: 10 }, { do: 'split', at: 12 }, { do: 'delete', at: 10 }, { do: 'change_volume', at: 12, value: -6 },
+    { do: 'set_opacity', at: 12, value: 50 }
+  ]);
+  const clips = p.v[0].list.slice().sort((a, b) => a.start.ticks - b.start.ticks);
+  assert.deepStrictEqual(clips.map((c) => [c.start.seconds, c.end.seconds]), [[0, 5], [5, 10], [12, 20]]);
+  assert.deepStrictEqual(clips.map(y), [0.5, 0.2, 0.2]);
+  assert.strictEqual(clips[1].scale.getValue(), 120);
+  assert.strictEqual(clips[2].opacity.getValue(), 50);
+  assert.strictEqual(p.a[0].list.length, 3);
+  const made = p.state.undo - before;
+  p.run('undo');
+  assert.strictEqual(p.state.undone, made);
+});
+
+test('a named track is the one that changes', () => {
+  const p = premiere();
+  const broll = p.clip(p.v[1], 'broll', 0, 20 * SECOND);
+  p.v[1].list.push(broll);
+  runPlan(p, [{ do: 'move', at: 3, track: 'V2', y: 20 }, { do: 'mute', at: 3, track: 'A2' }]);
+  assert.strictEqual(y(broll), 0.7);
+  assert.strictEqual(y(p.v[0].list[0]), 0.5);
+  assert.strictEqual(p.a[1].list[0].disabled, true);
+  assert.strictEqual(p.a[0].list[0].disabled, false);
+  assert.match(p.run('focus', 0, 'V9'), /no clip on V9/);
+});
+
+test('the timeline description is valid JSON whatever the clip is called', () => {
+  const p = premiere();
+  const d = JSON.parse(p.run('describe', 5 * SECOND).slice(3));
+  assert.strictEqual(d.playhead, 5);
+  assert.strictEqual(d.frames_per_second, 25);
+  assert.deepStrictEqual(d.clips[0], { track: 'V1', name: 'head "take" é.mp4', start: 0, end: 20, x: 50, y: 50, scale: 100 });
+});
+
+test('bad plans are refused before anything runs', () => {
+  assert.throws(() => planner.toCalls([{ do: 'format_disk' }]), /do not know/);
+  assert.throws(() => planner.toCalls([{ do: 'constructor' }]), /do not know/);
+  assert.throws(() => planner.toCalls([{ do: 'split', at: '5' }]), /could not work out the at/);
+  assert.throws(() => planner.toCalls([{ do: 'set_scale', value: 9e9 }]), /value/);
+  assert.throws(() => planner.toCalls(Array(61).fill({ do: 'play' })), /too many/);
+  const src = fs.readFileSync(path.join(__dirname, '../panel/jsx/voice.jsx'), 'utf8');
+  for (const name of Object.keys(planner.STEPS)) {
+    for (const c of planner.toCalls([{ do: name, at: 1, x: 1, y: 1, value: 5, track: 'V1' }])[0].calls) {
+      if (c.jsx) { assert.match(src, new RegExp(`^    ${c.jsx}: function`, 'm'), name); }
+    }
+  }
+});
+
+test('replies from Gemini', () => {
+  const reply = (text) => JSON.stringify({ candidates: [{ content: { parts: [{ text: 'hmm', thought: true }, { text }] } }] });
+  assert.strictEqual(planner.parse(200, reply('{"heard":"a","steps":[],"say":"b"}')).say, 'b');
+  assert.throws(() => planner.parse(200, reply('sorry')), /say it again/);
+  assert.throws(() => planner.parse(400, '{"error":{"message":"API key not valid."}}'), /did not accept the key/);
+  assert.throws(() => planner.parse(429, ''), /limit/);
 });

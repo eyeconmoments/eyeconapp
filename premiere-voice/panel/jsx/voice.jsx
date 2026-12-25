@@ -4,6 +4,7 @@
  */
 var VE = {};
 
+VE.sentenceStart = null;
 VE.lastEdit = null;   // where our last edit sits in the undo history, so "undo" takes it back in one go
 VE.MUST_BE_OPEN = 'Open a sequence in the timeline first.';
 
@@ -215,7 +216,128 @@ VE.sounds = function (seq) {
     return out;
 };
 
+VE.quote = function (text) {
+    var out = '"';
+    for (var i = 0; i < text.length; i++) {
+        var code = text.charCodeAt(i), ch = text.charAt(i);
+        if (ch === '"' || ch === '\\') { out += '\\' + ch; }
+        else if (code < 32 || code > 126) { out += '\\u' + ('000' + code.toString(16)).slice(-4); }
+        else { out += ch; }
+    }
+    return out + '"';
+};
+
+VE.seconds = function (ticks) { return Math.round(ticks / 254016000) / 1000; };
+
 VE.commands = {
+    /*
+     * The timeline as JSON for the sentence planner: at is the playhead to report. Only clips within
+     * two minutes of it, nearest first, so a wedding-length timeline stays small.
+     */
+    describe: function (at) {
+        var seq = VE.seq(), near = [], lists = [seq.videoTracks, seq.audioTracks];
+        for (var l = 0; l < 2; l++) {
+            for (var t = 0; t < lists[l].numTracks; t++) {
+                var clips = lists[l][t].clips;
+                for (var i = 0; i < clips.numItems; i++) {
+                    var start = VE.ticks(clips[i].start), end = VE.ticks(clips[i].end);
+                    var away = start > at ? start - at : (end < at ? at - end : 0);
+                    if (away <= 120 * 254016000000) {
+                        near.push({ clip: clips[i], track: (l ? 'A' : 'V') + (t + 1), video: l === 0, start: start, end: end, away: away });
+                    }
+                }
+            }
+        }
+        near.sort(function (a, b) { return a.away - b.away; });
+        var parts = [];
+        for (var n = 0; n < near.length && n < 80; n++) {
+            var c = near[n];
+            var text = '{"track":"' + c.track + '","name":' + VE.quote(String(c.clip.name || '').slice(0, 60)) +
+                ',"start":' + VE.seconds(c.start) + ',"end":' + VE.seconds(c.end);
+            if (VE.attempt(function () { return c.clip.isSelected(); }, false)) { text += ',"selected":true'; }
+            if (c.video) {
+                var pos = VE.attempt(function () { return VE.motion(c.clip, VE.POSITION).getValue(); }, null);
+                var scale = VE.attempt(function () { return VE.motion(c.clip, VE.SCALE).getValue(); }, null);
+                if (pos) { text += ',"x":' + Math.round(pos[0] * 1000) / 10 + ',"y":' + Math.round(pos[1] * 1000) / 10; }
+                if (scale !== null) { text += ',"scale":' + Math.round(scale * 10) / 10; }
+            }
+            parts.push(text + '}');
+        }
+        return '{"playhead":' + VE.seconds(at) + ',"end":' + VE.seconds(Number(seq.end)) +
+            ',"frames_per_second":' + Math.round(254016000000 / VE.frame(seq) * 1000) / 1000 +
+            ',"clips_shown":' + parts.length + ',"clips_nearby":' + near.length + ',"clips":[' + parts.join(',') + ']}';
+    },
+
+    /* Everything between begin and finish is undone together. */
+    begin: function () {
+        VE.sentenceStart = VE.undoIndex();
+        return '';
+    },
+
+    finish: function () {
+        var now = VE.undoIndex();
+        if (VE.sentenceStart !== null && now !== null && now > VE.sentenceStart) {
+            VE.lastEdit = { from: VE.sentenceStart, to: now };
+        }
+        return '';
+    },
+
+    /* Selects the clip at a time and/or on a track (like "V2"), so the next command works on it. */
+    focus: function (at, trackName) {
+        var seq = VE.seq();
+        if (at !== null) { VE.movePlayhead(seq, at); }
+        if (trackName === null) {
+            VE.commands.deselect();
+            return VE.commands.selectClip();
+        }
+        var audio = trackName.charAt(0) === 'A';
+        var track = (audio ? seq.audioTracks : seq.videoTracks)[Number(trackName.slice(1)) - 1];
+        var clip = track ? VE.clipAt(track, VE.playhead(seq)) : null;
+        if (!clip) { throw new Error('There is no clip on ' + trackName + ' there.'); }
+        VE.commands.deselect();
+        clip.setSelected(true, true);
+        var sound = audio ? [] : VE.soundOf(seq, clip);
+        for (var i = 0; i < sound.length; i++) { sound[i].clip.setSelected(true, true); }
+        return 'Selected';
+    },
+
+    deselect: function () {
+        var old = VE.selected(VE.seq());
+        for (var i = 0; i < old.length; i++) { old[i].clip.setSelected(false, false); }
+        return 'Deselected';
+    },
+
+    goToTicks: function (at) {
+        VE.movePlayhead(VE.seq(), at);
+        return 'Moved the playhead';
+    },
+
+    setPosition: function (x, y) {
+        var clips = VE.pictures(VE.seq());
+        for (var i = 0; i < clips.length; i++) { VE.setPosition(clips[i], x, y); }
+        return 'Moved';
+    },
+
+    setScale: function (percent) {
+        var clips = VE.pictures(VE.seq());
+        for (var i = 0; i < clips.length; i++) { VE.motion(clips[i], VE.SCALE).setValue(percent, true); }
+        return 'Scaled';
+    },
+
+    setOpacity: function (percent) {
+        var clips = VE.pictures(VE.seq());
+        for (var i = 0; i < clips.length; i++) {
+            var c = VE.component(clips[i], 'AE.ADBE Opacity', 'Opacity');
+            if (!c) { throw new Error('That clip has no opacity setting.'); }
+            var p = c.properties[0];
+            if (VE.attempt(function () { return p.isTimeVarying(); }, false)) {
+                throw new Error('That clip has opacity keyframes, so I left it alone.');
+            }
+            p.setValue(percent, true);
+        }
+        return 'Opacity set';
+    },
+
     /* Playhead in ticks; the panel reads it twice to tell whether the video is playing. */
     position: function () { return String(VE.playhead(VE.seq())); },
 
@@ -304,10 +426,9 @@ VE.commands = {
 
     selectClip: function () {
         var seq = VE.seq();
-        var old = VE.selected(seq);
         var hit = VE.pick(seq, VE.playhead(seq));
         var sound = VE.soundOf(seq, hit.clip);
-        for (var i = 0; i < old.length; i++) { old[i].clip.setSelected(false, false); }
+        VE.commands.deselect();
         hit.clip.setSelected(true, true);
         for (var j = 0; j < sound.length; j++) { sound[j].clip.setSelected(true, true); }
         return 'Selected';
@@ -407,10 +528,11 @@ VE.commands = {
         return off ? 'Muted' : 'Unmuted';
     },
 
-    addMarker: function (at) {
+    addMarker: function (at, name) {
         var seq = VE.seq();
         var t = VE.snap(seq, at === null ? VE.playhead(seq) : at);
-        seq.markers.createMarker(t / 254016000000);
+        var marker = seq.markers.createMarker(t / 254016000000);
+        if (name) { marker.name = name; }
         return 'Marker added';
     },
 

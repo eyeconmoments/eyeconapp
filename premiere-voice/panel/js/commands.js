@@ -98,7 +98,9 @@
 
   /* The phrases the recogniser listens for. */
   function phrases(needWake) {
-    return Object.keys(byPhrase).map(function (p) { return needWake ? WAKE + ' ' + p : p; });
+    var plain = Object.keys(byPhrase);
+    var woken = plain.map(function (p) { return WAKE + ' ' + p; });
+    return needWake ? woken : plain.concat(woken);
   }
 
   /* Turns a heard phrase into {phrase, command, args}, or null. */

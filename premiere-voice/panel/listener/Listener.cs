@@ -3,9 +3,11 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
+using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Speech.Recognition;
+using System.Text.RegularExpressions;
 using System.Threading;
 
 namespace EyeconVoice
@@ -30,6 +32,23 @@ namespace EyeconVoice
                 ?? english.FirstOrDefault();
         }
 
+        // Set from stdin: treat whatever is said next as a sentence, without the wake word.
+        static volatile bool sentenceNext;
+
+        static string WavBase64(RecognizedAudio audio)
+        {
+            using (var stream = new MemoryStream())
+            {
+                audio.WriteToWaveStream(stream);
+                return Convert.ToBase64String(stream.ToArray());
+            }
+        }
+
+        static bool StartsWithWakeWord(string text)
+        {
+            return Regex.IsMatch(text, @"^(hey |ok |okay )?premi(ere|er|eres|ers)\b", RegexOptions.IgnoreCase);
+        }
+
         public static int Run(string[] phrases, string waveFile)
         {
             var info = PickRecognizer();
@@ -43,17 +62,32 @@ namespace EyeconVoice
                 var commands = new GrammarBuilder(new Choices(phrases.Where(p => p.Length > 0).ToArray()));
                 commands.Culture = info.Culture;
                 engine.LoadGrammar(new Grammar(commands) { Name = "commands" });
+                // "Premiere, <anything>": the panel sends the recording off to be understood.
+                var sentence = new GrammarBuilder("premiere");
+                sentence.AppendDictation();
+                sentence.Culture = info.Culture;
+                engine.LoadGrammar(new Grammar(sentence) { Name = "sentence" });
                 // Soaks up ordinary talking, so it isn't forced into the nearest command.
                 engine.LoadGrammar(new DictationGrammar { Name = "other" });
                 engine.EndSilenceTimeout = TimeSpan.FromMilliseconds(250);
-                engine.EndSilenceTimeoutAmbiguous = TimeSpan.FromMilliseconds(500);
+                engine.EndSilenceTimeoutAmbiguous = TimeSpan.FromMilliseconds(900);
 
                 var finished = new ManualResetEvent(false);
                 engine.SpeechRecognized += (s, e) =>
                 {
-                    if (e.Result.Grammar.Name != "commands") { return; }
+                    bool isCommand = e.Result.Grammar.Name == "commands";
+                    bool isSentence = !isCommand && (sentenceNext || e.Result.Grammar.Name == "sentence" || StartsWithWakeWord(e.Result.Text));
+                    if (!isCommand && !isSentence) { return; }
                     double age = e.Result.Audio == null ? 0 : (DateTime.Now - e.Result.Audio.StartTime).TotalMilliseconds;
                     if (waveFile.Length > 0 || age < 0 || age > 15000) { age = 0; }
+                    if (isSentence)
+                    {
+                        if (e.Result.Audio == null) { return; }
+                        sentenceNext = false;
+                        Print(string.Format(CultureInfo.InvariantCulture, "{{\"type\":\"sentence\",\"ageMs\":{0:0},\"audio\":\"{1}\"}}",
+                            age, WavBase64(e.Result.Audio)));
+                        return;
+                    }
                     Print(string.Format(CultureInfo.InvariantCulture,
                         "{{\"type\":\"heard\",\"text\":\"{0}\",\"confidence\":{1:0.000},\"ageMs\":{2:0}}}",
                         e.Result.Text, e.Result.Confidence, age));
@@ -87,7 +121,8 @@ namespace EyeconVoice
                 string line;
                 while ((line = Console.In.ReadLine()) != null)
                 {
-                    if (line.StartsWith("KEYS ")) { Keys.Press(line.Substring(5).Trim()); }
+                    if (line.StartsWith("KEYS ")) { Print("{\"type\":\"keys\",\"ok\":" + (Keys.Press(line.Substring(5).Trim()) ? "true" : "false") + "}"); }
+                    if (line == "SENTENCE") { sentenceNext = true; }
                 }
                 engine.RecognizeAsyncCancel();
                 return 0;
@@ -121,9 +156,9 @@ namespace EyeconVoice
                 keybd_event(key, (byte)MapVirtualKey(key, 0), flags, UIntPtr.Zero);
             }
 
-            public static void Press(string combo)
+            public static bool Press(string combo)
             {
-                if (!PremiereInFront()) { Error("Click your Premiere timeline, then say it again."); return; }
+                if (!PremiereInFront()) { return false; }
                 var keys = new List<byte>();
                 foreach (var part in combo.Split('+'))
                 {
@@ -134,6 +169,7 @@ namespace EyeconVoice
                 foreach (var k in keys) { Send(k, false); }
                 keys.Reverse();
                 foreach (var k in keys) { Send(k, true); }
+                return true;
             }
         }
     }

@@ -1,7 +1,9 @@
 # Voice Editor for Premiere Pro (Windows)
 
-A docked panel that edits when you speak. Listening uses the speech recognition built into Windows, so it is
-free, works offline, and no sound leaves the PC.
+A docked panel that edits when you speak. Set phrases use the speech recognition built into Windows, so they are
+free, work offline, and never leave the PC. Whole sentences ("Premiere, split here, move it up 30 percent, then ...")
+are sent to Gemini with your own key, along with nearby clip names, and come back as a list of steps from
+`panel/js/planner.js`. Anything not on that list is refused.
 
 **Install:** double-click `Install Voice Editor.cmd`, restart Premiere, then open Window > Extensions > Voice Editor.
 
