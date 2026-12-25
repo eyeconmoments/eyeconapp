@@ -18,6 +18,11 @@ to Gemini along with nearby clip names, the frame on screen and the last few thi
 
 - "Split here, move up" cuts the talking head (and its sound) where the playhead was when you started speaking,
   and moves everything after the cut up by the "Move up by" amount. "Split here, move back" ends that section.
+- "Save these effects as TikTok style edit 1" keeps the picture effects, settings and keyframes of the selected clips, with any
+  separate sound file selected under them, and
+  "paste TikTok style edit 1" puts them on others, in any project. Looks are in `%APPDATA%\EyeconVoiceEditor\looks.json`. A look from
+  several clips goes on in the same order, starting again when it runs out. Premiere's scripting can't copy masks, text, transitions or some plug-in settings; the panel says what is missing where it can tell. Glides that
+  ease are pasted with a keyframe every other frame.
 - "Undo that" takes back a whole voice edit at once.
 - Phrases marked `keys` in `panel/js/commands.js` press Premiere's default shortcuts, so they need the timeline
   clicked first and won't match a customised keyboard layout.

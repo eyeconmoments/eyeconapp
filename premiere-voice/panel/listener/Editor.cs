@@ -22,6 +22,7 @@ namespace EyeconVoice
             "- edit_each: for several pictures that each need their own edit (\"edit these\", \"fix the exposure on all of them\"). You will be shown every selected picture in turn, with `goal`, so put everything they asked for in it. For the same change on all of them, use adjust.\n" +
             "Rules:\n" +
             "- \"These\", \"them\" or \"all\" means the selected pictures. If only one is selected and they clearly mean every picture, begin with the command \"select all\".\n" +
+            "- \"This one\", \"that one\" or \"it\" is only the picture in front, even if several are selected: use adjust on current, choosing the settings yourself from what you see, never edit_each.\n" +
             "- Keep skin natural and edits tasteful unless they ask for something strong.\n" +
             "- If something you need is really unclear, give no steps and put one short question in `question`. Don't ask about what you can sensibly decide yourself. If they are answering your last question, carry on with what they first asked for.\n" +
             "- If you can't do it (cropping to a shape, masks, removing objects, exporting, deleting), give no steps and say so in `say`.\n" +

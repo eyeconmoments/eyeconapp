@@ -229,7 +229,269 @@ VE.quote = function (text) {
 
 VE.seconds = function (ticks) { return Math.round(ticks / 254016000) / 1000; };
 
+/* ---- looks: the picture effects and settings of some clips, saved to use again */
+
+/* The value as text the panel can read. */
+VE.text = function (v) {
+    if (v === null || v === undefined) { return 'null'; }
+    if (typeof v === 'boolean') { return String(v); }
+    if (typeof v === 'number') { return isFinite(v) ? String(v) : 'null'; }
+    if (typeof v === 'string') { return VE.quote(v); }
+    if (typeof v.length === 'number') {
+        var parts = [];
+        for (var i = 0; i < v.length; i++) { parts.push(VE.text(v[i])); }
+        return '[' + parts.join(',') + ']';
+    }
+    return 'null';
+};
+
+VE.same = function (a, b) {
+    if (a && b && typeof a === 'object' && typeof b === 'object' && a.length === b.length) {
+        for (var i = 0; i < a.length; i++) { if (!VE.same(a[i], b[i])) { return false; } }
+        return true;
+    }
+    if (typeof a === 'number' && typeof b === 'number') { return Math.abs(a - b) <= 0.001 * Math.max(1, Math.abs(a)); }
+    return VE.text(a) === VE.text(b);
+};
+
+/* Colours come out of getValue as one huge number that can't be put back, so they are read as [alpha, r, g, b]. */
+VE.isColour = function (v) { return typeof v === 'number' && Math.abs(v) > 1e12; };
+
+/* Picture clips in the order they are seen: those starting between from and to, or else the selected ones or the current one. */
+VE.lookClips = function (seq, from, to) {
+    var out = [], current = null;
+    if (from === null) {
+        for (var s = 0, sel = VE.selected(seq), any = false; s < sel.length; s++) { any = any || sel[s].video; }
+        if (!any) { current = VE.pick(seq, VE.playhead(seq)); return [current]; }
+    }
+    for (var t = 0; t < seq.videoTracks.numTracks; t++) {
+        var clips = seq.videoTracks[t].clips;
+        if (VE.attempt(function () { return seq.videoTracks[t].isLocked(); }, false)) { continue; }
+        for (var i = 0; i < clips.numItems; i++) {
+            var start = VE.ticks(clips[i].start);
+            // Half a frame of room, as the times went through seconds.
+            if (from === null ? clips[i].isSelected() : (start >= from - VE.frame(seq) / 2 && start < to - VE.frame(seq) / 2)) {
+                out.push({ index: t, clip: clips[i] });
+            }
+        }
+    }
+    if (!out.length) { throw new Error('There are no video clips there.'); }
+    out.sort(function (a, b) { return VE.ticks(a.clip.start) - VE.ticks(b.clip.start) || a.index - b.index; });
+    return out;
+};
+
+/* Sounds in the same stretch that don't belong to one of the clips: a whoosh, some music. */
+VE.soundsUnder = function (seq, clips, from, to) {
+    var out = [];
+    for (var t = 0; t < seq.audioTracks.numTracks; t++) {
+        var list = seq.audioTracks[t].clips;
+        for (var i = 0; i < list.numItems; i++) {
+            var a = list[i], start = VE.ticks(a.start), own = false;
+            if (from === null ? !a.isSelected() : (start < from - VE.frame(seq) / 2 || start >= to - VE.frame(seq) / 2)) { continue; }
+            for (var c = 0; c < clips.length; c++) {
+                if (VE.nodeId(a) !== null && VE.nodeId(a) === VE.nodeId(clips[c].clip)) { own = true; }
+            }
+            if (!own) { out.push(a); }
+        }
+    }
+    return out;
+};
+
+VE.between = function (a, b, part) {
+    if (typeof a === 'number') { return a + (b - a) * part; }
+    var out = [];
+    for (var i = 0; i < a.length; i++) { out.push(a[i] + (b[i] - a[i]) * part); }
+    return out;
+};
+
+VE.time = function (ticks) {
+    var t = new Time();
+    t.ticks = String(ticks);
+    return t;
+};
+
+/*
+ * Premiere won't say how a keyframe eases, so a glide that isn't straight is kept as it moves, with a keyframe
+ * every other frame.
+ */
+VE.glide = function (p, a, b, frame) {
+    var from = VE.ticks(a), to = VE.ticks(b), extra = [];
+    var first = p.getValueAtKey(a), last = p.getValueAtKey(b);
+    if (typeof first !== 'number' && !(first && typeof first === 'object')) { return extra; }
+    if (to - from > 250 * frame) { return extra; }
+    for (var q = 1, straight = true; q < 4; q++) {
+        if (!VE.same(p.getValueAtTime(VE.time(Math.round(from + (to - from) * q / 4))), VE.between(first, last, q / 4))) { straight = false; }
+    }
+    for (var t = from + 2 * frame; !straight && t < to - frame / 2; t += 2 * frame) { extra.push([t, p.getValueAtTime(VE.time(t))]); }
+    return extra;
+};
+
+VE.readEffects = function (clip, seq) {
+    var effects = [];
+    for (var e = 0; e < clip.components.numItems; e++) {
+        var c = clip.components[e], settings = [];
+        for (var s = 0; s < c.properties.numItems; s++) {
+            settings.push(VE.attempt(function () { return VE.readSetting(c.properties[s], VE.ticks(clip.inPoint), VE.frame(seq)); }, 'null'));
+        }
+        effects.push('{"match":' + VE.quote(String(c.matchName)) + ',"name":' + VE.quote(String(c.displayName)) + ',"settings":[' + settings.join(',') + ']}');
+    }
+    return '[' + effects.join(',') + ']';
+};
+
+VE.readSetting = function (p, from, frame) {
+    if (VE.attempt(function () { return p.isTimeVarying(); }, false)) {
+        var times = p.getKeys(), keys = [];
+        for (var k = 0; times && k < times.length; k++) {
+            // Keyframes count from the start of the footage, so keep how far into the clip they are.
+            var some = [[VE.ticks(times[k]), p.getValueAtKey(times[k])]];
+            if (k + 1 < times.length) { some = some.concat(VE.glide(p, times[k], times[k + 1], frame)); }
+            for (var n = 0; n < some.length; n++) { keys.push('[' + (some[n][0] - from) + ',' + VE.text(some[n][1]) + ']'); }
+        }
+        return '{"keys":[' + keys.join(',') + ']}';
+    }
+    var v = p.getValue();
+    return VE.isColour(v) ? '{"colour":' + VE.text(p.getColorValue()) + '}' : '{"value":' + VE.text(v) + '}';
+};
+
+/* Returns false if Premiere did not take the setting. */
+VE.writeSetting = function (p, saved, from) {
+    if (VE.attempt(function () { return p.isTimeVarying(); }, false)) { p.setTimeVarying(false); }
+    if (saved.colour) {
+        var c = saved.colour;
+        if (VE.text(p.getColorValue()) !== VE.text(c)) { p.setColorValue(c[0], c[1], c[2], c[3], true); }
+        return VE.text(p.getColorValue()) === VE.text(c);
+    }
+    if (saved.keys) {
+        p.setTimeVarying(true);
+        var wanted = {};
+        for (var k = 0; k < saved.keys.length; k++) {
+            var time = VE.time(from + saved.keys[k][0]);
+            wanted[time.ticks] = true;
+            p.addKey(time);
+            p.setValueAtKey(time, saved.keys[k][1], true);
+        }
+        // Turning keyframes on can add one of its own.
+        var now = p.getKeys() || [];
+        for (var n = now.length - 1; n >= 0; n--) { if (!wanted[now[n].ticks]) { p.removeKey(now[n]); } }
+        return (p.getKeys() || []).length === saved.keys.length;
+    }
+    if (saved.value === null) { return true; }
+    if (!VE.same(p.getValue(), saved.value)) { p.setValue(saved.value, true); }
+    return VE.same(p.getValue(), saved.value);
+};
+
+/* The nth effect of this kind on the clip, or null. */
+VE.effect = function (clip, matchName, nth) {
+    for (var i = 0; i < clip.components.numItems; i++) {
+        if (clip.components[i].matchName === matchName && nth-- === 0) { return clip.components[i]; }
+    }
+    return null;
+};
+
+VE.addEffect = function (trackIndex, clip, name) {
+    var effect = qe.project.getVideoEffectByName(name);
+    if (!effect) { return; }
+    var track = qe.project.getActiveSequence().getVideoTrackAt(trackIndex);
+    for (var i = 0; i < track.numItems; i++) {
+        var item = track.getItemAt(i);
+        if (String(item.type) !== 'Empty' && VE.ticks(item.start) === VE.ticks(clip.start)) { item.addVideoEffect(effect); return; }
+    }
+};
+
+/* trackIndex is null for a sound, which only keeps the effects every sound has. */
+VE.writeEffects = function (clip, effects, trackIndex, miss) {
+    var count = {}, found = [], e;
+    for (e = 0; e < effects.length; e++) {
+        var nth = count['_' + effects[e].match] || 0;
+        count['_' + effects[e].match] = nth + 1;
+        found.push(nth);
+        if (trackIndex !== null && !VE.effect(clip, effects[e].match, nth)) {
+            VE.attempt(function () { VE.addEffect(trackIndex, clip, effects[e].name); }, null);
+        }
+    }
+    for (e = 0; e < effects.length; e++) {
+        var c = VE.effect(clip, effects[e].match, found[e]);
+        if (!c) { miss(effects[e].name); continue; }
+        for (var s = 0; s < effects[e].settings.length && s < c.properties.numItems; s++) {
+            var saved = effects[e].settings[s];
+            if (saved && !VE.attempt(function () { return VE.writeSetting(c.properties[s], saved, VE.ticks(clip.inPoint)); }, false)) { miss(effects[e].name); }
+        }
+    }
+};
+
+VE.findMedia = function (bin, path) {
+    for (var i = 0; i < bin.children.numItems; i++) {
+        var item = bin.children[i];
+        if (item.children && item.children.numItems) {
+            var inside = VE.findMedia(item, path);
+            if (inside) { return inside; }
+        } else if (VE.attempt(function () { return String(item.getMediaPath()); }, '') === path) { return item; }
+    }
+    return null;
+};
+
+/* Puts the sound on an audio track that is free there, never over anything. Returns the new clip, or null. */
+VE.placeSound = function (seq, sound, start) {
+    var root = app.project.rootItem, item = VE.findMedia(root, sound.path), all = VE.tracks(seq.audioTracks);
+    if (!item) {
+        VE.attempt(function () { app.project.importFiles([sound.path], true, root, false); }, null);
+        item = VE.findMedia(root, sound.path);
+    }
+    if (!item) { return null; }
+    for (var t = 0; t < all.length; t++) {
+        var clips = all[t].track.clips, free = !all[t].locked;
+        for (var i = 0; i < clips.numItems; i++) {
+            if (VE.ticks(clips[i].start) < start + sound.length && VE.ticks(clips[i].end) > start) { free = false; }
+        }
+        if (!free) { continue; }
+        var oldIn = VE.attempt(function () { return item.getInPoint(); }, null), oldOut = VE.attempt(function () { return item.getOutPoint(); }, null);
+        try {
+            item.setInPoint(String(sound.from), 4);   // text is ticks, a number is seconds
+            item.setOutPoint(String(sound.from + sound.length), 4);
+            all[t].track.overwriteClip(item, start / 254016000000);
+        } finally {
+            if (oldIn && oldOut) { VE.attempt(function () { item.setInPoint(oldIn.ticks, 4); item.setOutPoint(oldOut.ticks, 4); }, null); }
+        }
+        return VE.clipAt(all[t].track, start + VE.frame(seq) / 2);
+    }
+    return null;
+};
+
 VE.commands = {
+    /* What the clips look like, for the panel to keep: a list of effects for each clip, in order. */
+    readLook: function (from, to) {
+        var seq = VE.seq(), clips = VE.lookClips(seq, from, to), out = [], sounds = [];
+        if (clips.length > 50) { throw new Error('That is too many clips for one look. Select 50 or fewer.'); }
+        for (var i = 0; i < clips.length; i++) { out.push(VE.readEffects(clips[i].clip, seq)); }
+        var under = VE.soundsUnder(seq, clips, from, to), start = VE.ticks(clips[0].clip.start);
+        for (var n = 0; n < under.length; n++) {
+            var path = VE.attempt(function () { return String(under[n].projectItem.getMediaPath()); }, '');
+            // Placing a video file's sound would bring its picture along.
+            if (!/\.(wav|mp3|m4a|aac|aif|aiff|flac|ogg|wma)$/i.test(path)) {
+                throw new Error('I can only keep sounds that are sound files, and ' + under[n].name + ' is not one. Deselect it and say it again.');
+            }
+            sounds.push('{"path":' + VE.quote(path) + ',"at":' + (VE.ticks(under[n].start) - start) + ',"from":' + VE.ticks(under[n].inPoint) +
+                ',"length":' + (VE.ticks(under[n].end) - VE.ticks(under[n].start)) + ',"effects":' + VE.readEffects(under[n], seq) + '}');
+        }
+        return '{"clips":[' + out.join(',') + '],"sounds":[' + sounds.join(',') + ']}';
+    },
+
+    /* The first clip gets the look of the first saved one and so on, starting again when they run out. */
+    pasteLook: function (look, from, to) {
+        var seq = VE.seq(), clips = VE.lookClips(seq, from, to), missed = {}, names = [];
+        function miss(name) { if (!missed[name]) { missed[name] = true; names.push(name); } }
+        // Before anything is placed, as that can change what is selected.
+        for (var i = 0; i < clips.length; i++) {
+            VE.writeEffects(clips[i].clip, look.clips[i % look.clips.length], clips[i].index, miss);
+        }
+        for (var n = 0; n < look.sounds.length; n++) {
+            var sound = look.sounds[n], placed = VE.placeSound(seq, sound, VE.ticks(clips[0].clip.start) + sound.at);
+            if (placed) { VE.writeEffects(placed, sound.effects, null, miss); } else { miss('the sound ' + sound.path.replace(/^.*[\\\/]/, '')); }
+        }
+        return 'Pasted on ' + clips.length + (clips.length === 1 ? ' clip' : ' clips') +
+            (names.length ? ', but not all of this came across: ' + names.slice(0, 4).join(', ') : '');
+    },
+
     /*
      * The timeline as JSON for the sentence planner: at is the playhead to report. Only clips within
      * two minutes of it, nearest first, so a wedding-length timeline stays small.
