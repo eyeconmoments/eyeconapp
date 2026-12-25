@@ -107,7 +107,11 @@ $chat = @(Hear @('Hang on a second', 'What time is it', 'I will call them back t
     'She said the exposure was fine', 'Who is next in the queue', 'I need five minutes', 'Reset the router please',
     'Can you copy that to the other computer', 'What are the highlights of the day', 'Is that the same one again') $lightroom)
 "Unsure, so ignored: $(($chat | Where-Object { $_.type -eq 'unsure' } | ForEach-Object { "$($_.text) $($_.confidence)" }) -join ', ')"
-$chat = @($chat | Where-Object { $_.type -ne 'unsure' })
+# Turn the lights, reset the router and copy that do sound like requests. Gemini is told to do nothing with those.
+$asked = @($chat | Where-Object { $_.type -eq 'sentence' }).Count
+"Ordinary talking taken for a request: $asked (3 are expected)"
+if ($asked -gt 3) { throw 'ordinary talking was taken for requests' }
+$chat = @($chat | Where-Object { $_.type -ne 'unsure' -and $_.type -ne 'sentence' })
 "Ordinary talking set off $($chat.Count) Lightroom commands: $(($chat | ForEach-Object { "$($_.text) $($_.confidence)" }) -join ', ')"
 if ($chat.Count -gt 0) { throw 'ordinary talking set off Lightroom commands' }
 if ($missed.Count -gt 6) { throw 'too many Lightroom phrases missed' }
