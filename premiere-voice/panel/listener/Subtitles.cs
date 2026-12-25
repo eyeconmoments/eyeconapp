@@ -1,5 +1,6 @@
-// A line of text at the bottom left of the screen showing what was heard. It floats above everything,
-// lets clicks through, never takes the keyboard, and fades away by itself.
+// Captions at the bottom left of the screen: what was heard, then back to a small "Listening" sign that
+// stays for as long as the microphone is on. Floats above everything, lets clicks through and never takes
+// the keyboard.
 using System;
 using System.Drawing;
 using System.Runtime.InteropServices;
@@ -10,9 +11,9 @@ namespace EyeconVoice
 {
     public static class Subtitles
     {
-        public static readonly Color Good = Color.White;
-        public static readonly Color Unsure = Color.FromArgb(255, 200, 90);
-        public static readonly Color Quiet = Color.FromArgb(170, 170, 170);
+        public static readonly Color Hearing = Color.FromArgb(255, 214, 64);
+        public static readonly Color Accepted = Color.FromArgb(90, 225, 120);
+        public static readonly Color NotUnderstood = Color.FromArgb(255, 105, 95);
 
         const int StayMs = 3000;
         const int MaxLength = 90;
@@ -47,7 +48,9 @@ namespace EyeconVoice
             [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int width, int height, uint flags);
 
             readonly Label label = new Label();
-            readonly System.Windows.Forms.Timer hide = new System.Windows.Forms.Timer();
+            readonly Font captionFont = new Font("Segoe UI", 18f);
+            readonly Font signFont = new Font("Segoe UI", 11f);
+            readonly System.Windows.Forms.Timer backToSign = new System.Windows.Forms.Timer();
 
             public Box()
             {
@@ -57,11 +60,10 @@ namespace EyeconVoice
                 BackColor = Color.FromArgb(20, 20, 20);
                 Opacity = 0.88;
                 label.AutoSize = true;
-                label.Font = new Font("Segoe UI", 18f);
                 label.Padding = new Padding(14, 8, 14, 8);
                 Controls.Add(label);
-                hide.Interval = StayMs;
-                hide.Tick += (s, e) => { hide.Stop(); Hide(); };
+                backToSign.Interval = StayMs;
+                backToSign.Tick += (s, e) => { backToSign.Stop(); Place("\u25CF Listening", Accepted, signFont); };
             }
 
             protected override bool ShowWithoutActivation { get { return true; } }
@@ -78,6 +80,14 @@ namespace EyeconVoice
 
             public void Display(string text, Color color)
             {
+                Place(text, color, captionFont);
+                backToSign.Stop();
+                backToSign.Start();
+            }
+
+            void Place(string text, Color color, Font font)
+            {
+                label.Font = font;
                 label.Text = text;
                 label.ForeColor = color;
                 var size = label.PreferredSize;
@@ -86,8 +96,6 @@ namespace EyeconVoice
                 if (!Visible) { Show(); }
                 // -1: above all other windows. 0x10: without taking focus.
                 SetWindowPos(Handle, new IntPtr(-1), area.Left + 24, area.Bottom - size.Height - 24, size.Width, size.Height, 0x10);
-                hide.Stop();
-                hide.Start();
             }
         }
     }

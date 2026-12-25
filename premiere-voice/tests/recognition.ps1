@@ -29,13 +29,14 @@ function Hear([string[]]$sentences, [string]$listenFor = $phraseFile) {
 }
 
 $heard = @(Hear $phrases | Where-Object { $_.type -eq 'heard' })
-$sure = @($heard | Where-Object { $_.confidence -ge 0.6 } | ForEach-Object { $_.text })
+$sure = @($heard | ForEach-Object { $_.text })
 $missed = @($phrases | Where-Object { $sure -notcontains $_ })
 "Recognised $($phrases.Count - $missed.Count) of $($phrases.Count). Missed: $($missed -join ', ')"
 $wrong = @($sure | Where-Object { $phrases -notcontains $_ })
 $chat = Hear @('So today I want to talk about our wedding packages', 'The weather was lovely and everyone had a great time',
-    'You can book us for next summer', 'I really liked the flowers on the table')
-$mistaken = @($chat | Where-Object { $_.type -eq 'sentence' -or $_.confidence -ge 0.6 })
+    'You can book us for next summer', 'I really liked the flowers on the table', 'Hang on a second', 'What time is it',
+    'I will call them back tomorrow', 'Can you pass me that please', 'Yeah that looks good', 'Turn the lights up in here')
+$mistaken = @($chat)
 $spoken = @('Premiere, split here and move it up thirty percent, then make it a bit bigger',
     'Premiere, cut out the next two seconds and close the gap',
     'Premiere, turn the music down by six decibels and put a marker at ten seconds')
@@ -54,10 +55,14 @@ if ($mistaken.Count -gt 0) { throw 'ordinary talking set off commands' }
 $lightroom = Join-Path (Split-Path $root) 'lightroom-voice/EyeconVoice.lrplugin/phrases.txt'
 $say = @([IO.File]::ReadAllLines($lightroom) | Where-Object { $_ -and $_ -notmatch '\*' })
 $repeats = @('up', 'down', 'up up', 'up up up', 'up up up up up', 'down down down down')
-$got = @(Hear ($say + $repeats) $lightroom | Where-Object { $_.type -eq 'heard' -and $_.confidence -ge 0.6 } | ForEach-Object { $_.text })
+$got = @(Hear ($say + $repeats) $lightroom | Where-Object { $_.type -eq 'heard' } | ForEach-Object { $_.text })
 $missed = @(($say + $repeats) | Where-Object { $got -notcontains $_ })
 "Lightroom: recognised $($say.Count + $repeats.Count - $missed.Count) of $($say.Count + $repeats.Count). Missed: $($missed -join ', ')"
 "Heard for up and down: $(($got | Where-Object { $_ -match '^(up|down)' }) -join ' / ')"
+$chat = @(Hear @('Hang on a second', 'What time is it', 'I will call them back tomorrow', 'Can you pass me that please',
+    'Yeah that looks good', 'The bride looks lovely in this one', 'Turn the lights up in here') $lightroom)
+"Ordinary talking set off $($chat.Count) Lightroom commands: $(($chat | ForEach-Object { "$($_.text) $($_.confidence)" }) -join ', ')"
+if ($chat.Count -gt 0) { throw 'ordinary talking set off Lightroom commands' }
 if ($missed.Count -gt 4) { throw 'too many Lightroom phrases missed' }
 
 # Listening to a live microphone isn't possible on the test machine, so just check the helper starts,

@@ -46,9 +46,9 @@ jobs:
             $img.Save("$PWD\$name.png")
           }
           [EyeconVoice.Subtitles]::Start()
-          [EyeconVoice.Subtitles]::Show('activate exposure', [EyeconVoice.Subtitles]::Good); Start-Sleep -Milliseconds 700; Snap 'subtitle-good'
-          [EyeconVoice.Subtitles]::Show('activate exposure?  Say it again', [EyeconVoice.Subtitles]::Unsure); Start-Sleep -Milliseconds 700; Snap 'subtitle-unsure'
-          Start-Sleep 4; Snap 'subtitle-gone'
+          [EyeconVoice.Subtitles]::Show('activate exposure', [EyeconVoice.Subtitles]::Accepted); Start-Sleep -Milliseconds 700; Snap 'subtitle-good'
+          [EyeconVoice.Subtitles]::Show('activate exposure?  Say it again', [EyeconVoice.Subtitles]::NotUnderstood); Start-Sleep -Milliseconds 700; Snap 'subtitle-unsure'
+          Start-Sleep 4; Snap 'subtitle-listening'
       - uses: actions/upload-artifact@v4
         with:
           name: subtitles

@@ -7,7 +7,6 @@ local LrTasks = import 'LrTasks'
 local Voice = require 'Voice'
 
 local Session = {}
-local MIN_CONFIDENCE = 0.6
 
 local function handle(line)
     local problem = line:match('"type":"error","message":"([^"]*)"')
@@ -20,9 +19,8 @@ local function handle(line)
         LrDialogs.showBezel('Listening', 2)
         return
     end
-    local phrase, confidence = line:match('"type":"heard","text":"([^"]*)","confidence":([%d%.]+)')
+    local phrase = line:match('"type":"heard","text":"([^"]*)"')
     if not phrase then return end
-    if tonumber(confidence) < MIN_CONFIDENCE then return end
     if phrase == 'stop listening' then
         Session.stop()
         return

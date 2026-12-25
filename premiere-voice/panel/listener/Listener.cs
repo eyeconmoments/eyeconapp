@@ -17,8 +17,9 @@ namespace EyeconVoice
     {
         static readonly object OutputLock = new object();
         static string outputFile = "";
-        // Commands heard with less confidence than this are not acted on (main.js and Session.lua check it too).
-        const float SureFrom = 0.6f;
+        // Commands heard with less confidence than this are not acted on. Real voices score well below the
+        // computer voice in the tests: "activate exposure" from Rupon came in at 0.47 and "up" at 0.59.
+        const float SureFrom = 0.35f;
 
         static void Print(string json)
         {
@@ -93,6 +94,12 @@ namespace EyeconVoice
             return new Regex("^(" + string.Join("|", parts) + ")$");
         }
 
+        static void SayStopped()
+        {
+            Subtitles.Show("Not listening", Subtitles.NotUnderstood);
+            Thread.Sleep(1500);
+        }
+
         static string Plain(string text)
         {
             return Regex.Replace(Regex.Replace(text.ToLowerInvariant(), "[^a-z ]", " "), " +", " ").Trim();
@@ -143,11 +150,10 @@ namespace EyeconVoice
                         text = Plain(text);
                         confidence = Math.Max(confidence, SureFrom);
                     }
-                    if (isSentence) { Subtitles.Show(text, Subtitles.Good); }
-                    else if (!isCommand) { Subtitles.Show(text, Subtitles.Quiet); }
-                    else if (confidence >= SureFrom) { Subtitles.Show(text, Subtitles.Good); }
-                    else { Subtitles.Show(text + "?  Say it again", Subtitles.Unsure); }
-                    if (!isCommand && !isSentence) { return; }
+                    bool accepted = isSentence || (isCommand && confidence >= SureFrom);
+                    Subtitles.Show(isCommand && !accepted ? text + "?  Say it again" : text,
+                        accepted ? Subtitles.Accepted : Subtitles.NotUnderstood);
+                    if (!accepted) { return; }
                     double age = e.Result.Audio == null ? 0 : (DateTime.Now - e.Result.Audio.StartTime).TotalMilliseconds;
                     if (waveFile.Length > 0 || age < 0 || age > 15000) { age = 0; }
                     if (isSentence)
@@ -162,7 +168,7 @@ namespace EyeconVoice
                         "{{\"type\":\"heard\",\"text\":\"{0}\",\"confidence\":{1:0.000},\"ageMs\":{2:0}}}",
                         text, confidence, age));
                 };
-                engine.SpeechHypothesized += (s, e) => Subtitles.Show(e.Result.Text, Subtitles.Quiet);
+                engine.SpeechHypothesized += (s, e) => Subtitles.Show(e.Result.Text, Subtitles.Hearing);
                 engine.RecognizeCompleted += (s, e) => finished.Set();
 
                 if (waveFile.Length > 0)
@@ -180,13 +186,14 @@ namespace EyeconVoice
                     return 3;
                 }
                 Subtitles.Start();
-                Subtitles.Show("Listening", Subtitles.Good);
+                Subtitles.Show("Listening", Subtitles.Accepted);
                 if (!sentences)
                 {
                     engine.RecognizeAsync(RecognizeMode.Multiple);
                     Print("{\"type\":\"ready\"}");
-                    while (File.Exists(outFile) && Process.GetProcessesByName(whileRunning).Length > 0) { Thread.Sleep(500); }
+                    while (File.Exists(outFile) && Process.GetProcessesByName(whileRunning).Length > 0) { Thread.Sleep(300); }
                     engine.RecognizeAsyncCancel();
+                    SayStopped();
                     return 0;
                 }
                 int lastLevel = -1;
@@ -206,6 +213,7 @@ namespace EyeconVoice
                     if (line == "SENTENCE") { sentenceNext = true; }
                 }
                 engine.RecognizeAsyncCancel();
+                SayStopped();
                 return 0;
             }
         }
