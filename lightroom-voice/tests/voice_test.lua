@@ -46,6 +46,7 @@ local modules = {
     LrSelection = {
         nextPhoto = function() LR.index, LR.count = LR.index + 1, 1 end,
         previousPhoto = function() LR.index, LR.count = LR.index - 1, 1 end,
+        setRating = function(n) LR.photos[LR.index].stars = n end,
         extendSelection = function(_, n) LR.count = LR.count + n end,
     },
     LrTasks = { sleep = function() end, pcall = pcall },
@@ -63,7 +64,7 @@ local ok, err = pcall(Voice.act, 'up')
 assert(not ok and err.message:find('activate'))
 
 -- Sliders: one step per word, within the slider's limits.
-assert(Voice.act('activate exposure') == 'Exposure +0.00')
+assert(Voice.act('activate exposure') == 'Exposure +0.00  (say plus or minus)')
 assert(LR.module == 'develop')
 assert(Voice.act('up up up up up') == 'Exposure +0.50')
 Voice.act('down'); near(current().Exposure, 0.4)
@@ -95,11 +96,24 @@ near(LR.photos[4].settings.Exposure, 2); near(LR.photos[2].settings.Exposure, 1)
 LR.index, LR.count = 8, 1; Voice.track()
 Voice.act('same again'); near(current().Exposure, 2)
 
+-- Choosing in the Library: "next" leaves pictures unrated and never leaves the Library.
+reset(); LR.module = 'library'
+assert(Voice.act('next next next') == nil and LR.index == 4)
+Voice.act('five'); Voice.act('next'); Voice.act('three stars')
+assert(LR.photos[4].stars == 5 and LR.photos[5].stars == 3 and LR.photos[3].stars == nil)
+Voice.act('no stars'); assert(LR.photos[5].stars == 0)
+assert(LR.module == 'library')
+
+-- A slider stays chosen on the next picture, with no "activate".
+Voice.act('exposure'); Voice.act('plus plus'); near(current().Exposure, 0.2)
+assert(Voice.act('next') == 'Exposure +0.00')
+Voice.act('minus'); near(current().Exposure, -0.1)
+
 Voice.act('undo that'); assert(LR.undone == 1)
 
 -- Everything the helper listens for does something, except "stop listening", which Session handles.
 for line in io.lines(root .. 'phrases.txt') do
-    if line:find('%*') then line = 'up down' end
+    if line:find('^up') then line = 'up down plus minus' elseif line:find('%*') then line = 'next next previous' end
     if line ~= 'stop listening' then
         reset(); LR.index = 2; Voice.lastPhoto = LR.photos[1]; Voice.slider = 'tint'
         if line == 'copy to selected' then LR.count = 2 end

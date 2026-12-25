@@ -6,7 +6,6 @@
 (function () {
   'use strict';
 
-  var MIN_CONFIDENCE = 0.6;
   var $ = function (id) { return document.getElementById(id); };
   var nodeRequire = (typeof require !== 'undefined') ? require
     : (typeof cep_node !== 'undefined' ? cep_node.require : null);
@@ -198,13 +197,9 @@
 
   // One edit at a time, in the order they were said.
   var queue = Promise.resolve();
-  function heard(text, confidence, startedAt) {
+  function heard(text, startedAt) {
     var hit = commands.resolve(text, amount());
     if (!hit) { return; }
-    if (confidence < MIN_CONFIDENCE) {
-      status('Did you say “' + hit.phrase + '”? Please say it again.', true);
-      return;
-    }
     queue = queue.then(function () { return act(hit, startedAt); }).catch(function (e) {
       status('“' + hit.phrase + '”: ' + e.message, true);
     });
@@ -216,7 +211,7 @@
     try { m = JSON.parse(line); } catch (e) { return; }
     if (m.type === 'ready') { status('Listening. Click your timeline, then speak.'); }
     else if (m.type === 'level') { $('bar').style.width = Math.min(100, m.value) + '%'; }
-    else if (m.type === 'heard') { heard(m.text, m.confidence, Date.now() - m.ageMs); }
+    else if (m.type === 'heard') { heard(m.text, Date.now() - m.ageMs); }
     else if (m.type === 'sentence') { sentence(m.audio, Date.now() - m.ageMs); }
     else if (m.type === 'keys') { if (keysDone) { keysDone(m.ok); } }
     else if (m.type === 'error') { status(m.message, true); }
