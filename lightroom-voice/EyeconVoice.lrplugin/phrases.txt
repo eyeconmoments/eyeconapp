@@ -31,3 +31,17 @@ select next seven
 select next eight
 select next nine
 select next ten
+temperature
+tint
+exposure
+contrast
+highlights
+shadows
+whites
+blacks
+texture
+clarity
+dehaze
+vibrance
+saturation
+sharpening

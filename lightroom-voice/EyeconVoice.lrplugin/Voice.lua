@@ -146,7 +146,7 @@ local ACTIONS = {
 function Voice.act(phrase)
     Voice.track()
     local message
-    local slider = phrase:match('^activate (%a+)$')
+    local slider = phrase:match('^activate (%a+)$') or phrase   -- "activate" is optional
     local more = phrase:match('^select next (%a+)$')
     if slider and SLIDERS[slider] then
         ensureDevelop()

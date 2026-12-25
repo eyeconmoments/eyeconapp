@@ -17,6 +17,8 @@ namespace EyeconVoice
     {
         static readonly object OutputLock = new object();
         static string outputFile = "";
+        // Commands heard with less confidence than this are not acted on (main.js and Session.lua check it too).
+        const float SureFrom = 0.6f;
 
         static void Print(string json)
         {
@@ -78,6 +80,24 @@ namespace EyeconVoice
             return new GrammarBuilder(choices);
         }
 
+        // The same phrases as a pattern, to recognise them in free dictation too.
+        static Regex ToPattern(string[] phrases)
+        {
+            var parts = phrases.Where(p => p.Trim().Length > 0).Select(p =>
+            {
+                int star = p.IndexOf('*');
+                if (star < 0) { return Regex.Escape(p.Trim()); }
+                string word = "(" + p.Substring(0, star) + ")";
+                return word + "( " + word + "){0," + (int.Parse(p.Substring(star + 1)) - 1) + "}";
+            });
+            return new Regex("^(" + string.Join("|", parts) + ")$");
+        }
+
+        static string Plain(string text)
+        {
+            return Regex.Replace(Regex.Replace(text.ToLowerInvariant(), "[^a-z ]", " "), " +", " ").Trim();
+        }
+
         // With outFile, events go to that file and listening ends when it is deleted or whileRunning's program closes.
         public static int Run(string[] phrases, string waveFile, string outFile, string whileRunning)
         {
@@ -95,6 +115,7 @@ namespace EyeconVoice
                 engine.LoadGrammar(new Grammar(commands) { Name = "commands" });
                 // "Premiere, <anything>": the panel sends the recording off to be understood.
                 bool sentences = outFile.Length == 0;
+                var pattern = ToPattern(phrases);
                 if (sentences)
                 {
                     var sentence = new GrammarBuilder("premiere");
@@ -112,6 +133,20 @@ namespace EyeconVoice
                 {
                     bool isCommand = e.Result.Grammar.Name == "commands";
                     bool isSentence = !isCommand && sentences && (sentenceNext || e.Result.Grammar.Name == "sentence" || StartsWithWakeWord(e.Result.Text));
+                    string text = e.Result.Text;
+                    float confidence = e.Result.Confidence;
+                    if (!isCommand && !isSentence && pattern.IsMatch(Plain(text)))
+                    {
+                        // Dictation can beat the command list to a phrase. Landing on exactly those words,
+                        // out of everything that could have been said, is good evidence by itself.
+                        isCommand = true;
+                        text = Plain(text);
+                        confidence = Math.Max(confidence, SureFrom);
+                    }
+                    if (isSentence) { Subtitles.Show(text, Subtitles.Good); }
+                    else if (!isCommand) { Subtitles.Show(text, Subtitles.Quiet); }
+                    else if (confidence >= SureFrom) { Subtitles.Show(text, Subtitles.Good); }
+                    else { Subtitles.Show(text + "?  Say it again", Subtitles.Unsure); }
                     if (!isCommand && !isSentence) { return; }
                     double age = e.Result.Audio == null ? 0 : (DateTime.Now - e.Result.Audio.StartTime).TotalMilliseconds;
                     if (waveFile.Length > 0 || age < 0 || age > 15000) { age = 0; }
@@ -125,8 +160,9 @@ namespace EyeconVoice
                     }
                     Print(string.Format(CultureInfo.InvariantCulture,
                         "{{\"type\":\"heard\",\"text\":\"{0}\",\"confidence\":{1:0.000},\"ageMs\":{2:0}}}",
-                        e.Result.Text, e.Result.Confidence, age));
+                        text, confidence, age));
                 };
+                engine.SpeechHypothesized += (s, e) => Subtitles.Show(e.Result.Text, Subtitles.Quiet);
                 engine.RecognizeCompleted += (s, e) => finished.Set();
 
                 if (waveFile.Length > 0)
@@ -143,6 +179,8 @@ namespace EyeconVoice
                     Error("No microphone found. Plug one in and make it the default in Windows sound settings.");
                     return 3;
                 }
+                Subtitles.Start();
+                Subtitles.Show("Listening", Subtitles.Good);
                 if (!sentences)
                 {
                     engine.RecognizeAsync(RecognizeMode.Multiple);
