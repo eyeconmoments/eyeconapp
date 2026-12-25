@@ -5,6 +5,7 @@ Set phrases only, using the speech recognition built into Windows: free, offline
 **Install:** run `Install Lightroom Voice.cmd` and restart Lightroom Classic. The cloud version of Lightroom can't load plugins.
 
 **Use:** File > Plug-in Extras > Start or stop voice control. "What can I say?" in the same menu lists the phrases.
+Say "exposure", then "plus, plus"; the slider stays chosen on the next picture. In the Library, "next, next" and "five".
 "Same again" and "batch edit" copy the look of the last picture you were on, but not its crop, straightening, masks or
 spot removal, which belong to that picture.
 

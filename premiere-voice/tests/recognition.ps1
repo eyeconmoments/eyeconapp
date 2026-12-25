@@ -54,16 +54,16 @@ if ($mistaken.Count -gt 0) { throw 'ordinary talking set off commands' }
 # Lightroom
 $lightroom = Join-Path (Split-Path $root) 'lightroom-voice/EyeconVoice.lrplugin/phrases.txt'
 $say = @([IO.File]::ReadAllLines($lightroom) | Where-Object { $_ -and $_ -notmatch '\*' })
-$repeats = @('up', 'down', 'up up', 'up up up', 'up up up up up', 'down down down down')
+$repeats = @('up', 'down', 'up up', 'up up up', 'up up up up up', 'down down down down', 'plus plus plus', 'minus', 'next', 'previous', 'next next next')
 $got = @(Hear ($say + $repeats) $lightroom | Where-Object { $_.type -eq 'heard' } | ForEach-Object { $_.text })
 $missed = @(($say + $repeats) | Where-Object { $got -notcontains $_ })
 "Lightroom: recognised $($say.Count + $repeats.Count - $missed.Count) of $($say.Count + $repeats.Count). Missed: $($missed -join ', ')"
-"Heard for up and down: $(($got | Where-Object { $_ -match '^(up|down)' }) -join ' / ')"
+"Heard for up and down: $(($got | Where-Object { $_ -match '^(up|down|plus|minus|next)' }) -join ' / ')"
 $chat = @(Hear @('Hang on a second', 'What time is it', 'I will call them back tomorrow', 'Can you pass me that please',
     'Yeah that looks good', 'The bride looks lovely in this one', 'Turn the lights up in here') $lightroom)
 "Ordinary talking set off $($chat.Count) Lightroom commands: $(($chat | ForEach-Object { "$($_.text) $($_.confidence)" }) -join ', ')"
 if ($chat.Count -gt 0) { throw 'ordinary talking set off Lightroom commands' }
-if ($missed.Count -gt 4) { throw 'too many Lightroom phrases missed' }
+if ($missed.Count -gt 6) { throw 'too many Lightroom phrases missed' }
 
 # Listening to a live microphone isn't possible on the test machine, so just check the helper starts,
 # reports into the file and gives up cleanly.

@@ -12,9 +12,25 @@ activate dehaze
 activate vibrance
 activate saturation
 activate sharpening
-up|down*10
-next
-previous
+up|down|plus|minus*10
+next|previous*10
+one
+one star
+one stars
+two
+two star
+two stars
+three
+three star
+three stars
+four
+four star
+four stars
+five
+five star
+five stars
+zero stars
+no stars
 same again
 batch edit
 copy to selected

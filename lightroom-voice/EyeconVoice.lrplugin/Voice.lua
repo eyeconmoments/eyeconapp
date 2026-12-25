@@ -26,7 +26,7 @@ local SLIDERS = {
     sharpening = { param = 'Sharpness', step = 5 },
 }
 
-local NUMBERS = { one = 1, two = 2, three = 3, four = 4, five = 5, six = 6, seven = 7, eight = 8, nine = 9, ten = 10 }
+local NUMBERS = { zero = 0, no = 0, one = 1, two = 2, three = 3, four = 4, five = 5, six = 6, seven = 7, eight = 8, nine = 9, ten = 10 }
 
 -- Settings that belong to one particular picture, so they are never copied to another.
 local OWN_SETTINGS = { '^Crop', '^Retouch', '^RedEye', '^MaskGroup', '^GradientBased', '^CircularGradient',
@@ -97,6 +97,19 @@ local function copyLook(from, targets, undoName)
     return count
 end
 
+-- Positive goes forward. In Develop the chosen slider stays chosen, so show where it is on the new picture.
+local function changePicture(count)
+    for _ = 1, math.abs(count) do
+        if count > 0 then LrSelection.nextPhoto() else LrSelection.previousPhoto() end
+        LrTasks.sleep(0.05)
+        Voice.track()
+    end
+    if Voice.slider and LrApplicationView.getCurrentModuleName() == 'develop' then
+        LrTasks.sleep(0.3)
+        return describe(Voice.slider, LrDevelopController.getValue(SLIDERS[Voice.slider].param))
+    end
+end
+
 local function lastPhoto()
     if not Voice.lastPhoto then error({ message = 'Go to the picture you want to copy, then to this one' }) end
     return Voice.lastPhoto
@@ -113,8 +126,6 @@ local function pictures(count)
 end
 
 local ACTIONS = {
-    ['next'] = function() LrSelection.nextPhoto() end,
-    ['previous'] = function() LrSelection.previousPhoto() end,
     ['same again'] = function()
         local from = lastPhoto()
         selectedPhotos()
@@ -147,26 +158,32 @@ function Voice.act(phrase)
     Voice.track()
     local message
     local slider = phrase:match('^activate (%a+)$') or phrase   -- "activate" is optional
+    local stars = phrase:match('^(%a+) stars?$') or phrase
     local more = phrase:match('^select next (%a+)$')
     if slider and SLIDERS[slider] then
         ensureDevelop()
         Voice.slider = slider
-        message = describe(slider, LrDevelopController.getValue(SLIDERS[slider].param))
+        message = describe(slider, LrDevelopController.getValue(SLIDERS[slider].param)) .. '  (say plus or minus)'
     elseif more and NUMBERS[more] then
         LrSelection.extendSelection('right', NUMBERS[more])
         message = 'Selected the next ' .. more
+    elseif stars and NUMBERS[stars] and NUMBERS[stars] <= 5 then
+        LrSelection.setRating(NUMBERS[stars])
+        message = NUMBERS[stars] == 0 and 'No stars' or string.rep('\226\152\133', NUMBERS[stars])   -- that many stars
     elseif ACTIONS[phrase] then
         message = ACTIONS[phrase]()
     else
-        local steps, words = 0, 0
+        local steps, moves, words = 0, 0, 0
         for word in phrase:gmatch('%a+') do
-            if word == 'up' then steps = steps + 1
-            elseif word == 'down' then steps = steps - 1
+            if word == 'up' or word == 'plus' then steps = steps + 1
+            elseif word == 'down' or word == 'minus' then steps = steps - 1
+            elseif word == 'next' then moves = moves + 1
+            elseif word == 'previous' then moves = moves - 1
             else return nil end
             words = words + 1
         end
         if words == 0 then return nil end
-        message = nudge(steps)
+        if phrase:find('next') or phrase:find('previous') then message = changePicture(moves) else message = nudge(steps) end
     end
     Voice.track()
     return message
