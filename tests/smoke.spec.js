@@ -238,3 +238,110 @@ test('staff see upcoming itineraries without being assigned or shared', async ({
   await openWithJob(page, 3, { ...TODAY_JOB, shoot_date: '2027-03-20', itinerary: { ...TODAY_JOB.itinerary, isLive: false } });
   await expect(page.getByRole('heading', { name: 'Tonight Wedding' })).toBeVisible();
 });
+
+// Pasted from a phone: uneven gaps, blank lines, missing am/pm, moments with no time
+const PASTED = `Sara: mum dad 2 sisters
+4:30 10:30 the hall
+Nok groom dad:07700900001
+Nok bride dad: 07700900002
+
+4:30 - groom home shots - 1 Example close
+
+5:00 - leave for venue
+
+5:35 - arrive at hall -
+
+Couple shoot 
+
+6pm - guest arrival 
+
+6pm/6.30 car arrival  shots. Flares 
+
+6.50\u202fpm -
+Family entrance 
+
+Brides mum dad
+and siblings 
+
+7pm - couple grand entrance - low fog 
+
+Sparklers 
+
+7.30pm - food 
+
+8.45 - family photos 
+
+10.30 - exit`;
+
+const lastItinerary = (page) => page.evaluate(() => window.__dbWrites?.filter(w => w.url.includes('/jobs')).pop()?.body.itinerary);
+
+async function pasteItinerary(page, text) {
+  await page.getByRole('button', { name: /Upcoming/ }).first().click();
+  await page.getByRole('button', { name: '▼ Expand' }).click();
+  await page.getByRole('button', { name: /Build from screenshot or text/ }).click();
+  await page.getByRole('button', { name: /Paste text/ }).click();
+  await page.getByPlaceholder(/Paste or type the itinerary/).fill(text);
+  await page.getByRole('button', { name: /Extract schedule items/ }).click();
+}
+
+test('pasted itinerary keeps every stated time and asks about unclear ones', async ({ page }) => {
+  const errors = collectErrors(page);
+  await openWithJob(page, 1, { ...TODAY_JOB, itinerary: { ...TODAY_JOB.itinerary, isLive: false, notes: 'Earlier note' } });
+  await pasteItinerary(page, PASTED);
+
+  const replace = page.getByRole('button', { name: /Replace schedule/ });
+  await expect(page.getByText('3 things to check')).toBeVisible();
+  await expect(replace).toBeDisabled();
+  await page.locator('[data-question="Couple shoot"]').getByRole('button', { name: /same time as Arrive at hall/ }).click();
+  await page.locator('[data-question="Car arrival shots"]').getByRole('button', { name: '18:30' }).click();
+  await expect(replace).toBeDisabled();
+  await page.locator('[data-question="Sparklers"]').getByRole('button', { name: 'At its own time' }).click();
+  await expect(replace).toBeDisabled();
+  await page.getByLabel('Time for Sparklers').fill('19:10');
+  await replace.click();
+
+  await expect.poll(async () => (await lastItinerary(page))?.startTime).toBe('16:30');
+  const saved = await lastItinerary(page);
+  expect(saved.endTime).toBe('22:30');
+  expect(saved.scheduleItems.map(i => [i.time || saved.startTime, i.name])).toEqual([
+    ['16:30', 'Groom home shots'], ['17:00', 'Leave for venue'], ['17:35', 'Arrive at hall'], ['17:35', 'Couple shoot'],
+    ['18:00', 'Guest arrival'], ['18:30', 'Car arrival shots'], ['18:50', 'Family entrance'], ['19:00', 'Couple grand entrance'],
+    ['19:10', 'Sparklers'], ['19:30', 'Food'], ['20:45', 'Family photos'], ['22:30', 'Exit'],
+  ]);
+  expect(saved.notes).toBe('Earlier note\nSara: mum dad 2 sisters');
+  expect(saved.nextOfKin).toEqual({ name: 'Groom dad - Bride dad', phone: '07700900001 - 07700900002' });
+  await expect(page.getByText(/min past the/)).toHaveCount(0);
+
+  // Making one item longer or moving its start must not move the others
+  await expect(page.getByLabel('Start time for Arrive at hall')).toHaveValue('17:35');
+  await page.locator('select').filter({ has: page.locator('option', { hasText: '35m' }) }).first().selectOption('60');
+  await expect.poll(async () => (await lastItinerary(page)).scheduleItems[1].durationMins).toBe(60);
+  await expect(page.getByLabel('Start time for Arrive at hall')).toHaveValue('17:35');
+  await page.getByLabel('Start time for Food').fill('18:10');
+  await page.getByLabel('Start time for Food').blur();
+  await expect.poll(async () => (await lastItinerary(page)).scheduleItems[5].name).toBe('Food');
+  await expect(page.getByLabel('Start time for Exit')).toHaveValue('22:30');
+  expect(errors, `Page errors:\n${errors.join('\n')}`).toHaveLength(0);
+});
+
+test('adding a pasted itinerary keeps the times already in the schedule', async ({ page }) => {
+  await openWithJob(page, 1, { ...TODAY_JOB, itinerary: { ...TODAY_JOB.itinerary, isLive: false } });
+  await pasteItinerary(page, '5:35pm arrive\n9:47pm toast\n12:15am send off');
+  await page.getByRole('button', { name: /Add to schedule/ }).click();
+  await expect.poll(async () => (await lastItinerary(page))?.startTime).toBe('17:35');
+  const saved = await lastItinerary(page);
+  expect(saved.scheduleItems.map(i => [i.time || saved.startTime, i.name])).toEqual([
+    ['17:35', 'Arrive'], ['20:15', 'Food'], ['20:15', 'Couple Shots'], ['21:45', 'Cake'], ['21:47', 'Toast'],
+    ['21:50', 'Stage Shots'], ['22:50', 'Rukhsati'], ['00:15', 'Send off'],
+  ]);
+});
+
+test('staff see the exact stated times', async ({ page }) => {
+  await openWithJob(page, 3, { ...TODAY_JOB, itinerary: { ...TODAY_JOB.itinerary, startTime: '17:00', scheduleItems: [
+    { id: 1, name: 'Leave', durationMins: 15 },
+    { id: 2, name: 'Arrive', time: '17:35', durationMins: 25, groupId: 'g' },
+    { id: 3, name: 'Couple Shoot', time: '17:35', durationMins: 25, groupId: 'g' },
+  ] } });
+  await expect(row(page, 'Arrive')).toContainText('17:35');
+  await expect(row(page, 'Couple Shoot')).toContainText('17:35');
+});
