@@ -1,6 +1,7 @@
 import React from 'react'
 import ReactDOM from 'react-dom/client'
 import { createClient } from '@supabase/supabase-js'
+import { parseItineraryText, toScheduleItems } from './itineraryText.js'
 import './index.css'
 
 // Google API scripts are loaded via <script> tags in index.html.
@@ -225,6 +226,7 @@ const timeToMins = (t) => { if (!t) return 0; const [h, m] = t.split(':').map(Nu
 const minsToTime = (mins) => `${String(Math.floor(mins / 60) % 24).padStart(2, '0')}:${String(mins % 60).padStart(2, '0')}`;
 
 // Works out when each itinerary item starts. Every view must use this, so they all show the same times.
+// An item with a `time` starts exactly then, whatever comes before it. The rest follow on from the item before.
 // Neighbouring items sharing a groupId run side by side, and the longest one decides when the next item starts.
 const buildSchedule = (scheduleItems, startTime) => {
   const items = scheduleItems || [];
@@ -236,12 +238,26 @@ const buildSchedule = (scheduleItems, startTime) => {
     let j = i + 1;
     if (groupId) while (j < items.length && items[j].groupId === groupId) j++;
     const group = items.slice(i, j);
-    const start = !groupId && items[i].time ? timeToMins(items[i].time) : cum;
+    const pinned = group.find(it => it.time)?.time;
+    let start = pinned ? timeToMins(pinned) : cum;
+    if (pinned) while (start < cum - 12 * 60) start += 24 * 60; // after midnight
     group.forEach((item, k) => timed.push({ ...item, _origIdx: i + k, computedTime: minsToTime(start), computedMins: start }));
     cum = start + Math.max(...group.map(getItemMins));
     i = j;
   }
   return { timed, endMins: cum };
+};
+
+// Same schedule without pinned times: each item lasts until the next one starts.
+// For readers that only add up durations (the QC app) and for templates, which start at any time.
+const unpinSchedule = (scheduleItems, startTime) => {
+  if (!scheduleItems?.some(it => it.time)) return scheduleItems;
+  const { timed, endMins } = buildSchedule(scheduleItems, startTime);
+  return scheduleItems.map(({ time, ...it }, i) => {
+    const sameBlock = (o) => it.groupId && o.groupId === it.groupId;
+    const next = timed.slice(i + 1).find(o => !sameBlock(o));
+    return { ...it, duration: undefined, durationMins: Math.max(0, (next ? next.computedMins : endMins) - timed[i].computedMins) };
+  });
 };
 
 // Minutes the schedule runs past the finish time (0 if it fits). A finish before the start means after midnight.
@@ -702,7 +718,7 @@ function ClientPortalView({ token, readOnly }) {
       if (from !== null && to !== null && from !== to) {
         setItin(p => {
           const a = [...p.scheduleItems];
-          const [it] = a.splice(from, 1);
+          const [{ time, ...it }] = a.splice(from, 1); // moved, so it no longer keeps its old time
           a.splice(to, 0, it);
           return { ...p, scheduleItems: a };
         });
@@ -832,7 +848,7 @@ function ClientPortalView({ token, readOnly }) {
     });
     const doDrop = (from, to) => {
       if (from === null || to === null || from === to) return;
-      setItin(p => { const a = [...p.scheduleItems]; const [it] = a.splice(from, 1); a.splice(to, 0, it); return { ...p, scheduleItems: a }; });
+      setItin(p => { const a = [...p.scheduleItems]; const [{ time, ...it }] = a.splice(from, 1); a.splice(to, 0, it); return { ...p, scheduleItems: a }; });
     };
     const saveItin = async () => {
       savingRef.current = true;
@@ -1480,10 +1496,13 @@ function EyeconMoments() {
         headers: { 'Content-Type': 'application/json' },
         credentials: 'omit',
         signal: ctrl.signal,
-        // The whole object, as stored. The QC app walks scheduleItems from
-        // startTime the same way this app does, so it must not be handed a
-        // half-interpreted version of what it already knows how to read.
-        body: JSON.stringify({ itinerary: job.itinerary }),
+        // The QC app walks scheduleItems from startTime by adding up durations
+        // and doesn't know about pinned times, so gaps are turned into duration.
+        body: JSON.stringify({ itinerary: {
+          ...job.itinerary,
+          startTime: buildSchedule(job.itinerary.scheduleItems, job.itinerary.startTime).timed[0]?.computedTime || job.itinerary.startTime,
+          scheduleItems: unpinSchedule(job.itinerary.scheduleItems, job.itinerary.startTime),
+        } }),
       });
       return res.ok;
     } catch {
@@ -1494,7 +1513,7 @@ function EyeconMoments() {
   };
   const [backupForm, setBackupForm] = useState({ drive: '', path: '', backedUpBy: '', notes: '', fileCheck: null, jobName: '', importedJob: null });
   const [importEditModal, setImportEditModal] = useState(null); // { jobId, jobName, customerName, shootDate, deadline, jobType, hasPhotos, hasVideo, notes }
-  const [itinScanModal, setItinScanModal] = useState(null); // { jobId, image, scanning, result }
+  const [itinScanModal, setItinScanModal] = useState(null); // { jobId, mode, image, text, scanning, error, reading, answers }
   const [stageFileForm, setStageFileForm] = useState({ hardware: '', drive: '', path: '', notes: '', filename: '' });
   const [assignedJobsCollapsed, setAssignedJobsCollapsed] = useState(false);
   const [addPhotoModal, setAddPhotoModal] = useState(null); // jobId to add photo editing to
@@ -13306,6 +13325,28 @@ Notes: ${j.notes || 'none'}`;
       persistItinerary(jobId, newItinerary);
     };
 
+    const saveScheduleItems = (jobId, change) => {
+      const job = editingJobs.find(j => j.id === jobId);
+      if (!job) return;
+      const itinerary = initItinerary(job);
+      const newItinerary = { ...itinerary, scheduleItems: change(itinerary.scheduleItems, itinerary.startTime) };
+      setEditingJobs(jobs => jobs.map(j => j.id === jobId ? { ...j, itinerary: newItinerary } : j));
+      persistItinerary(jobId, newItinerary);
+    };
+
+    const setStartOfItems = (jobId, itemIndexes, time) => {
+      if (time) saveScheduleItems(jobId, items => items.map((it, i) => itemIndexes.includes(i) ? { ...it, time } : it));
+    };
+
+    // Once a start time has been changed, put the items back in time order without moving any of the others
+    const sortByStart = (jobId) => {
+      const job = editingJobs.find(j => j.id === jobId);
+      const { timed } = buildSchedule(job?.itinerary?.scheduleItems, job?.itinerary?.startTime);
+      if (timed.every((it, i) => i === 0 || it.computedMins >= timed[i - 1].computedMins)) return;
+      saveScheduleItems(jobId, () => [...timed].sort((a, b) => a.computedMins - b.computedMins)
+        .map(({ _origIdx, computedTime, computedMins, ...it }) => ({ ...it, time: computedTime })));
+    };
+
     const updateItemNotes = (jobId, itemIndex, notes) => {
       setEditingJobs(jobs => {
         const updated = jobs.map(j => {
@@ -13530,7 +13571,7 @@ Notes: ${j.notes || 'none'}`;
       
       // Schedule items with grouping support
       const scheduleItems = itinerary.scheduleItems || [];
-      let currentTime = itinerary.startTime || '10:00';
+      const itemTimes = buildSchedule(scheduleItems, itinerary.startTime).timed.map(it => it.computedTime);
       let lastGroupId = null;
 
       // Pre-compute max duration (actual minutes) for each concurrent group
@@ -13548,7 +13589,6 @@ Notes: ${j.notes || 'none'}`;
         if (isNewGroup) {
           // Use the longest duration (actual minutes) in this concurrent group
           const blockMins = item.groupId ? (groupMaxDuration[item.groupId] || getItemMins(item)) : getItemMins(item);
-          const endTime = addMinsToTime(currentTime, blockMins);
           // Pre-compute wrapped lines so we know actual row height
           const nameLines = doc.splitTextToSize(item.name, 115); // x=45..x=165, minus ~10 pad
           const noteLines = item.notes ? doc.splitTextToSize(item.notes, 115) : [];
@@ -13575,7 +13615,7 @@ Notes: ${j.notes || 'none'}`;
           // Time
           doc.setTextColor(193, 167, 106);
           doc.setFont('helvetica', 'bold');
-          doc.text(currentTime, 20, yPos);
+          doc.text(itemTimes[idx], 20, yPos);
 
           // Item name — wrapped
           doc.setTextColor(60, 60, 60);
@@ -13596,7 +13636,6 @@ Notes: ${j.notes || 'none'}`;
           }
 
           yPos += rowH;
-          currentTime = endTime;
         } else {
           // Concurrent item — indent and wrap
           const concLines = doc.splitTextToSize(`• ${item.name} (concurrent)`, 120);
@@ -14508,7 +14547,7 @@ The Eyecon Moments Team
                           <div className="flex gap-1" style={{minWidth: 'max-content'}}>
                             {(() => {
                               const items = itinerary.scheduleItems || [];
-                              let currentTime = itinerary.startTime || '10:00';
+                              const { timed, endMins } = buildSchedule(items, itinerary.startTime);
                               
                               // Group items by their groupId (concurrent items share a groupId)
                               const groups = [];
@@ -14535,7 +14574,8 @@ The Eyecon Moments Team
                               const boxes = [];
 
                               groups.forEach((group, groupIdx) => {
-                                const endTime = addMinsToTime(currentTime, group.durationMins);
+                                const startsAt = timed[group.startIdx].computedTime;
+                                const endTime = addMinsToTime(startsAt, group.durationMins);
                                 
                                 boxes.push(
                                   <div key={`group-${groupIdx}`}
@@ -14544,7 +14584,10 @@ The Eyecon Moments Team
                                     className={`border-2 rounded-lg p-2 transition-all flex-shrink-0 border-green-400 border-solid ${darkMode ? 'bg-gray-700' : 'bg-white'}`}
                                     style={{ minHeight: '120px', minWidth: group.items.length > 1 ? '200px' : '160px' }}>
                                     <p className={`text-xs font-bold mb-1 ${darkMode ? 'text-green-400' : 'text-green-600'}`}>
-                                      {currentTime} → {endTime}
+                                      <input type="time" value={startsAt} aria-label={`Start time for ${group.items[0].name}`}
+                                        onChange={(e) => setStartOfItems(job.id, group.items.map(it => it.idx), e.target.value)}
+                                        onBlur={() => sortByStart(job.id)}
+                                        className="bg-transparent font-bold" /> → {endTime}
                                     </p>
                                     
                                     <div className={`${group.items.length > 1 ? 'grid grid-cols-2 gap-1' : ''}`}>
@@ -14561,41 +14604,17 @@ The Eyecon Moments Team
                                               className="ml-1 hover:bg-white hover:bg-opacity-20 rounded px-1 text-xs">✕</button>
                                           </div>
                                           <select
-                                            value={item.durationMins === 5 ? '__5m' : (item.duration || 2)}
+                                            value={getItemMins(item)}
                                             onChange={(e) => {
                                               e.stopPropagation();
-                                              if (e.target.value === '__5m') {
-                                                setEditingJobs(jobs => jobs.map(j => {
-                                                  if (j.id !== job.id) return j;
-                                                  const itin2 = initItinerary(j);
-                                                  const ni = [...itin2.scheduleItems];
-                                                  if (ni[item.idx]) ni[item.idx] = { ...ni[item.idx], durationMins: 5, duration: undefined };
-                                                  const newItin = { ...itin2, scheduleItems: ni };
-                                                  persistItinerary(job.id, newItin);
-                                                  return { ...j, itinerary: newItin };
-                                                }));
-                                              } else {
-                                                setEditingJobs(jobs => jobs.map(j => {
-                                                  if (j.id !== job.id) return j;
-                                                  const itin2 = initItinerary(j);
-                                                  const ni = [...itin2.scheduleItems];
-                                                  if (ni[item.idx]) ni[item.idx] = { ...ni[item.idx], duration: parseInt(e.target.value), durationMins: undefined };
-                                                  const newItin = { ...itin2, scheduleItems: ni };
-                                                  persistItinerary(job.id, newItin);
-                                                  return { ...j, itinerary: newItin };
-                                                }));
-                                              }
+                                              const durationMins = parseInt(e.target.value);
+                                              saveScheduleItems(job.id, its => its.map((it, i) => i === item.idx ? { ...it, durationMins, duration: undefined } : it));
                                             }}
                                             onClick={(e) => e.stopPropagation()}
                                             className="w-full mt-1 text-xs bg-white bg-opacity-20 rounded px-1 py-0.5">
-                                            <option value="__5m" className="text-black">5m</option>
-                                            <option value={1} className="text-black">15m</option>
-                                            <option value={2} className="text-black">30m</option>
-                                            <option value={3} className="text-black">45m</option>
-                                            <option value={4} className="text-black">1hr</option>
-                                            <option value={6} className="text-black">1.5hr</option>
-                                            <option value={8} className="text-black">2hr</option>
-                                            <option value={12} className="text-black">3hr</option>
+                                            {[...new Set([5, 15, 30, 45, 60, 90, 120, 180, getItemMins(item)])].sort((x, y) => x - y).map(m => (
+                                              <option key={m} value={m} className="text-black">{m < 60 ? `${m}m` : m % 30 === 0 ? `${m / 60}hr` : `${Math.floor(m / 60)}hr ${m % 60}m`}</option>
+                                            ))}
                                           </select>
                                           <input type="text" value={item.notes || ''} placeholder="Notes..."
                                             onChange={(e) => updateItemNotes(job.id, item.idx, e.target.value)}
@@ -14610,8 +14629,6 @@ The Eyecon Moments Team
                                   </div>
                                 );
                                 
-                                currentTime = endTime;
-
                                 // Gap drop zone after this group (before the next)
                                 const gapInsertAt = group.endIdx + 1;
                                 boxes.push(
@@ -14632,7 +14649,7 @@ The Eyecon Moments Team
                                   onDrop={(e) => handleDrop(e, job.id)}
                                   className={`border-2 rounded-lg p-2 transition-all flex-shrink-0 w-28 border-dashed ${darkMode ? 'border-gray-600 hover:border-green-400 hover:bg-gray-700' : 'border-gray-300 hover:border-green-400 hover:bg-green-50'}`}
                                   style={{ minHeight: '120px' }}>
-                                  <p className={`text-xs font-bold mb-1 ${darkMode ? 'text-gray-400' : 'text-gray-500'}`}>{currentTime}</p>
+                                  <p className={`text-xs font-bold mb-1 ${darkMode ? 'text-gray-400' : 'text-gray-500'}`}>{minsToTime(endMins)}</p>
                                   <p className={`text-xs ${darkMode ? 'text-gray-500' : 'text-gray-400'}`}>Drop next item here</p>
                                 </div>
                               );
@@ -14775,8 +14792,8 @@ The Eyecon Moments Team
                           </button>
                         </div>
                         <button type="button"
-                          onClick={(e) => { e.stopPropagation(); setItinScanModal({ jobId: job.id, mode: null, image: null, text: '', scanning: false, result: null }); }}
-                          onTouchEnd={(e) => { e.preventDefault(); e.stopPropagation(); setItinScanModal({ jobId: job.id, mode: null, image: null, text: '', scanning: false, result: null }); }}
+                          onClick={(e) => { e.stopPropagation(); setItinScanModal({ jobId: job.id, mode: null, image: null, text: '', scanning: false }); }}
+                          onTouchEnd={(e) => { e.preventDefault(); e.stopPropagation(); setItinScanModal({ jobId: job.id, mode: null, image: null, text: '', scanning: false }); }}
                           className="mt-3 w-full py-3 rounded-lg font-semibold text-sm"
                           style={{background:'rgba(193,167,106,0.1)',color:'var(--gold)',border:'1px solid rgba(193,167,106,0.3)',cursor:'pointer',WebkitTapHighlightColor:'rgba(193,167,106,0.3)',touchAction:'manipulation'}}>
                           📸 Build from screenshot or text
@@ -14847,7 +14864,7 @@ The Eyecon Moments Team
                   <button onClick={() => {
                     const name = templateNameInput.trim();
                     if (!name) return;
-                    const updated = [...itineraryTemplates.filter(t => t.name !== name), { name, scheduleItems }];
+                    const updated = [...itineraryTemplates.filter(t => t.name !== name), { name, scheduleItems: unpinSchedule(scheduleItems, tplJob?.itinerary?.startTime) }];
                     setItineraryTemplates(updated);
                     localStorage.setItem('eyecon_itin_templates', JSON.stringify(updated));
                     setShowSaveTemplateModal(false);
@@ -14865,17 +14882,26 @@ The Eyecon Moments Team
         {/* Itinerary Screenshot / Text Scan Modal */}
         {itinScanModal && (() => {
           const _scanJob = editingJobs.find(j => j.id === itinScanModal.jobId);
-          const { mode, image, text, scanning, result } = itinScanModal;
+          const { mode, image, text, scanning, error, reading, answers = {} } = itinScanModal;
+          const _scanItin = _scanJob?.itinerary || {};
+          const result = reading ? parseItineraryText(text, timeToMins(_scanItin.startTime || '10:00'), answers) : null;
+          const openQuestions = result ? result.questions.filter(q => !q.answered).length : 0;
+          const answer = (itemId, change) => setItinScanModal(p => ({...p, answers: {...p.answers, [itemId]: {...p.answers?.[itemId], ...change}}}));
           const hasInput = mode === 'image' ? !!image : (text || '').trim().length > 0;
           const handleImage = (e) => {
             const file = e.target.files?.[0]; if (!file) return;
             const reader = new FileReader();
-            reader.onload = ev => setItinScanModal(p => ({...p, image: ev.target.result, result: null}));
+            reader.onload = ev => setItinScanModal(p => ({...p, image: ev.target.result, error: null}));
             reader.readAsDataURL(file);
           };
-          const EXTRACT_PROMPT = `Extract the event schedule. The text contains real start times for each item (e.g. "09:30 Bride Prep"). Calculate each item's duration from the difference between its start time and the next item's start time. Do NOT guess durations from item names — use the actual times. Return ONLY a JSON object, no other text:\n{\n  "startTime": "HH:MM",\n  "items": [\n    { "name": "Item name", "duration": 2, "notes": "optional" }\n  ]\n}\nDuration is in 15-minute blocks: 15min=1, 30min=2, 45min=3, 60min=4, 90min=6, 120min=8. Round to the nearest 15 min block.\nstartTime is the first item's time in 24-hour format.\nFor the last item with no following time, use duration 2 (30 min) as default.\nIgnore blank lines — they are not time slots.\nInclude every schedule item in order. Return ONLY valid JSON.`;
+          // The AI only copies the words out. Times are always read by parseItineraryText, so they can't be worked out or rounded.
+          const EXTRACT_PROMPT = `Copy out this event itinerary as plain text, one moment per line, in the original order.\nStart each line with its time, copied exactly as written (keep 5:35 as 5:35 and 6pm/6.30 as 6pm/6.30). Write times given in words as digits, e.g. "half five" as 5:30.\nNever round, change, work out or invent a time. If a moment has no time, write the line without one.\nPut any extra details after " - " on the same line. Copy names, phone numbers and other notes on their own lines.\nReturn only the copied text. If there is no itinerary, return NONE.`;
           const extract = async () => {
-            setItinScanModal(p => ({...p, scanning: true, result: null}));
+            if (mode === 'text' && parseItineraryText(text).items.length > 0) {
+              setItinScanModal(p => ({...p, reading: true, answers: {}, error: null}));
+              return;
+            }
+            setItinScanModal(p => ({...p, scanning: true, error: null}));
             try {
               let content;
               if (mode === 'image') {
@@ -14903,33 +14929,51 @@ The Eyecon Moments Team
               });
               const data = await response.json();
               if (!response.ok) throw new Error(data?.error?.message || data?.error || `HTTP ${response.status}`);
-              const raw = data.content?.[0]?.text || '';
-              const match = raw.match(/\{[\s\S]*\}/);
-              if (!match) throw new Error('Could not read response');
-              const parsed = JSON.parse(match[0]);
-              if (!parsed.items?.length) throw new Error('No schedule items found');
-              setItinScanModal(p => ({...p, scanning: false, result: parsed}));
+              const copied = (data.content?.[0]?.text || '').trim();
+              if (parseItineraryText(copied).items.length === 0) throw new Error('No times found. Check the itinerary has a time next to each part of the day.');
+              setItinScanModal(p => ({...p, scanning: false, mode: 'text', text: copied, reading: true, answers: {}}));
             } catch(err) {
-              setItinScanModal(p => ({...p, scanning: false, result: { error: err.message }}));
+              setItinScanModal(p => ({...p, scanning: false, error: err.message}));
             }
           };
           const applyItems = async (replace) => {
-            if (!result?.items?.length) return;
-            const newItems = result.items.map((item, i) => ({
-              id: Date.now() + i, name: item.name, duration: item.duration || 2, notes: item.notes || '', color: '#6366f1'
-            }));
-            const updatedJob = editingJobs.find(j => j.id === itinScanModal.jobId);
-            if (!updatedJob) return;
-            const itin = { ...(updatedJob.itinerary || {}), scheduleItems: updatedJob.itinerary?.scheduleItems || [], startTime: updatedJob.itinerary?.startTime || '10:00' };
-            const startTime = result.startTime || itin.startTime;
-            const updatedItinerary = { ...itin, startTime, scheduleItems: replace ? newItems : [...itin.scheduleItems, ...newItems] };
-            await db.from('jobs').update({ itinerary: updatedItinerary }).eq('id', itinScanModal.jobId);
+            if (!_scanJob || !result?.items.length || openQuestions > 0) return;
+            const pasted = toScheduleItems(result);
+            const existing = replace ? [] : buildSchedule(_scanItin.scheduleItems, _scanItin.startTime).timed
+              .map(({ _origIdx, computedTime, computedMins, ...it }) => ({ ...it, time: computedTime }));
+            // Read in day order: anything more than 12 hours before the first start is after midnight
+            const starts = [result.startTime !== null ? minsToTime(result.startTime) : pasted[0].time, existing[0]?.time].filter(Boolean);
+            const startTime = starts.sort()[0];
+            const dayMins = (it) => { const m = timeToMins(it.time) - timeToMins(startTime); return m < 0 ? m + 24 * 60 : m; };
+            const all = [...existing, ...pasted].sort((a, b) => dayMins(a) - dayMins(b));
+            // The opening item follows the itinerary's own start time, so changing that still moves it
+            const scheduleItems = all.map(it => {
+              if (it.time !== startTime) return it;
+              const { time, ...rest } = it;
+              return all[0] === it || (it.groupId && it.groupId === all[0].groupId) ? rest : it;
+            });
+            const nok = _scanItin.nextOfKin || { name: '', phone: '' };
+            const digits = v => (v || '').replace(/\D/g, '');
+            const newContacts = result.contacts.filter(c => !digits(nok.phone).includes(digits(c.phone)));
+            const notes = _scanItin.notes || '';
+            const updatedItinerary = {
+              ..._scanItin, startTime, scheduleItems,
+              endTime: result.endTime !== null ? minsToTime(result.endTime) : _scanItin.endTime || '22:00',
+              venue: _scanItin.venue || result.venue,
+              notes: result.notes && !notes.includes(result.notes) ? [notes, result.notes].filter(Boolean).join('\n') : notes,
+              nextOfKin: {
+                name: [nok.name, ...newContacts.map(c => c.name)].filter(Boolean).join(' - '),
+                phone: [nok.phone, ...newContacts.map(c => c.phone)].filter(Boolean).join(' - '),
+              },
+            };
+            const { error: saveError } = await db.from('jobs').update({ itinerary: updatedItinerary }).eq('id', itinScanModal.jobId);
+            if (saveError) { setItinScanModal(p => ({...p, error: `Not saved: ${saveError.message}`})); return; }
             setEditingJobs(prev => prev.map(j => j.id === itinScanModal.jobId ? {...j, itinerary: updatedItinerary} : j));
             setItinScanModal(null);
           };
           const goBack = () => {
-            if (result) { setItinScanModal(p => ({...p, result: null})); return; }
-            if (mode) { setItinScanModal(p => ({...p, mode: null, image: null, text: '', result: null})); return; }
+            if (result) { setItinScanModal(p => ({...p, reading: false, error: null})); return; }
+            if (mode) { setItinScanModal(p => ({...p, mode: null, image: null, text: '', error: null})); return; }
             setItinScanModal(null);
           };
           return (
@@ -14995,31 +15039,89 @@ The Eyecon Moments Team
                       </button>
                     </>
                   )}
-                  {result?.error && (
+                  {error && (
                     <div className="rounded-lg p-2.5" style={{background:'rgba(239,68,68,0.1)'}}>
-                      <p className="text-xs text-red-400">⚠ {result.error}</p>
+                      <p className="text-xs text-red-400">⚠ {error}</p>
                     </div>
                   )}
-                  {result?.items && (
-                    <div>
-                      <p className="text-sm font-semibold mb-2" style={{color:'#4ade80'}}>
-                        ✓ Found {result.items.length} items{result.startTime ? ` · starts ${result.startTime}` : ''}
-                      </p>
-                      <div className="space-y-1.5 max-h-52 overflow-y-auto rounded-lg p-2" style={{background:'rgba(255,255,255,0.04)'}}>
-                        {result.items.map((item, i) => (
-                          <div key={i} className="flex items-baseline gap-2 text-xs">
-                            <span className="font-semibold text-white">{item.name}</span>
-                            <span style={{color:'rgba(255,255,255,0.35)'}}>{item.duration * 15}m</span>
-                            {item.notes && <span style={{color:'rgba(255,255,255,0.35)'}}>— {item.notes}</span>}
+                  {result && (() => {
+                    const muted = darkMode ? 'text-gray-400' : 'text-gray-500';
+                    const field = `px-2 py-1 border rounded text-sm ${darkMode ? 'bg-gray-700 border-gray-600 text-white' : 'bg-white border-gray-300'}`;
+                    const choice = (picked) => `w-full text-left px-3 py-2 rounded-lg text-sm font-semibold border ${picked ? 'bg-green-600 border-green-600 text-white' : darkMode ? 'border-gray-600 text-gray-200' : 'border-gray-300 text-gray-800'}`;
+                    const byId = Object.fromEntries(result.items.map(it => [it.id, it]));
+                    const ordered = result.items.filter(it => it.mins !== null).sort((a, b) => a.mins - b.mins);
+                    return (
+                      <div className="space-y-3">
+                        {result.questions.length > 0 && (
+                          <div className="space-y-3">
+                            <p className={`text-sm font-bold ${openQuestions ? 'text-amber-500' : 'text-green-500'}`}>
+                              {openQuestions ? `❓ ${openQuestions} thing${openQuestions !== 1 ? 's' : ''} to check` : '✓ All questions answered'}
+                            </p>
+                            {result.questions.map(q => {
+                              const item = byId[q.itemId];
+                              const given = answers[q.itemId] || {};
+                              const parent = byId[q.parentId];
+                              return (
+                                <div key={q.type + q.itemId} data-question={item.name} className={`rounded-lg p-3 border ${q.answered ? 'border-green-500' : 'border-amber-500'} ${darkMode ? 'bg-gray-700' : 'bg-gray-50'}`}>
+                                  <p className={`text-sm font-semibold mb-2 ${darkMode ? 'text-white' : 'text-gray-900'}`}>
+                                    {q.type === 'untimed' ? `When is "${item.name}"? It has no time.`
+                                      : q.type === 'name' ? `What happens at ${q.raw}?`
+                                      : `"${q.raw}" ${item.name}: which time?`}
+                                  </p>
+                                  {q.type === 'untimed' && (
+                                    <div className="space-y-1.5">
+                                      <button className={choice(given.untimed === 'with')} onClick={() => answer(q.itemId, { untimed: 'with' })}>{minsToTime(parent.mins)}, same time as {parent.name}</button>
+                                      <button className={choice(given.untimed === 'own')} onClick={() => answer(q.itemId, { untimed: 'own' })}>At its own time</button>
+                                      {given.untimed === 'own' && (
+                                        <input type="time" aria-label={`Time for ${item.name}`} value={given.time || ''} onChange={e => answer(q.itemId, { time: e.target.value })} className={field} />
+                                      )}
+                                      <button className={choice(given.untimed === 'note')} onClick={() => answer(q.itemId, { untimed: 'note' })}>Just a note on {parent.name}</button>
+                                    </div>
+                                  )}
+                                  {q.type === 'time' && (
+                                    <div className="space-y-1.5">
+                                      {q.options.map(m => (
+                                        <button key={m} className={choice(given.time === minsToTime(m))} onClick={() => answer(q.itemId, { time: minsToTime(m) })}>{minsToTime(m)}</button>
+                                      ))}
+                                      <label className={`flex items-center gap-2 text-xs ${muted}`}>Another time
+                                        <input type="time" value={given.time || ''} onChange={e => answer(q.itemId, { time: e.target.value })} className={field} />
+                                      </label>
+                                    </div>
+                                  )}
+                                  {q.type === 'name' && (
+                                    <input type="text" aria-label={`Name for ${q.raw}`} value={given.name || ''} onChange={e => answer(q.itemId, { name: e.target.value })} className={`${field} w-full`} />
+                                  )}
+                                </div>
+                              );
+                            })}
                           </div>
-                        ))}
+                        )}
+                        <div>
+                          <p className={`text-sm font-bold ${darkMode ? 'text-white' : 'text-gray-900'}`}>Check the times</p>
+                          {result.startTime !== null && <p className={`text-xs ${muted}`}>Cover {minsToTime(result.startTime)} to {minsToTime(result.endTime)}{result.venue ? ` · ${result.venue}` : ''}</p>}
+                          <div className="space-y-1.5 mt-2">
+                            {ordered.map(item => (
+                              <div key={item.id} data-pasted-item className="flex items-start gap-2">
+                                <input type="time" aria-label={`Start of ${item.name}`} value={minsToTime(item.mins)}
+                                  onChange={e => e.target.value && answer(item.id, answers[item.id]?.untimed ? { untimed: 'own', time: e.target.value } : { time: e.target.value })} className={field} />
+                                <div className="min-w-0 pt-1">
+                                  <p className={`text-sm font-semibold ${darkMode ? 'text-white' : 'text-gray-900'}`}>{item.name}</p>
+                                  {item.notes && <p className={`text-xs ${muted}`}>{item.notes}</p>}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                          {result.contacts.length > 0 && <p className={`text-xs mt-2 ${muted}`}>Emergency contacts: {result.contacts.map(c => `${c.name} ${c.phone}`).join(', ')}</p>}
+                          {result.notes && <p className={`text-xs mt-2 whitespace-pre-line ${muted}`}>Goes in notes: {result.notes}</p>}
+                        </div>
+                        {openQuestions > 0 && <p className="text-xs font-semibold text-amber-500">Answer the {openQuestions === 1 ? 'question' : `${openQuestions} questions`} above to save.</p>}
+                        <div className="grid grid-cols-2 gap-2">
+                          <button onClick={() => applyItems(false)} disabled={openQuestions > 0} className="py-2 rounded-lg bg-blue-500 text-white text-sm font-semibold disabled:opacity-40">➕ Add to schedule</button>
+                          <button onClick={() => applyItems(true)} disabled={openQuestions > 0} className="py-2 rounded-lg bg-amber-500 text-white text-sm font-semibold disabled:opacity-40">↩ Replace schedule</button>
+                        </div>
                       </div>
-                      <div className="grid grid-cols-2 gap-2 mt-3">
-                        <button onClick={() => applyItems(false)} className="py-2 rounded-lg bg-blue-500 text-white text-sm font-semibold">➕ Add to schedule</button>
-                        <button onClick={() => applyItems(true)} className="py-2 rounded-lg bg-amber-500 text-white text-sm font-semibold">↩ Replace schedule</button>
-                      </div>
-                    </div>
-                  )}
+                    );
+                  })()}
                   <div className="pt-1">
                     <button onClick={goBack}
                       className={`w-full py-2 rounded-lg text-sm font-semibold ${darkMode ? 'bg-gray-700 text-white' : 'bg-gray-100'}`}>
