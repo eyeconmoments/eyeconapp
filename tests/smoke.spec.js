@@ -218,3 +218,23 @@ test('itinerary builder warns when the schedule runs past the finish', async ({ 
   await page.getByRole('button', { name: '▼ Expand' }).click();
   await expect(page.getByText('Runs until 23:20, 65 min past the 22:15 finish')).toBeVisible();
 });
+
+test('editing a live itinerary keeps it live, with no share step', async ({ page }) => {
+  await openWithJob(page, 1, { ...TODAY_JOB, itinerary: { ...TODAY_JOB.itinerary, shareToken: 'abc' } });
+  await page.getByRole('button', { name: /Upcoming/ }).first().click();
+  await expect(page.getByRole('button', { name: '👥 Share' })).toHaveCount(0);
+  await page.getByRole('button', { name: '▼ Expand' }).click();
+  const lastSave = () => page.evaluate(() => window.__dbWrites?.filter(w => w.url.includes('/jobs')).pop()?.body.itinerary);
+  await page.getByPlaceholder('Notes...').first().fill('Halal menu');
+  await expect.poll(async () => (await lastSave())?.scheduleItems[0].notes).toBe('Halal menu');
+  expect(await lastSave()).toMatchObject({ isLive: true, shareToken: 'abc' });
+
+  await page.locator('input[type="time"]').nth(1).fill('23:30');
+  await expect.poll(async () => (await lastSave()).endTime).toBe('23:30');
+  expect(await lastSave()).toMatchObject({ isLive: true, shareToken: 'abc' });
+});
+
+test('staff see upcoming itineraries without being assigned or shared', async ({ page }) => {
+  await openWithJob(page, 3, { ...TODAY_JOB, shoot_date: '2027-03-20', itinerary: { ...TODAY_JOB.itinerary, isLive: false } });
+  await expect(page.getByRole('heading', { name: 'Tonight Wedding' })).toBeVisible();
+});

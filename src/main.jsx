@@ -642,7 +642,7 @@ function ClientPortalView({ token, readOnly }) {
           const src = j.itinerary || {};
           // Pre-fill venue from itinerary if set, otherwise pull first line of job notes
           const venueDefault = ('venue' in src && src.venue) ? src.venue : ((j.notes || '').split(/[.\n]/)[0].trim());
-          setItin({ startTime: src.startTime || '10:00', endTime: src.endTime || '22:00', venue: venueDefault, scheduleItems: src.scheduleItems || [], notes: src.notes || '', nextOfKin: src.nextOfKin || { name:'', phone:'' }, clientChangelog: src.clientChangelog || [], inspirationLinks: src.inspirationLinks || [], inspirationImages: src.inspirationImages || [] });
+          setItin({ ...src, startTime: src.startTime || '10:00', endTime: src.endTime || '22:00', venue: venueDefault, scheduleItems: src.scheduleItems || [], notes: src.notes || '', nextOfKin: src.nextOfKin || { name:'', phone:'' }, clientChangelog: src.clientChangelog || [], inspirationLinks: src.inspirationLinks || [], inspirationImages: src.inspirationImages || [] });
           // mark loaded on next tick so initial set doesn't trigger auto-save
           setTimeout(() => { loadedRef.current = true; }, 50);
         }
@@ -657,7 +657,7 @@ function ClientPortalView({ token, readOnly }) {
       .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'jobs', filter: `id=eq.${jobId}` }, ({ new: row }) => {
         if (savingRef.current) return; // ignore echo of our own save
         const src = row.itinerary || {};
-        setItin({ startTime: src.startTime || '10:00', endTime: src.endTime || '22:00', venue: src.venue || '', scheduleItems: src.scheduleItems || [], notes: src.notes || '', nextOfKin: src.nextOfKin || { name:'', phone:'' }, clientChangelog: src.clientChangelog || [], inspirationLinks: src.inspirationLinks || [], inspirationImages: src.inspirationImages || [] });
+        setItin({ ...src, startTime: src.startTime || '10:00', endTime: src.endTime || '22:00', venue: src.venue || '', scheduleItems: src.scheduleItems || [], notes: src.notes || '', nextOfKin: src.nextOfKin || { name:'', phone:'' }, clientChangelog: src.clientChangelog || [], inspirationLinks: src.inspirationLinks || [], inspirationImages: src.inspirationImages || [] });
       })
       .subscribe();
     return () => db.removeChannel(ch);
@@ -671,7 +671,7 @@ function ClientPortalView({ token, readOnly }) {
     debounceRef.current = setTimeout(async () => {
       savingRef.current = true;
       await db.from('jobs').update({
-        itinerary: { clientDraft: true, clientLastEdit: new Date().toISOString(), ...itin }
+        itinerary: { ...itin, clientDraft: true, clientLastEdit: new Date().toISOString() }
       }).eq('client_token', token);
       savingRef.current = false;
       setSaveStatus('saved');
@@ -837,7 +837,7 @@ function ClientPortalView({ token, readOnly }) {
     const saveItin = async () => {
       savingRef.current = true;
       setSaveStatus('saving');
-      await db.from('jobs').update({ itinerary: { clientDraft: true, clientLastEdit: new Date().toISOString(), ...itin } }).eq('client_token', token);
+      await db.from('jobs').update({ itinerary: { ...itin, clientDraft: true, clientLastEdit: new Date().toISOString() } }).eq('client_token', token);
       savingRef.current = false;
       setSaveStatus('saved');
       setItinSaved(true);
@@ -1203,7 +1203,7 @@ function ClientPortalView({ token, readOnly }) {
             shareToken = crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2);
             const newItin = { ...itin, shareToken };
             await db.from('jobs').update({
-              itinerary: { clientDraft: true, clientLastEdit: new Date().toISOString(), ...newItin }
+              itinerary: { ...newItin, clientDraft: true, clientLastEdit: new Date().toISOString() }
             }).eq('client_token', token);
             setItin(p => ({ ...p, shareToken }));
           }
@@ -1399,8 +1399,6 @@ function EyeconMoments() {
   const [clientLinkModal, setClientLinkModal] = useState(null); // jobId for bottom-sheet modal
   const [renamingJobId, setRenamingJobId] = useState(null);
   const [renameValue, setRenameValue] = useState('');
-  const [itineraryShareModal, setItineraryShareModal] = useState(null); // jobId being shared
-  const [itineraryShareWith, setItineraryShareWith] = useState([]); // selected employee IDs
   const [adminAssignedOpen, setAdminAssignedOpen] = useState(false);
   const [otherJobsOpen, setOtherJobsOpen] = useState(false);
   const [selectedCalendarEvents, setSelectedCalendarEvents] = useState([]);
@@ -2027,23 +2025,6 @@ function EyeconMoments() {
     } catch(e) {}
   };
 
-  // Share an itinerary with selected staff — stores sharedWith inside job.itinerary JSON
-  const saveItineraryShare = async (jobId, employeeIds) => {
-    const job = editingJobs.find(j => j.id === jobId);
-    if (!job) return;
-    // Normalise IDs to numbers for consistent comparison
-    const normIds = employeeIds.map(id => typeof id === 'string' ? parseInt(id, 10) : id);
-    const updatedItinerary = { ...(job.itinerary || {}), sharedWith: normIds };
-    try {
-      const { error } = await db.from('jobs').update({ itinerary: updatedItinerary }).eq('id', jobId);
-      if (error) { alert('Failed to save sharing settings: ' + error.message); return; }
-      setEditingJobs(prev => prev.map(j => j.id === jobId ? { ...j, itinerary: updatedItinerary } : j));
-      alert('✅ Shared successfully! Staff will see the itinerary when they refresh.');
-    } catch(e) { alert('Failed to save sharing settings: ' + e.message); }
-    setItineraryShareModal(null);
-    setItineraryShareWith([]);
-  };
-
   // ── Inject shared threads into recipient's loose threads ──────────────────────
   useEffect(() => {
     if (!currentUser || sharedItems.length === 0) return;
@@ -2497,6 +2478,19 @@ function EyeconMoments() {
   const getEmployeeName = (employeeId) => employees.find(e => e.id === employeeId)?.name || 'Unassigned';
   const getJobName = (jobId) => editingJobs.find(j => j.id === jobId)?.jobName || 'Unknown Job';
   const getEntryLabel = (entry) => entry.jobId ? getJobName(entry.jobId) : (entry.description || 'General Work');
+
+  // Itineraries every member of staff can see: live now, or not finished yet with a schedule. Soonest first.
+  const getStaffItineraryJobs = () => editingJobs.filter(j => {
+    if (archivedJobIds.includes(j.id) || !j.itinerary) return false;
+    if (j.itinerary.isLive === true) return true;
+    if (!j.shootDate || !(j.itinerary.scheduleItems?.length > 0 || j.itinerary.slots)) return false;
+    const start = timeToMins(j.itinerary.startTime || '10:00');
+    let finish = timeToMins(j.itinerary.endTime || '23:59');
+    if (finish <= start) finish += 24 * 60; // finishes after midnight
+    const end = new Date(j.shootDate);
+    end.setHours(0, finish, 0, 0);
+    return end >= new Date();
+  }).sort((a, b) => new Date(a.shootDate) - new Date(b.shootDate));
 
   const getUserAssignedJobs = (userId) => {
     return editingJobs.filter(job => {
@@ -5733,7 +5727,7 @@ APP OVERVIEW: Single-page app (HTML file) with Supabase backend. Two roles: admi
 
 ADMIN VIEWS:
 • Dashboard – overview: who's clocked in (Who's In Today), upcoming shoots, overdue jobs, alerts, completion bars
-• Upcoming – upcoming shoot cards with day countdown. Each card has: itinerary builder (drag-and-drop schedule items), 👥 Share button (share itinerary with staff), ▲ Minimise (for jobs >7 days), 🗃️ Archive. Itinerary has start/end time, Next of Kin, schedule items with times and durations.
+• Upcoming – upcoming shoot cards with day countdown. Each card has: itinerary builder (drag-and-drop schedule items), ▲ Minimise (for jobs >7 days), 🗃️ Archive. Itinerary has start/end time, Next of Kin, schedule items with times and durations.
 • Clock (Timeclock) – clock in/out for staff, Today/This Week/This Month shift tabs, ✅ stage completion rows, ⚙️ manual override, 🗑️ delete entry, manual clock-in panel
 • Jobs – Kanban pipeline of all jobs across 4 stages: Cutting/Syncing, Music/Nesting, Colouring, Highlights/Trailer. Add/edit/archive jobs.
 • CRM – client inquiry pipeline: New → Quoted → Booked → Completed. Follow-up dates, notes, quote history.
@@ -5745,7 +5739,7 @@ ADMIN VIEWS:
 
 EMPLOYEE VIEWS:
 • My Jobs (employee-dashboard) – assigned jobs in pipeline view, mark stages complete (triggers file location prompt), clock in/out per job, Available Jobs dropdown to request assignment
-• My Itineraries – appears below Note to Self on My Jobs tab. Shows itineraries shared by admin. Collapsible cards with colour-coded schedule rows. 💾 Save button parks a local snapshot.
+• My Itineraries – appears below Note to Self on My Jobs tab. Shows every upcoming itinerary to all staff automatically. Collapsible cards with colour-coded schedule rows. 💾 Save button parks a local snapshot.
 • Files – view file locations for jobs you're assigned to
 • Availability – calendar view, request days off, team availability
 • Note to Self – personal note, auto-saves, can share with team
@@ -5753,7 +5747,7 @@ EMPLOYEE VIEWS:
 KEY WORKFLOWS:
 Clocking in: Employee → My Jobs tab → find job → click Clock In button on the job card
 Marking stage complete: Employee → My Jobs → find stage → click Mark Complete → select file drive/folder → confirm
-Sharing an itinerary: Admin → Upcoming → find job card → click 👥 Share button (top-right of coloured header) → tick staff names → Save & Share → ✅ confirmation appears. Employee must press 🔄 Refresh to see it.
+Sharing an itinerary: nothing to do. All staff automatically see every upcoming itinerary under My Itineraries.
 Creating a quote: Admin → Quote tab → fill client name/email, event type, dates, select services → Download PDF / Park Quote / Send & Save to CRM
 Adding a job: Admin → Jobs tab → Add Job button → fill details
 Archiving a job: Admin → Upcoming → job card header → 🗃️ Archive
@@ -5765,7 +5759,7 @@ Editing/overriding a shift: Admin → Clock tab → ⚙️ on any shift row → 
 
 ITINERARY ITEMS: Default items include Start, Bride Arrival, Groom Arrival, Nikah/Ceremony, Food, Stage Shots, Cake & Rings, First Dance, Rukhsati, Bride Entrance, End, and more. Admin can add custom items. Each has a duration (in 30-min blocks) and optional notes.
 
-SHARING: Itinerary sharing uses the 👥 Share button, NOT job assignment. Employees must be ticked in the share modal and the admin must click Save & Share to persist it. After sharing, employee presses 🔄.
+SHARING: There is no share step. All staff automatically see every upcoming itinerary that has a schedule. The admin sets Go Live on the day.
 
 ROLES: admin sees all views. employee sees My Jobs, Files, Availability. Sam is treated as admin. Manager role has some admin views.
 
@@ -8232,22 +8226,9 @@ Notes: ${j.notes || 'none'}`;
           );
         })()}
 
-        {/* ── My Itineraries — jobs explicitly shared with this employee ── */}
+        {/* ── My Itineraries — every upcoming itinerary, for all staff ── */}
         {currentView === 'employee-dashboard' && (() => {
-          const myId = String(currentUser.id);
-          // A job's itinerary is hidden once its shoot date + end time has passed
-          const itinHasEnded = (j) => {
-            if (!j.shootDate) return false;
-            const end = new Date(j.shootDate);
-            const [eh, em] = (j.itinerary?.endTime || '23:59').split(':').map(Number);
-            end.setHours(eh, em, 0, 0);
-            return end < new Date();
-          };
-          const sharedJobs = editingJobs.filter(j => {
-            if (archivedJobIds.includes(j.id) || !j.itinerary) return false;
-            if (itinHasEnded(j)) return false;
-            return j.itinerary?.sharedWith?.some(id => String(id) === myId);
-          }).sort((a, b) => new Date(a.shootDate) - new Date(b.shootDate));
+          const staffItinJobs = getStaffItineraryJobs();
 
           // Park/save a snapshot of an itinerary to localStorage
           const parkItin = (job) => {
@@ -8283,7 +8264,6 @@ Notes: ${j.notes || 'none'}`;
           const renderItinCard = (job, itin, keyPrefix='live') => {
             const scheduleItems = itin.scheduleItems || [];
             const itemsWithTime = buildSchedule(scheduleItems, itin.startTime).timed;
-            const isCollapsed = collapsedItineraries.has(keyPrefix + job.jobName);
             const toggleCollapse = () => setCollapsedItineraries(prev => {
               const next = new Set(prev); const k = keyPrefix + job.jobName;
               if (next.has(k)) next.delete(k); else next.add(k); return next;
@@ -8292,6 +8272,8 @@ Notes: ${j.notes || 'none'}`;
             if (shootDate) shootDate.setHours(0,0,0,0);
             const daysUntil = shootDate ? Math.ceil((shootDate - new Date().setHours(0,0,0,0)) / 86400000) : null;
             const isToday = daysUntil === 0, isTomorrow = daysUntil === 1;
+            // Today and tomorrow start open, later ones start closed; the set holds the ones that were toggled
+            const isCollapsed = collapsedItineraries.has(keyPrefix + job.jobName) !== (keyPrefix === 'live' && !isToday && !isTomorrow);
             const borderCol = isToday ? 'border-red-500' : isTomorrow ? 'border-orange-500' : 'border-yellow-600';
             return (
               <div key={keyPrefix + job.jobName} className={`rounded-xl overflow-hidden shadow-lg border-2 ${borderCol}`}>
@@ -8391,14 +8373,14 @@ Notes: ${j.notes || 'none'}`;
             );
           };
 
-          if (sharedJobs.length === 0 && parkedItineraries.length === 0) return null;
+          if (staffItinJobs.length === 0 && parkedItineraries.length === 0) return null;
           return (
             <div className="px-4 pb-4 space-y-3">
               {/* Section heading */}
               <div className="flex items-center justify-between px-1">
                 <div className="flex items-center gap-2">
                   <h3 className={`font-bold text-sm ${darkMode ? 'text-white' : 'text-gray-800'}`}>📋 My Itineraries</h3>
-                  {sharedJobs.length > 0 && <span className="text-xs px-2 py-0.5 rounded-full font-bold text-white" style={{background:'var(--gold)'}}>{sharedJobs.length}</span>}
+                  {staffItinJobs.length > 0 && <span className="text-xs px-2 py-0.5 rounded-full font-bold text-white" style={{background:'var(--gold)'}}>{staffItinJobs.length}</span>}
                 </div>
                 {parkedItineraries.length > 0 && (
                   <button onClick={() => setShowParkedItins(p => !p)}
@@ -8408,8 +8390,8 @@ Notes: ${j.notes || 'none'}`;
                 )}
               </div>
 
-              {/* Live shared itineraries */}
-              {sharedJobs.map(job => renderItinCard(job, job.itinerary || {}, 'live'))}
+              {/* Upcoming itineraries */}
+              {staffItinJobs.map(job => renderItinCard(job, job.itinerary || {}, 'live'))}
 
               {/* Parked / saved itineraries */}
               {showParkedItins && parkedItineraries.length > 0 && (
@@ -12311,37 +12293,9 @@ Notes: ${j.notes || 'none'}`;
             );
           })()}
 
-          {/* My Itineraries — shows assigned + shared + all today's jobs */}
+          {/* My Itineraries — every upcoming itinerary */}
           {(() => {
-            const assignedIds = new Set(getUserAssignedJobs(currentUser.id).map(j => j.id));
-            const itinHasEnded = (j) => {
-              if (!j.shootDate) return false;
-              const end = new Date(j.shootDate);
-              const [eh, em] = (j.itinerary?.endTime || '23:59').split(':').map(Number);
-              end.setHours(eh, em, 0, 0);
-              return end < new Date();
-            };
-            const todayMidnight = new Date(); todayMidnight.setHours(0,0,0,0);
-            const isToday = (j) => {
-              if (!j.shootDate) return false;
-              const s = new Date(j.shootDate); s.setHours(0,0,0,0);
-              return s.getTime() === todayMidnight.getTime();
-            };
-            const myItineraryJobs = editingJobs.filter(j => {
-              if (archivedJobIds.includes(j.id) || !j.itinerary) return false;
-              if (itinHasEnded(j)) return false;
-              // Admin-set live jobs always visible to all staff
-              if (j.itinerary.isLive === true) return true;
-              const myId = String(currentUser.id);
-              const isAssigned = assignedIds.has(j.id);
-              const isSharedWithMe = j.itinerary?.sharedWith?.some(id => String(id) === myId);
-              const hasSchedule = j.itinerary.scheduleItems?.length > 0 || j.itinerary.slots;
-              // Today's jobs with a schedule visible to ALL staff
-              if (isToday(j) && hasSchedule) return true;
-              if (!isAssigned && !isSharedWithMe) return false;
-              if (isSharedWithMe) return true;
-              return hasSchedule;
-            }).sort((a, b) => new Date(a.shootDate) - new Date(b.shootDate));
+            const myItineraryJobs = getStaffItineraryJobs();
             if (myItineraryJobs.length === 0) return null;
             return (
               <div className="space-y-3">
@@ -12353,7 +12307,6 @@ Notes: ${j.notes || 'none'}`;
                 {myItinerariesOpen && myItineraryJobs.map(job => {
                   const itin = job.itinerary;
                   const scheduleItems = itin.scheduleItems || [];
-                  const isShared = !assignedIds.has(job.id) && itin?.sharedWith?.includes(currentUser.id);
                   const isLive = liveItineraryJob === job.id;
                   const now = new Date();
                   const nowMins = now.getHours() * 60 + now.getMinutes();
@@ -12376,7 +12329,6 @@ Notes: ${j.notes || 'none'}`;
                           <h3 className={`font-bold ${darkMode ? 'text-white' : ''}`}>📋 {job.jobName}</h3>
                           <div className="flex items-center gap-2 mt-0.5">
                             <p className={`text-xs ${darkMode ? 'text-gray-400' : 'text-gray-500'}`}>{new Date(job.shootDate).toLocaleDateString('en-GB', {weekday:'short',day:'numeric',month:'short'})}</p>
-                            {isShared && <span className="text-xs px-1.5 py-0.5 rounded bg-blue-100 text-blue-700 font-medium">Shared with you</span>}
                           </div>
                         </div>
                         <button onClick={() => setLiveItineraryJob(isLive ? null : job.id)}
@@ -13199,7 +13151,10 @@ Notes: ${j.notes || 'none'}`;
           items.forEach(item => scheduleItems.push(item));
         });
       }
+      // Keep everything else stored here (isLive, shareToken, client details): saves write this whole object back
       return {
+        ...job.itinerary,
+        slots: undefined, // converted to scheduleItems above
         startTime: job.itinerary.startTime || '10:00',
         endTime: job.itinerary.endTime || '22:00',
         scheduleItems,
@@ -13341,6 +13296,14 @@ Notes: ${j.notes || 'none'}`;
         });
         return updated;
       });
+    };
+
+    const updateItineraryTime = (jobId, field, value) => {
+      const job = editingJobs.find(j => j.id === jobId);
+      if (!job || !value) return;
+      const newItinerary = { ...initItinerary(job), [field]: value };
+      setEditingJobs(jobs => jobs.map(j => j.id === jobId ? { ...j, itinerary: newItinerary } : j));
+      persistItinerary(jobId, newItinerary);
     };
 
     const updateItemNotes = (jobId, itemIndex, notes) => {
@@ -14060,54 +14023,6 @@ The Eyecon Moments Team
           })()}
 
           {/* Google Calendar event import modal */}
-          {/* Itinerary Share Modal */}
-          {itineraryShareModal && (() => {
-            const job = editingJobs.find(j => j.id === itineraryShareModal);
-            if (!job) return null;
-            return (
-              <div className="fixed inset-0 bg-black bg-opacity-60 z-50 flex items-center justify-center p-4">
-                <div className={`${darkMode ? 'bg-gray-800' : 'bg-white'} rounded-xl shadow-xl w-full max-w-sm`}>
-                  <div className={`p-4 border-b ${darkMode ? 'border-gray-700' : ''}`}>
-                    <h3 className={`font-bold text-lg ${darkMode ? 'text-white' : ''}`}>👥 Share Itinerary</h3>
-                    <p className={`text-sm mt-0.5 ${darkMode ? 'text-gray-400' : 'text-gray-500'}`}>{job.jobName} · {new Date(job.shootDate).toLocaleDateString('en-GB',{day:'numeric',month:'short',year:'numeric'})}</p>
-                  </div>
-                  <div className="p-4 space-y-3">
-                    <p className={`text-xs font-semibold ${darkMode ? 'text-gray-400' : 'text-gray-500'}`}>Select staff who can see this itinerary:</p>
-                    <div className="space-y-2">
-                      <label className="flex items-center gap-3 cursor-pointer">
-                        <input type="checkbox"
-                          checked={itineraryShareWith.length === employees.length}
-                          onChange={e => setItineraryShareWith(e.target.checked ? employees.map(em => em.id) : [])}
-                          className="w-4 h-4 cursor-pointer" />
-                        <span className={`text-sm font-semibold ${darkMode ? 'text-white' : ''}`}>All Staff</span>
-                      </label>
-                      {employees.map(emp => (
-                        <label key={emp.id} className="flex items-center gap-3 cursor-pointer">
-                          <input type="checkbox"
-                            checked={itineraryShareWith.includes(emp.id)}
-                            onChange={e => setItineraryShareWith(prev => e.target.checked ? [...prev, emp.id] : prev.filter(id => id !== emp.id))}
-                            className="w-4 h-4 cursor-pointer" />
-                          <span className={`text-sm ${darkMode ? 'text-gray-200' : 'text-gray-700'}`}>{emp.name}</span>
-                        </label>
-                      ))}
-                    </div>
-                    {itineraryShareWith.length > 0 && (
-                      <p className={`text-xs ${darkMode ? 'text-green-400' : 'text-green-600'}`}>✓ Sharing with {itineraryShareWith.length} staff member{itineraryShareWith.length !== 1 ? 's' : ''}</p>
-                    )}
-                    <div className="grid grid-cols-2 gap-3 pt-1">
-                      <button onClick={() => { setItineraryShareModal(null); setItineraryShareWith([]); }}
-                        className={`py-2 rounded-lg font-semibold ${darkMode ? 'bg-gray-700 text-white' : 'bg-gray-100 text-gray-700'}`}>Cancel</button>
-                      <button onClick={() => saveItineraryShare(itineraryShareModal, itineraryShareWith)}
-                        className="py-2 rounded-lg font-semibold text-white" style={{background:'var(--gold)'}}>
-                        💾 Save &amp; Share
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            );
-          })()}
-
           {importEventModal && (
             <div className="fixed inset-0 bg-black bg-opacity-60 z-50 flex items-center justify-center p-4">
               <div className={`${darkMode ? 'bg-gray-800' : 'bg-white'} rounded-xl shadow-xl w-full max-w-sm`}>
@@ -14351,16 +14266,6 @@ The Eyecon Moments Team
                               }} className="text-xs bg-white bg-opacity-20 hover:bg-opacity-30 px-2 py-1 rounded flex items-center gap-1">
                                 🔗 Client Link
                               </button>
-                              {/* Share itinerary with staff */}
-                              <button onClick={() => {
-                                setItineraryShareModal(job.id);
-                                setItineraryShareWith(job.itinerary?.sharedWith || []);
-                              }} className="text-xs bg-white bg-opacity-20 hover:bg-opacity-30 px-2 py-1 rounded flex items-center gap-1">
-                                👥 Share
-                                {job.itinerary?.sharedWith?.length > 0 && (
-                                  <span className="bg-yellow-400 text-yellow-900 rounded-full px-1 font-bold" style={{fontSize:'9px'}}>{job.itinerary.sharedWith.length}</span>
-                                )}
-                              </button>
                               {/* Add to Google Calendar */}
                               <button onClick={async (e) => {
                                 e.stopPropagation();
@@ -14557,20 +14462,20 @@ The Eyecon Moments Team
                         );
                       })()}
 
-                      {liveItineraryJob !== job.id && !isMinimized && (<>
+                      {!isMinimized && (<>
                       {/* Time Range & Next of Kin */}
                       <div className={`p-3 ${darkMode ? 'bg-gray-700' : 'bg-gray-100'}`}>
                         <div className="flex flex-wrap gap-4 items-center mb-3">
                           <div className="flex items-center gap-2">
                             <span className={`text-sm font-medium ${darkMode ? 'text-gray-300' : ''}`}>Start:</span>
                             <input type="time" value={itinerary.startTime || '10:00'}
-                              onChange={(e) => setEditingJobs(jobs => jobs.map(j => j.id === job.id ? {...j, itinerary: {...itinerary, startTime: e.target.value}} : j))}
+                              onChange={(e) => updateItineraryTime(job.id, 'startTime', e.target.value)}
                               className={`px-2 py-1 border rounded text-sm ${darkMode ? 'bg-gray-600 border-gray-500 text-white' : ''}`} />
                           </div>
                           <div className="flex items-center gap-2">
                             <span className={`text-sm font-medium ${darkMode ? 'text-gray-300' : ''}`}>End:</span>
                             <input type="time" value={itinerary.endTime || '22:00'}
-                              onChange={(e) => setEditingJobs(jobs => jobs.map(j => j.id === job.id ? {...j, itinerary: {...itinerary, endTime: e.target.value}} : j))}
+                              onChange={(e) => updateItineraryTime(job.id, 'endTime', e.target.value)}
                               className={`px-2 py-1 border rounded text-sm ${darkMode ? 'bg-gray-600 border-gray-500 text-white' : ''}`} />
                           </div>
                           <span className={`text-sm ${darkMode ? 'text-gray-400' : 'text-gray-500'}`}>{scheduledCount} items</span>
