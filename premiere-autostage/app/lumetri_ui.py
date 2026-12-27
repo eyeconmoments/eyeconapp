@@ -209,6 +209,27 @@ def locate_auto(img, origin, words, ocr_reader=None) -> AutoButton | None:
                     found.confirmed_text.append(f"<ocr error {e}>")
         return found
 
+    # Fallback: use the "Auto" and "Reset" OCR word positions directly.
+    # Premiere 2025 OCR reads these words inside the pill buttons, so their bounding
+    # boxes give us the click targets even when pill outlines aren't visible.
+    auto_words = [x for x in words if _norm(x.text) == "auto"]
+    reset_words = [x for x in words if _norm(x.text) == "reset"]
+    for aw in auto_words:
+        matching_reset = [r for r in reset_words
+                          if abs(r.top - aw.top) <= max(4, aw.height // 2)
+                          and 0 < r.left - aw.left <= 5 * max(aw.width, aw.height)]
+        rw = min(matching_reset, key=lambda r: r.left) if matching_reset else None
+        pad = max(4, aw.height // 2)
+        auto_box = Box(aw.left - pad, aw.top - pad,
+                       aw.left + aw.width + pad, aw.top + aw.height + pad)
+        if rw:
+            reset_box = Box(rw.left - pad, rw.top - pad,
+                            rw.left + rw.width + pad, rw.top + rw.height + pad)
+            return AutoButton(auto_box, reset_box, "OCR 'Auto'/'Reset' word positions")
+        # Accept lone Auto only when it's on the right half of the window (Lumetri side)
+        if aw.left >= ox + img.width // 4:
+            return AutoButton(auto_box, None, "OCR 'Auto' word position (Reset not visible)")
+
     # Last resort: scan the right half of the image for pill pairs, confirm "Auto" via OCR.
     # Lumetri Color panel is always on the right side of the Premiere window.
     if ocr_reader:
