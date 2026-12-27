@@ -1782,6 +1782,8 @@ function EyeconMoments() {
   const [jobSectionInputs, setJobSectionInputs] = useState({});
   const setJobInput = (key, val) => setJobSectionInputs(p => ({...p, [key]: val}));
   const [galleryEmailModal, setGalleryEmailModal] = useState(null); // { jobId, email, driveLink }
+  const [creatingLinkIds, setCreatingLinkIds] = useState([]);
+  const creatingLinkRef = React.useRef(new Set());
 
   const [manualJob, setManualJob] = useState({ jobName:'', customerName:'', shootDate:'', deadline:'', jobType:'photo-video', hasPhotos:true, hasVideo:true, notes:'', shootHours:8, numVideographers:1, numPhotographers:1, videoEditHours:20, photoEditHours:10, customPrice:'' });
   const [uploadedImage, setUploadedImage] = useState(null);
@@ -4914,6 +4916,48 @@ function EyeconMoments() {
       return `https://drive.google.com/drive/folders/${folder.id}`;
     } catch (e) {
       throw new Error('Drive: ' + e.message);
+    }
+  };
+
+  // The delivery link lives in wage_entries as type:'delivery_link' so every device sees it.
+  // folderUrl is kept even if the link is changed, so a job never gets a second Drive folder.
+  const getDeliveryLink = (job) => {
+    const entry = (job.wageEntries || []).find(e => e.type === 'delivery_link');
+    let local = null;
+    try { local = JSON.parse(localStorage.getItem(`eyecon_delivery_${job.id}`) || 'null'); } catch {}
+    return { link: entry ? entry.url : (local?.link || ''), folderUrl: entry?.folderUrl || '', sent: !!local?.sent };
+  };
+
+  const readWageEntries = async (jobId) => {
+    const { data, error } = await db.from('jobs').select('wage_entries').eq('id', jobId).single();
+    if (error) throw new Error(error.message);
+    return data?.wage_entries || [];
+  };
+
+  const saveDeliveryEntry = async (jobId, changes) => {
+    const current = await readWageEntries(jobId);
+    const old = current.find(e => e.type === 'delivery_link');
+    const wageEntries = [...current.filter(e => e.type !== 'delivery_link'), { ...old, type: 'delivery_link', ...changes }];
+    const { error } = await db.from('jobs').update({ wage_entries: wageEntries }).eq('id', jobId);
+    if (error) throw new Error(error.message);
+    const apply = prev => prev.map(j => j.id === jobId ? { ...j, wageEntries } : j);
+    setEditingJobs(apply);
+    setArchivedJobsData(apply);
+  };
+
+  const createDeliveryLinkOnce = async (job) => {
+    if (creatingLinkRef.current.has(job.id)) return null;
+    creatingLinkRef.current.add(job.id);
+    setCreatingLinkIds([...creatingLinkRef.current]);
+    try {
+      // Check the database first: another device may have made the link already
+      const entry = (await readWageEntries(job.id)).find(e => e.type === 'delivery_link');
+      const url = entry?.url || entry?.folderUrl || await createClientDeliveryFolder(job.jobName);
+      await saveDeliveryEntry(job.id, { url, folderUrl: entry ? (entry.folderUrl || '') : url });
+      return url;
+    } finally {
+      creatingLinkRef.current.delete(job.id);
+      setCreatingLinkIds([...creatingLinkRef.current]);
     }
   };
 
@@ -17123,7 +17167,8 @@ The Eyecon Moments Team
                     {/* Delivery Link — Feature 7 */}
                     {(() => {
                       const dlvKey = `eyecon_delivery_${job.id}`;
-                      const dlv = (() => { try { return JSON.parse(localStorage.getItem(dlvKey) || 'null'); } catch { return null; } })();
+                      const dlv = getDeliveryLink(job);
+                      const creating = creatingLinkIds.includes(job.id);
                       const inputKey = `${job.id}-dlv`;
                       const inputVal = jobSectionInputs[inputKey] !== undefined ? jobSectionInputs[inputKey] : (dlv?.link || '');
                       const saveDlv = (link, sent) => { localStorage.setItem(dlvKey, JSON.stringify({ link, sent })); refreshLocal(); };
@@ -17136,14 +17181,19 @@ The Eyecon Moments Team
                               onChange={e => setJobInput(inputKey, e.target.value)}
                               className={`w-full px-2 py-1 rounded border text-xs ${darkMode ? 'bg-gray-600 border-gray-500 text-white' : 'bg-white border-gray-300'}`} />
                             <div className="flex gap-2 flex-wrap">
-                              <button onClick={async () => {
+                              {!dlv.link && <button disabled={creating} onClick={async () => {
                                 try {
-                                  const url = await createClientDeliveryFolder(job.jobName);
+                                  const url = await createDeliveryLinkOnce(job);
+                                  if (!url) return;
                                   setJobInput(inputKey, url);
                                   saveDlv(url, false);
                                 } catch (e) { alert('Could not create folder: ' + e.message); }
-                              }} className="flex-1 py-1 rounded text-xs font-semibold bg-emerald-600 text-white hover:bg-emerald-700">🔗 Create Link</button>
-                              <button onClick={() => saveDlv(inputVal, dlv?.sent || false)} className="flex-1 py-1 rounded text-xs font-semibold bg-blue-500 text-white hover:bg-blue-600">💾 Save</button>
+                              }} className="flex-1 py-1 rounded text-xs font-semibold bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-60">{creating ? 'Creating…' : '🔗 Create Link'}</button>}
+                              <button onClick={async () => {
+                                saveDlv(inputVal, dlv.sent);
+                                try { await saveDeliveryEntry(job.id, { url: inputVal }); }
+                                catch (e) { alert('Link saved on this device only: ' + e.message); }
+                              }} className="flex-1 py-1 rounded text-xs font-semibold bg-blue-500 text-white hover:bg-blue-600">💾 Save</button>
                               {dlv?.link && <button onClick={() => { try { navigator.clipboard.writeText(dlv.link); } catch {} alert('Link copied!'); }} className="flex-1 py-1 rounded text-xs font-semibold bg-gray-500 text-white hover:bg-gray-600">🔗 Copy</button>}
                               {dlv?.link && !dlv?.sent && <button onClick={() => saveDlv(dlv.link, true)} className="flex-1 py-1 rounded text-xs font-semibold bg-purple-500 text-white hover:bg-purple-600">Mark Sent</button>}
                               {dlv?.link && <a href={dlv.link} target="_blank" rel="noopener noreferrer" className="flex-1 py-1 rounded text-xs font-semibold bg-green-500 text-white text-center">↗ Open</a>}
@@ -17225,7 +17275,7 @@ The Eyecon Moments Team
                       <div className="flex gap-1.5">
                       <button title="Send gallery / delivery email to client" onClick={() => {
                         const inqMatch = inquiries.find(i => i.customerName?.toLowerCase() === job.customerName?.toLowerCase());
-                        const savedDlv = (() => { try { return JSON.parse(localStorage.getItem(`eyecon_delivery_${job.id}`) || 'null'); } catch { return null; } })();
+                        const savedDlv = getDeliveryLink(job);
                         setGalleryEmailModal({ jobId: job.id, email: inqMatch?.email || '', driveLink: savedDlv?.link || job.driveFolderUrl || '' });
                       }} className="px-3 py-2 rounded text-sm bg-teal-100 text-teal-700 hover:bg-teal-200">
                         📧
