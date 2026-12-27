@@ -373,10 +373,12 @@ test('job card separates the customer link from the Drive folder, and emails onl
   expect(saved.find(e => e.type === 'delivery_link')).toMatchObject({ url: DRIVE, galleryNames: 'Zain & Aaliyah' });
   await expect.poll(() => page.evaluate(() => window.__dbWrites.some(w => w.body?.wage_entries?.some(e => e.galleryCover?.[0] === 'p2')))).toBe(true);
 
+  await expect(page.getByText('Photos email: not sent yet')).toBeVisible();
   await page.getByTitle('Send gallery / delivery email to client').click();
   const email = page.locator('pre');
+  const which = page.getByRole('group', { name: 'Which email' });
   for (const [button, words] of [['Video email', 'Your video is now ready'], ['Photos email', 'Your photos are now ready']]) {
-    await page.getByRole('button', { name: button }).click();
+    await which.getByRole('button', { name: button }).click();
     await expect(email).toContainText(words);
     await expect(email).toContainText(GALLERY.url);
     await expect(email).toContainText('Your code: 2901');
@@ -394,7 +396,24 @@ test('job card separates the customer link from the Drive folder, and emails onl
   expect(gmail.host).toBe('mail.google.com');
   expect(gmail.searchParams.get('to')).toBe('');
   expect(gmail.searchParams.get('body')).toContain('Your code: 2901');
+
+  // The job says which email was sent and when, for everyone, and a mistake can be undone
+  await expect(page.getByText('Photos email: sent')).toBeVisible();
+  await expect(page.getByText(/^Last sent \d+ \w+ \d{4}/)).toBeVisible();
+  await expect.poll(() => page.evaluate(() => window.__dbWrites.filter(w => 'gallery_sent_at' in (w.body || {})).pop()?.body.gallery_sent_at)).toBeTruthy();
+  await page.getByRole('button', { name: 'Undo: Photos email' }).click();
+  await expect(page.getByText('Photos email: not sent yet')).toBeVisible();
+  await expect.poll(() => page.evaluate(() => window.__dbWrites.filter(w => 'gallery_sent_at' in (w.body || {})).pop().body.gallery_sent_at)).toBeNull();
   expect(errors, `Page errors:\n${errors.join('\n')}`).toHaveLength(0);
+});
+
+test('a gallery email sent before the ticks existed still counts as sent', async ({ page }) => {
+  await openWithJob(page, 1, { ...TODAY_JOB, job_name: 'Zain & Aaliyah', shoot_date: '2027-01-29', has_photos: true, has_video: false, gallery_sent_at: '2027-02-27T12:50:00Z', wage_entries: [{ type: 'delivery_link', url: DRIVE }], itinerary: null });
+  await page.getByRole('button', { name: 'Jobs', exact: true }).click();
+  await page.getByRole('button', { name: /List View/ }).click();
+  await expect(page.getByText('Photos email: sent')).toBeVisible();
+  await expect(page.getByText(/^Last sent 27 Feb 2027/)).toBeVisible();
+  await expect(page.getByText('not sent yet')).toHaveCount(0);
 });
 
 for (const archived of [false, true]) {
