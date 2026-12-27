@@ -302,6 +302,32 @@ function inTime(p) {
   p.clips(1).filter((c) => c[0] === 'red').forEach((c) => { const l = p.clips(0).find((x) => x[1] <= c[1] && c[1] < x[2]); assert.strictEqual(c[1] - c[3] - (l[1] - l[3]), frames(7) - frames(3), 'out of sync'); });
 }
 
+test('a sequence with many videos and hundreds of clips is read in one go', () => {
+  // Every question to Premiere takes time, so their number may only grow with the clips, not with the clips times the videos.
+  const asked = (videos) => {
+    let calls = 0;
+    const clips = (node, at) => {
+      const list = [];
+      for (let v = 0; v < videos; v++) { for (let c = 0; c < 4; c++) { list.push([v * 50 + c * 10, v * 50 + c * 10 + 10, c * 12 + at, node]); } }
+      return new Proxy(Object.assign(list.map(([from, to, inn, id]) => {
+        const it = { projectItem: { nodeId: id }, disabled: false };
+        for (const [k, s] of [['start', from], ['end', to], ['inPoint', inn]]) { Object.defineProperty(it, k, { get() { calls++; return { ticks: String(frames(s)) }; } }); }
+        return it;
+      }), { numItems: list.length }), { get(l, k) { calls++; return l[k]; } });
+    };
+    const track = (node, at) => ({ clips: clips(node, at), isMuted: () => false });
+    const p = premiere(), seq = p.ctx.app.project.activeSequence;
+    seq.videoTracks = Object.assign([track('a', 0), track('b', 3)], { numTracks: 2 });
+    seq.audioTracks = Object.assign([track('a', 0)], { numTracks: 1 });
+    Object.defineProperty(seq, 'end', { value: String(frames(videos * 50)) });
+    const part = JSON.parse(vm.runInContext('VE.run("talkPart", true)', p.ctx).replace(/^ok\|/, ''));
+    assert.deepStrictEqual([part.blocks.length, part.jumps.length, part.switched.some(Boolean)], [videos, videos * 3, false]);
+    return calls;
+  };
+  const few = asked(10), many = asked(100);
+  assert.ok(many < few * 12, few + ' questions for 10 videos, ' + many + ' for 100');
+});
+
 test('undo switches the cameras back too, and gaps in the upper camera are explained', async () => {
   const p = panel();
   await p.click('cameras');

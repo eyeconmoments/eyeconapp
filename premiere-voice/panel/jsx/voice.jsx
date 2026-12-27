@@ -491,9 +491,14 @@ VE.stretch = function (seq, from, to) {
     var out = [], nodes = {}, talk = {}, any = false, lists = [seq.videoTracks, seq.audioTracks], i;
     for (var l = 0; l < 2; l++) {
         for (var t = 0; t < lists[l].numTracks; t++) {
-            var clips = lists[l][t].clips;
-            for (i = 0; i < clips.numItems; i++) {
-                if (VE.ticks(clips[i].start) >= to || VE.ticks(clips[i].end) <= from) { continue; }
+            // They are in order, so go straight to the first one in the stretch and stop after the last.
+            var clips = lists[l][t].clips, count = clips.numItems, first = 0, after = count;
+            while (first < after) {
+                var half = Math.floor((first + after) / 2);
+                if (VE.ticks(clips[half].end) <= from) { first = half + 1; } else { after = half; }
+            }
+            for (i = first; i < count; i++) {
+                if (VE.ticks(clips[i].start) >= to) { break; }
                 var id = VE.nodeId(clips[i]);
                 if (l === 0 && id !== null) { nodes['_' + id] = true; }
                 out.push({ video: l === 0, index: t, clip: clips[i], together: l === 0 || !!nodes['_' + id] });
@@ -648,32 +653,55 @@ VE.place = function (item, track, from, length, at) {
 VE.commands = {
     /* What the panel needs to know before it cuts. Times in ticks. */
     talkPart: function (whole) {
-        var seq = VE.seq(), part = VE.part(seq, whole), found = VE.stretch(seq, part.from, part.to), cuts = [], jumps = [], changes = [], switched = [], shots = [], blocks = [], videos = [], all = VE.blocks(seq);
-        for (var i = 0; i < found.clips.length; i++) {
-            var c = found.clips[i], start = VE.ticks(c.clip.start);
-            if (!c.video && found.talk[c.index] && start > part.from) {
-                cuts.push(start);
-                if (VE.isJump(seq, seq.audioTracks[c.index], c.clip)) { jumps.push(start); }
+        var seq = VE.seq(), part = VE.part(seq, whole), found = VE.stretch(seq, part.from, part.to), frame = VE.frame(seq);
+        var cuts = [], jumps = [], changes = [], switched = [], shots = [], blocks = [], videos = [], all = VE.blocks(seq), tracks = {}, i, t, c, last;
+        // Each clip is read once, into plain numbers: every question to Premiere takes time, and there can be hundreds of clips.
+        for (i = 0; i < found.clips.length; i++) {
+            var f = found.clips[i];
+            if (!f.video && !found.talk[f.index]) { continue; }
+            c = { start: VE.ticks(f.clip.start), end: VE.ticks(f.clip.end) };
+            if (f.video) {
+                c.off = !!f.clip.disabled;
+                shots.push(c.start, c.end);
+                (tracks[f.index] = tracks[f.index] || []).push(c);
+                continue;
             }
-            if (c.video) { shots.push(start, VE.ticks(c.clip.end)); }
+            c.node = VE.nodeId(f.clip);
+            c.first = VE.ticks(f.clip.inPoint);
+            c.track = f.index;
+            if (c.start > part.from) {
+                cuts.push(c.start);
+                if (last && last.track === c.track && last.end === c.start && (last.node !== c.node || Math.abs(last.first + last.end - last.start - c.first) > frame / 2)) { jumps.push(c.start); }
+            }
+            last = c;
         }
         for (var b = 0; b < all.length; b++) {
             var from = Math.max(all[b][0], part.from), to = Math.min(all[b][1], part.to);
             if (to <= from) { continue; }
             blocks.push('[' + from + ',' + to + ']');
             videos.push('[' + all[b] + ']');
-            // Where it changes from one camera to the other already.
-            var high = VE.attempt(function () { return VE.secondCamera(seq, from, to); }, null), was = null, any = false;
-            for (i = 0; high !== null && i < seq.videoTracks[high].clips.numItems; i++) {
-                var top = seq.videoTracks[high].clips[i], begins = VE.ticks(top.start), off = !!top.disabled;
-                if (begins >= to || VE.ticks(top.end) <= from) { continue; }
-                if (was !== null && was !== off) { changes.push(begins); }
-                was = off;
-                any = any || off;
+            // Where it changes from one camera to the other already. The cameras are found as in VE.secondCamera.
+            var low = null, any = false;
+            for (t = 0; t < seq.videoTracks.numTracks; t++) {
+                var covered = 0, here = [], list = tracks[t] || [];
+                // The videos come in order, so what is before this one isn't needed again.
+                while (list.length && list[0].end <= from) { list.shift(); }
+                for (i = 0; i < list.length && list[i].start < to; i++) {
+                    here.push(list[i]);
+                    covered += Math.min(to, list[i].end) - Math.max(from, list[i].start);
+                }
+                if (!here.length) { continue; }
+                if (low === null) { low = t; continue; }
+                if (covered < (to - from) * 0.7) { continue; }
+                for (i = 0; i < here.length; i++) {
+                    if (i && here[i].off !== here[i - 1].off) { changes.push(here[i].start); }
+                    any = any || here[i].off;
+                }
+                break;
             }
             switched.push(any);
         }
-        return '{"from":' + part.from + ',"to":' + part.to + ',"frame":' + VE.frame(seq) + ',"cuts":[' + cuts.join(',') + '],"jumps":[' + jumps.join(',') + '],"changes":[' + changes.join(',') + '],"switched":[' + switched.join(',') + '],"shots":[' + shots.join(',') + '],"blocks":[' + blocks.join(',') +
+        return '{"from":' + part.from + ',"to":' + part.to + ',"frame":' + frame + ',"cuts":[' + cuts.join(',') + '],"jumps":[' + jumps.join(',') + '],"changes":[' + changes.join(',') + '],"switched":[' + switched.join(',') + '],"shots":[' + shots.join(',') + '],"blocks":[' + blocks.join(',') +
             '],"videos":[' + videos.join(',') + '],"end":' + Number(seq.end) + ',"premiere":' + VE.quote(VE.attempt(function () { return String(app.path); }, '')) + '}';
     },
 
