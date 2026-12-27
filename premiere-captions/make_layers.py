@@ -42,13 +42,20 @@ def find_words(data):
 
 def time_beats(beats, heard, total):
     """Gives every caption word the time it is spoken. Words whisper spelled differently are placed between their neighbours."""
+    # Matched letter by letter, because whisper often splits a word ("Car" + "rying") or spells a name its own way.
     words = [w for b in beats for line in b['lines'] for w in line[1]]
-    a, b = [norm(w[0]) for w in words], [norm(w[0]) for w in heard]
+    a = [(c, i) for i, w in enumerate(words) for c in norm(w[0])]
+    b = []
+    for word, start, end in heard:
+        letters = norm(word)
+        b += [(c, start + (end - start) * n / len(letters)) for n, c in enumerate(letters)]
     times = [None] * len(words)
-    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
-        if tag == 'equal' or (tag == 'replace' and i2 - i1 == j2 - j1):
-            for n in range(i2 - i1):
-                times[i1 + n] = heard[j1 + n][1]
+    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, [c for c, _ in a], [c for c, _ in b], autojunk=False).get_opcodes():
+        if tag in ('equal', 'replace'):
+            for n in range(min(i2 - i1, j2 - j1)):
+                word = a[i1 + n][1]
+                if times[word] is None:
+                    times[word] = b[j1 + n][1]
     guessed = [words[i][0] for i, t in enumerate(times) if t is None]
     known = [-1] + [i for i, t in enumerate(times) if t is not None] + [len(times)]
     at = lambda i: 0.0 if i < 0 else total if i >= len(times) else times[i]
