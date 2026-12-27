@@ -958,9 +958,27 @@ class App:
     def check_panel_update(self):
         from . import panel_install
         try:
-            if not panel_install.panel_changed():
-                return
+            not_installed = panel_install.installed_version() is None
+            changed = panel_install.panel_changed()
         except Exception:
+            return
+
+        if not_installed:
+            # First run on this machine — install silently, no prompt needed.
+            def go():
+                for line in panel_install.install():
+                    self.log(line)
+                self.log("Autostage Bridge panel installed. Restart Premiere, then open "
+                         "Window > Extensions (Legacy) > Autostage Bridge.")
+                messagebox.showinfo(
+                    "Panel installed",
+                    "Autostage Bridge panel has been installed.\n\n"
+                    "Please restart Premiere Pro, then open:\n"
+                    "Window > Extensions (Legacy) > Autostage Bridge")
+            self.start("Installing panel", go)
+            return
+
+        if not changed:
             return
         if not messagebox.askyesno(
                 "Panel update",
