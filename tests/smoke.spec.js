@@ -356,7 +356,7 @@ test('staff see the exact stated times', async ({ page }) => {
 // ── Client gallery ───────────────────────────────────────────────────────────
 
 const DRIVE = 'https://drive.google.com/drive/folders/abcdefghij12345';
-const GALLERY = { url: `https://eyeconmoments.co.uk/gallery/50-${'a'.repeat(32)}`, code: '2901', names: 'Zain & Aaliyah', files: 12, saveNames: true };
+const GALLERY = { url: `https://eyeconmoments.co.uk/gallery/50-${'a'.repeat(32)}`, code: '2901', names: 'Zain & Aaliyah', files: 12, saveNames: true, needsCover: true, cover: ['p2', 'p1'] };
 
 test('job card separates the customer link from the Drive folder, and emails only the customer link', async ({ page }) => {
   const errors = collectErrors(page);
@@ -371,6 +371,7 @@ test('job card separates the customer link from the Drive folder, and emails onl
   await expect(page.getByLabel('Names shown on the gallery')).toHaveValue('Zain & Aaliyah');
   const saved = await page.evaluate(() => window.__dbWrites.filter(w => w.body?.wage_entries).pop().body.wage_entries);
   expect(saved.find(e => e.type === 'delivery_link')).toMatchObject({ url: DRIVE, galleryNames: 'Zain & Aaliyah' });
+  await expect.poll(() => page.evaluate(() => window.__dbWrites.some(w => w.body?.wage_entries?.some(e => e.galleryCover?.[0] === 'p2')))).toBe(true);
 
   await page.getByTitle('Send gallery / delivery email to client').click();
   const email = page.locator('pre');
@@ -413,15 +414,18 @@ test('customer gallery needs the code, then shows photos full screen', async ({ 
   await page.route('**/gallery-api', r => (r.request().postDataJSON().action === 'stick'
     ? r.fulfill({ json: { ok: true } })
     : r.request().postDataJSON().code === '2901'
-    ? r.fulfill({ json: { names: 'Zain & Aaliyah', date: '2027-01-29', stickAsked: false, stickDaysLeft: 20, sections: [{ title: 'Nikaah', files: [photo(1), photo(2)] }] } })
+    ? r.fulfill({ json: { names: 'Zain & Aaliyah', date: '2027-01-29', cover: ['p2'], stickAsked: false, stickDaysLeft: 20, sections: [{ title: 'Nikaah', files: [photo(1), photo(2)] }] } })
     : r.fulfill({ status: 401, json: { error: 'wrong_code' } })));
-  await page.route(/googleusercontent|drive\.google/, r => r.abort());
+  const asked = [];
+  await page.route(/googleusercontent|drive\.google/, r => { asked.push(r.request().url()); return r.abort(); });
   await page.goto(`http://localhost:4174/gallery.html?t=50-${'a'.repeat(32)}`);
   const code = page.getByLabel('Four-digit code');
   await code.fill('1111');
   await expect(page.getByText('That code isn’t right')).toBeVisible();
+  expect(asked, 'no customer picture may load before the right code').toHaveLength(0);
   await code.fill('2901');
   await expect(page.getByRole('heading', { name: 'Zain & Aaliyah' })).toBeVisible();
+  await expect(page.locator('.collage img').first()).toHaveAttribute('src', /id=p2/);
   await expect(page.getByText('keep your own backup')).toBeVisible();
   await expect(page.getByRole('link', { name: 'Terms and conditions' })).toHaveAttribute('href', 'https://eyeconmoments.co.uk/terms');
   await expect(page.getByRole('link', { name: 'Leave a review' })).toHaveAttribute('href', 'https://g.page/r/CRBGMTIudDIvEBM/review');

@@ -59,13 +59,27 @@ function Picture({ file, px, className = '', onSize, ...rest }) {
     onError={() => { if (tries < 4) timer.current = setTimeout(() => setTries(t => t + 1), tries * 2500 + Math.random() * 800); }} />;
 }
 
-function Stage({ children }) {
+// The couple's own pictures, blended into each other and blurred. Only drawn once the code is right.
+function Collage({ files }) {
+  const panels = files.slice(0, 3).map((f, n) => [f, files[n + 3]].filter(Boolean));
+  return <div className="collage" aria-hidden="true">{panels.map((pair, n) => <div key={n} style={{ '--n': n }}>{pair.map(f => <Picture key={f.id} file={f} px={900} alt="" />)}</div>)}</div>;
+}
+
+// AI's choice of pictures of the couple, topped up with others from across the day
+function coverFiles({ cover = [], sections }) {
+  const files = sections.flatMap(s => s.files);
+  const chosen = cover.map(id => files.find(f => f.id === id)).filter(Boolean);
+  if (chosen.length >= 3) return chosen.slice(0, 6);
+  const photos = files.filter(f => f.kind === 'photo' && !chosen.includes(f));
+  const rest = photos.length ? photos : files.filter(f => f.kind === 'video' && !chosen.includes(f));
+  const need = Math.min(6 - chosen.length, rest.length);
+  return [...chosen, ...Array.from({ length: need }, (_, i) => rest[Math.floor((i + .5) * rest.length / need)])];
+}
+
+function Stage({ children, cover = [] }) {
   return (
     <header className="stage">
-      <picture>
-        <source media="(max-aspect-ratio: 4/5)" srcSet="/gallery-files/tall.webp" />
-        <img className="art" src="/gallery-files/wide.webp" alt="" />
-      </picture>
+      {cover.length > 0 && <Collage files={cover} />}
       <a className="brand" href={SITE + '/' + FROM_GALLERY} target="_blank" rel="noopener noreferrer">
         <img src="/gallery-files/logo.png" alt="" /> Eyecon Moments
       </a>
@@ -312,6 +326,7 @@ function Gallery({ data, code }) {
   const [current, setCurrent] = useState('part-0');
   const all = useDownloadAll();
   const sections = useMemo(() => data.sections.map(s => ({ ...s, title: s.title || (data.sections.length > 1 ? 'Highlights' : 'Your gallery') })), [data]);
+  const cover = useMemo(() => coverFiles(data), [data]);
   const viewable = useMemo(() => sections.flatMap(s => [...s.files.filter(f => f.kind === 'video'), ...s.files.filter(f => f.kind === 'photo')]), [sections]);
   useEffect(() => { document.title = `${data.names} | Eyecon Moments`; }, []);
   useEffect(() => {
@@ -322,7 +337,7 @@ function Gallery({ data, code }) {
   return (
     <>
       <div inert={viewing !== null ? '' : undefined}>
-      <Stage>
+      <Stage cover={cover}>
         <div className="welcome">
           <h1 className="names">{data.names}</h1>
           <p className="when">{longDate(data.date)}</p>
