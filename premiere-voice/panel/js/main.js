@@ -476,18 +476,9 @@
     });
   }
 
-  /* Versions before 9 took shots of the upper camera out instead of switching them off. They go back in first. */
-  function mend(before) {
-    return premiere('talkMend', [], 5 * MINUTES).then(function (left) {
-      if (!Number(left)) { return ''; }
-      status('Putting back the shots of the top camera: ' + left + ' to go…');
-      if (Number(left) === before) { throw new Error('Premiere did not put the other camera back.'); }
-      return mend(Number(left));
-    });
-  }
   function takeTurns(times) {
     status('Switching cameras…');
-    return mend(0).then(function () { return premiere('talkCameras', [times, []], 10 * MINUTES).then(function (shots) { return 'Switched cameras: ' + shots + ' shots.'; }); });
+    return premiere('talkCameras', [times, []], 10 * MINUTES).then(function (shots) { return 'Switched cameras: ' + shots + ' shots.'; });
   }
 
   function switchCameras(part, sound, whole) {

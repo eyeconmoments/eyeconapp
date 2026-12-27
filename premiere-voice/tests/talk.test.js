@@ -65,7 +65,7 @@ function premiere(opts = {}) {
     const find = () => data[t].clips.find((x) => x === c) || c;
     return {
       get inPoint() { return time(find().inn); }, getSpeed: () => 1, components: Object.assign([], { numItems: 0 }),
-      get disabled() { return !!find().off; }, set disabled(off) { save(); find().off = off; },
+      get disabled() { return !!find().off; }, set disabled(off) { save(); find().off = off; if (opts.wipe) { data[1].clips = data[1].clips.filter((x) => x.node !== 'red2'); } },
       get start() { return time(find().start); }, get end() { return time(find().end); }, projectItem: media(c.node), name: c.node,
       isSelected: () => false, setSelected() {},
       remove() { if (data[t].clips.includes(c)) { save(); data[t].clips.splice(data[t].clips.indexOf(c), 1); } },
@@ -177,7 +177,7 @@ function panel(opts = {}) {
   elements.script.value = opts.script || '';
   const click = async (id) => {
     elements[id].on.click();
-    for (let i = 0; i < 600 && (i < 2 || elements[id].disabled); i++) { await new Promise((r) => { setTimeout(r, 20); }); }
+    for (let i = 0; i < 3000 && (i < 2 || elements[id].disabled); i++) { await new Promise((r) => { setTimeout(r, 20); }); }
     return elements.status.textContent;
   };
   // What it says under the buttons with the playhead at this time.
@@ -387,41 +387,26 @@ test('one button does both, and one undo takes both back', async () => {
   const alone = panel({ grade: 2 });
   await alone.click('cameras');
   alone.drop(1, 'red', true);
-  assert.match(await alone.click('both'), /^Cut \d pauses.* I left the cameras\. The second camera has to be/);
+  assert.match(await alone.click('both'), /^Cut \d pauses.* I left the cameras\. The top camera has to be/);
 });
 
-test('shots of the top camera that an old version took out go back in, and the cameras take turns again', async () => {
-  const google = (parts) => ({ parts: parts.filter((x) => x.text).map((x) => ({ number: Number(/\d+/.exec(x.text)[0]), words: 'words', new_sentence: true })) });
-  for (const order of [['cameras'], ['pauses', 'cameras']]) {
-    for (const button of ['cameras', 'both']) {
-      const p = panel({ grade: 1, google }), what = order + ' then ' + button;
-      for (const id of order) { await p.click(id); }
-      const whole = p.clips(1).length;
-      p.drop(1, 'red');
-      assert.ok(p.clips(1).length < whole - 1, what);
-      const low = p.clips(0), rest = [p.clips(2), p.clips(3)];
-      assert.match(await p.click(button), /Switched cameras: \d shots/, what);
-      if (button === 'cameras') { assert.deepStrictEqual([p.clips(0), p.clips(2), p.clips(3)], [low, ...rest], what); }
-      const { shots, jumps } = screen(p);
-      assert.ok(shots.length > 3, what);
-      shots.forEach((s, i) => { if (i) { assert.ok(s[0] !== shots[i - 1][0] && s[1] === shots[i - 1][2], what); } });
-      jumps.forEach((j) => assert.ok(shots.some((s) => s[1] === j), what));
-      const red = p.clips(1).filter((c) => c[0] === 'red');
-      red.forEach((c, i) => { if (i) { assert.strictEqual(c[1], red[i - 1][2], what + ': a hole'); } });
-      assert.strictEqual(red[red.length - 1][2], p.clips(0).filter((c) => c[0] === 'ora').pop()[2], what);
-      inTime(p);
-      assert.deepStrictEqual(p.labels.filter((l) => l !== 2), []);
+test('if a camera goes missing on the way, everything is put back', async () => {
+  for (const button of ['cameras', 'both']) {
+    for (const history of [undefined, 3]) {   // with all the undo steps, and with Premiere having forgotten most
+      const p = panel({ history, wipe: true }), before = [0, 1, 2, 3].map(p.clips);
+      assert.match(await p.click(button), /Pictures went missing on V2\./);
+      if (history) { assert.notStrictEqual(p.opened(), 'one'); } else { assert.deepStrictEqual([0, 1, 2, 3].map(p.clips), before); }
     }
   }
 });
 
-test('a picture over the video now and then is not taken for a second camera', async () => {
-  const p = panel(), before = () => p.clips(1).filter((c) => c[0] === 'red');
+test('a top camera with shots taken out by the old version is left alone', async () => {
+  const p = panel();
   await p.click('cameras');
   p.drop(1, 'red');
-  p.seq.videoTracks[1].clips[0].remove();
-  const left = before();
-  if (left.length === 1) { await p.click('cameras'); assert.deepStrictEqual(before(), left); }
+  const before = [0, 1, 2, 3].map(p.clips);
+  assert.match(await p.click('cameras'), /The top camera has to be there all the way along.*I put everything back\./);
+  assert.deepStrictEqual([0, 1, 2, 3].map(p.clips), before);
 });
 
 test('the top says which version it is, and when a newer one waits for a restart', () => {

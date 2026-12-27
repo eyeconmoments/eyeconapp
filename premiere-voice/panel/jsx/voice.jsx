@@ -10,7 +10,7 @@ VE.MUST_BE_OPEN = 'Open a sequence in the timeline first.';
 
 // The steps of a longer job. What the timeline looks like after each is remembered, so that taking the job back can
 // never take back something the user did in between.
-VE.STEPS = { talkBegin: true, talkCut: true, talkMend: true, talkClose: true, talkCameras: true, talkFetch: true, talkForget: true, talkArrange: true };
+VE.STEPS = { talkBegin: true, talkCut: true, talkClose: true, talkCameras: true, talkFetch: true, talkForget: true, talkArrange: true };
 VE.stepDone = function (name) {
     if (VE.STEPS[name] && VE.talkJob) { VE.attempt(function () { VE.talkJob.last = VE.shape(VE.talkSequence()); }, null); }
 };
@@ -660,12 +660,12 @@ VE.starts = function (seq) {
 VE.panel = function (text) { return eval('(' + text + ')'); };
 
 /* Puts part of some footage on a track, in another label colour. */
-VE.place = function (item, track, from, length, at, plain) {
+VE.place = function (item, track, from, length, at) {
     var oldIn = VE.attempt(function () { return item.getInPoint(); }, null), oldOut = VE.attempt(function () { return item.getOutPoint(); }, null);
     var label = VE.attempt(function () { return item.getColorLabel(); }, null);
     try {
         // A clip on the timeline keeps the colour its footage had when it was put there.
-        if (label !== null && !plain) { VE.attempt(function () { item.setColorLabel(label === 7 ? 15 : 7); }, null); }
+        if (label !== null) { VE.attempt(function () { item.setColorLabel(label === 7 ? 15 : 7); }, null); }
         item.setInPoint(String(from), 4);
         item.setOutPoint(String(from + length), 4);
         track.overwriteClip(item, at / 254016000000);
@@ -676,65 +676,29 @@ VE.place = function (item, track, from, length, at, plain) {
 };
 
 /*
- * The holes in the upper camera, where an earlier version of this panel took its shots out. Footage counts as the
- * upper camera if at least two of its clips run in step with the same footage under them.
+ * How long there is a picture on each video track, together and outside a part. Checked after every job: whatever
+ * Premiere made of the steps, a camera may never go missing.
  */
-VE.missingShots = function (seq, from, to) {
-    var rows = [], pairs = {}, blocks = VE.blocks(seq, true), out = [], frame = VE.frame(seq), t, i, b, k;
-    for (t = 0; t < seq.videoTracks.numTracks; t++) {
-        rows.push([]);
-        for (i = 0; i < seq.videoTracks[t].clips.numItems; i++) {
-            var clip = seq.videoTracks[t].clips[i];
-            rows[t].push({ clip: clip, start: VE.ticks(clip.start), end: VE.ticks(clip.end), first: VE.ticks(clip.inPoint), node: VE.nodeId(clip) });
+VE.covered = function (seq, from, to) {
+    var out = [];
+    for (var t = 0; t < seq.videoTracks.numTracks; t++) {
+        var all = 0, apart = 0;
+        for (var i = 0, clips = seq.videoTracks[t].clips; i < clips.numItems; i++) {
+            var start = VE.ticks(clips[i].start), end = VE.ticks(clips[i].end);
+            all += end - start;
+            apart += end - start - Math.max(0, Math.min(end, to) - Math.max(start, from));
         }
-    }
-    function within(row, a, z) {
-        var some = [];
-        for (var n = 0; n < row.length && row[n].start < z; n++) { if (row[n].end > a) { some.push(row[n]); } }
-        return some;
-    }
-    var videos = [];
-    for (b = 0; b < blocks.length; b++) {
-        var video = { from: blocks[b][0], to: blocks[b][1], low: null, above: [] };
-        for (t = 0; t < rows.length; t++) {
-            var here = within(rows[t], video.from, video.to);
-            if (!here.length) { continue; }
-            if (!video.low) { video.low = here; } else { video.above.push({ track: t, clips: here }); }
-        }
-        for (t = 0; t < video.above.length; t++) {
-            for (i = 0; i < video.above[t].clips.length; i++) {
-                var c = video.above[t].clips[i], under = within(video.low, c.start, c.end)[0];
-                if (!under || c.node === null || under.node === null || c.node === under.node) { continue; }
-                c.key = '_' + under.node + '>' + c.node + '>' + Math.round(((c.first - c.start) - (under.first - under.start)) / frame);
-                if (!pairs[c.key]) { pairs[c.key] = { by: (c.first - c.start) - (under.first - under.start), count: 0, node: under.node }; }
-                pairs[c.key].count++;
-            }
-        }
-        videos.push(video);
-    }
-    for (b = 0; b < videos.length; b++) {
-        for (t = 0; t < videos[b].above.length; t++) {
-            var row = videos[b].above[t], cameras = {}, any = false;
-            for (i = 0; i < row.clips.length; i++) {
-                var pair = pairs[row.clips[i].key];
-                if (pair && pair.count > 1) { any = true; cameras['_' + pair.node] = cameras['_' + pair.node] || { by: pair.by, like: row.clips[i].clip }; }
-            }
-            if (!any) { continue; }
-            for (k = 0; k < videos[b].low.length; k++) {
-                var l = videos[b].low[k], camera = cameras['_' + l.node], at = Math.max(l.start, from), stop = Math.min(l.end, to);
-                if (!camera || stop <= at) { continue; }
-                var full = within(row.clips, at, stop);
-                full.push({ start: stop, end: stop });
-                for (i = 0; i < full.length; i++) {
-                    var first = l.first + at - l.start + camera.by;
-                    if (full[i].start - at > frame / 2 && first >= 0) { out.push({ track: row.track, item: camera.like.projectItem, node: VE.nodeId(camera.like), like: camera.like, first: first, at: at, length: full[i].start - at }); }
-                    at = Math.max(at, full[i].end);
-                }
-            }
-            break;
-        }
+        out.push({ all: all, apart: apart });
     }
     return out;
+};
+VE.checkPictures = function (seq) {
+    var job = VE.talkJob, cut = job.cut || 0, frame = VE.frame(seq), now = VE.covered(seq, job.part.from, job.part.to - (job.shift || 0));
+    for (var t = 0; t < job.pictures.length; t++) {
+        // A few frames of a shot may go at each cut.
+        var gone = job.pictures[t].all - now[t].all - cut - 6 * frame * (job.cuts || 0), other = Math.abs(job.pictures[t].apart - now[t].apart);
+        if (gone > 2 * frame || (job.join && !job.whole && other > 2 * frame)) { throw new Error('Pictures went missing on V' + (t + 1) + '.'); }
+    }
 };
 
 VE.commands = {
@@ -876,7 +840,7 @@ VE.commands = {
         copy.name = name;
         if (VE.seq().sequenceID !== seq.sequenceID) { app.project.openSequence(seq.sequenceID); }
         VE.commands.deselect();
-        VE.talkJob = { id: seq.sequenceID, copy: name, copyId: copy.sequenceID, name: seq.name, part: part, whole: whole, join: join, blocks: VE.blocks(seq, join), end: Number(seq.end), from: VE.undoIndex(), shape: VE.shape(seq), states: VE.states(seq), fades: VE.countFades(seq) };
+        VE.talkJob = { id: seq.sequenceID, copy: name, copyId: copy.sequenceID, name: seq.name, part: part, whole: whole, join: join, blocks: VE.blocks(seq, join), end: Number(seq.end), from: VE.undoIndex(), shape: VE.shape(seq), pictures: VE.covered(seq, part.from, part.to), states: VE.states(seq), fades: VE.countFades(seq) };
         return name;
     },
 
@@ -968,45 +932,14 @@ VE.commands = {
                 if (Math.abs(VE.ticks(plans[t].track.clips[plans[t].moves[i][0]].start) - plans[t].moves[i][1]) > VE.frame(seq) / 2) { throw new Error('Premiere moved a clip by itself.'); }
             }
         }
-        if (!job.whole) { seq.setOutPoint((job.part.to - gone(job.part.to)) / 254016000000); }
+        job.shift = gone(job.part.to);
+        job.cuts = ranges.length;
+        for (job.cut = t = 0; t < ranges.length; t++) { job.cut += ranges[t][1] - ranges[t][0]; }
+        if (!job.whole) { seq.setOutPoint((job.part.to - job.shift) / 254016000000); }
         VE.movePlayhead(seq, job.part.from);
         return '';
     },
 
-    /*
-     * Puts back shots of the upper camera that an earlier version took out, some at a time. Answers how many there are
-     * still to go. Each is made after the end of everything, where the sound that Premiere brings along does no harm.
-     */
-    talkMend: function () {
-        var seq = VE.talkSequence(), job = VE.talkJob, part = VE.part(seq, job.whole);
-        if (!job.missing) { job.missing = VE.missingShots(seq, part.from, part.to); job.styles = {}; }
-        if (!job.missing.length) { return '0'; }
-        var count = VE.starts(seq).split(',').length, end = Number(seq.end), lists = [seq.videoTracks, seq.audioTracks];
-        for (var n = 0; n < 10 && job.missing.length; n++) {
-            var shot = job.missing.pop(), track = seq.videoTracks[shot.track], at = Number(seq.end), made = null, key = shot.track + '_' + shot.node, l, t, i;
-            if (VE.attempt(function () { return track.isLocked(); }, false)) { throw new Error('Unlock V' + (shot.track + 1) + ' first.'); }
-            if (!job.styles[key]) { job.styles[key] = VE.panel(VE.readEffects(shot.like, seq)); }
-            VE.place(shot.item, track, shot.first, shot.length, at, true);
-            for (l = 0; l < 2; l++) {
-                for (t = 0; t < lists[l].numTracks; t++) {
-                    for (i = lists[l][t].clips.numItems - 1; i >= 0; i--) {
-                        var c = lists[l][t].clips[i];
-                        if (VE.ticks(c.start) < at - VE.frame(seq) / 2) { break; }
-                        if (l === 0 && t === shot.track && !made && VE.nodeId(c) === shot.node) { made = c; } else { VE.attempt(function () { c.remove(false, false); }, null); }
-                    }
-                }
-            }
-            if (!made) { throw new Error('Premiere did not put the other camera back.'); }
-            if (Math.abs(VE.ticks(made.end) - VE.ticks(made.start) - shot.length) > VE.frame(seq) / 2 || Math.abs(VE.ticks(made.inPoint) - shot.first) > VE.frame(seq) / 2) {
-                throw new Error('Premiere put the wrong piece of the other camera back.');
-            }
-            VE.writeEffects(made, job.styles[key], shot.track, function () { /* it is only the look */ });
-            VE.moveTo(seq, made, shot.at);
-            count++;
-        }
-        if (VE.starts(seq).split(',').length !== count || Number(seq.end) !== end) { throw new Error('Something else on the timeline moved.'); }
-        return String(job.missing.length);
-    },
     /*
      * Shows the upper and the lower camera in turn, changing at each of these times. The upper one is only switched off
      * where the lower one shows, never removed, so this can be done again after more cuts. skip: where the videos start
@@ -1042,7 +975,7 @@ VE.commands = {
             }
             shots += edges.length - 1;
         }
-        if (!shots) { throw new Error('The second camera has to be on the track above the first, all the way along.'); }
+        if (!shots) { throw new Error('The top camera has to be there all the way along, on the track above the first. An old version of this panel took shots of it out, so use a copy from before that.'); }
         VE.movePlayhead(seq, part.from);
         return String(shots);
     },
@@ -1203,6 +1136,7 @@ VE.commands = {
     /* Everything since talkBegin can now be undone together. Returns what to add to the message. */
     talkEnd: function () {
         var seq = VE.talkSequence(), lost = VE.talkJob.fades - VE.countFades(seq);
+        VE.checkPictures(seq);
         VE.talkJob.after = VE.shape(seq);
         VE.lastEdit = null;
         return lost > 0 ? ' ' + lost + (lost === 1 ? ' transition was' : ' transitions were') + ' lost.' : '';
