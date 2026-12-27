@@ -1431,7 +1431,7 @@ function EyeconMoments() {
   const [expandedAvailableJobs, setExpandedAvailableJobs] = useState({});
   const [stageFileModal, setStageFileModal] = useState(null); // { jobId, stageId, stageName, isPhoto }
   const [backupModal, setBackupModal] = useState(null); // { jobId } or { standalone: true }
-  // Where the QC app is running. Same value the "Open editor" card stores, so
+  // Where the QC app is running. Set in the Settings panel, so
   // there is one setting rather than two that can disagree.
   const qcBase = () => (localStorage.getItem('eyecon_editor_url') || '').trim().replace(/\/+$/, '');
 
@@ -9768,7 +9768,7 @@ Notes: ${j.notes || 'none'}`;
           // log automatically.
           const qcPost = async (path, body, ms = 15000) => {
             const base = qcBase();
-            if (!base) throw new Error('Set the editor URL on the Open editor card first.');
+            if (!base) throw new Error('Set the editor address in Settings first.');
             const ctrl = new AbortController();
             const timer = setTimeout(() => ctrl.abort(), ms);
             try {
@@ -10634,46 +10634,6 @@ Notes: ${j.notes || 'none'}`;
                     </button>
                   );
                 })}
-                {(() => {
-                  const editorUrl = localStorage.getItem('eyecon_editor_url') || '';
-                  let pressTimer = null;
-                  return (
-                    <button
-                      onPointerDown={() => { pressTimer = setTimeout(() => { pressTimer = null; const url = prompt('Update editor URL:', editorUrl); if (url !== null) localStorage.setItem('eyecon_editor_url', url.trim()); }, 700); }}
-                      onPointerUp={() => { if (pressTimer) { clearTimeout(pressTimer); pressTimer = null; } }}
-                      onPointerLeave={() => { if (pressTimer) { clearTimeout(pressTimer); pressTimer = null; } }}
-                      onClick={() => {
-                        // Tell the QC app who is working. It stamps this on
-                        // every scan and sort it logs, which is what lets the
-                        // backup panel fill itself in later without anyone
-                        // typing a name. Without it those runs are recorded as
-                        // unattributed and match no job.
-                        const handOff = (base) => {
-                          if (!currentUser) return base;
-                          const sep = base.includes('?') ? '&' : '?';
-                          const q = new URLSearchParams({
-                            staff: currentUser.name || '',
-                            staff_id: String(currentUser.id ?? ''),
-                          });
-                          return `${base}${sep}${q.toString()}`;
-                        };
-                        if (editorUrl) {
-                          window.open(handOff(editorUrl), '_blank');
-                        } else {
-                          const url = prompt('Enter the editor URL (e.g. http://localhost:5000):');
-                          if (url && url.trim()) { localStorage.setItem('eyecon_editor_url', url.trim()); window.open(handOff(url.trim()), '_blank'); }
-                        }
-                      }}
-                      className="col-span-2 rounded-xl p-3 text-left transition-all flex items-center justify-between"
-                      style={{background:'rgba(193,167,106,0.08)',border:'1px solid rgba(193,167,106,0.25)'}}>
-                      <div>
-                        <p className="text-xs font-bold uppercase tracking-wider mb-0.5" style={{color:'var(--gold)'}}>Open editor</p>
-                        <p className="text-xs leading-tight" style={{color:'rgba(255,255,255,0.3)'}}>{editorUrl || 'Tap to set editor URL'}</p>
-                      </div>
-                      <span className="text-2xl">✏️</span>
-                    </button>
-                  );
-                })()}
                 <button
                   onClick={() => { setCurrentView('qc'); setQcSubView('jobs'); loadQcData(); }}
                   className="col-span-2 rounded-xl p-3 text-left transition-all flex items-center justify-between"
@@ -11091,6 +11051,14 @@ Notes: ${j.notes || 'none'}`;
           {homePanel === 'settings' && (
             <div className="rounded-lg border-l-4 p-4 space-y-2" style={{borderColor:'#a78bfa', background:'rgba(167,139,250,0.07)'}}>
               <p className="font-semibold text-purple-300 mb-3">⚙️ Settings</p>
+              {/* Editor address on this computer, for the backup and ingest tools */}
+              <div className="rounded-lg px-2.5 py-2 flex items-center gap-2" style={{background:'rgba(255,255,255,0.04)',border:'1px solid rgba(255,255,255,0.08)'}}>
+                <span className="text-sm shrink-0">🎬</span>
+                <input type="text" defaultValue={localStorage.getItem('eyecon_editor_url') || ''}
+                  onChange={e => localStorage.setItem('eyecon_editor_url', e.target.value.trim())}
+                  placeholder="Editor address on this PC, e.g. http://localhost:5000"
+                  className={`flex-1 text-xs rounded px-2 py-1 border ${darkMode?'bg-gray-700 border-gray-600 text-white placeholder-gray-500':'bg-white border-gray-200 text-gray-900'}`} />
+              </div>
               {/* Office address */}
               <div className="rounded-lg px-2.5 py-2 flex items-center gap-2" style={{background:'rgba(255,255,255,0.04)',border:'1px solid rgba(255,255,255,0.08)'}}>
                 <span className="text-sm shrink-0">🏢</span>
