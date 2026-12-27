@@ -52,6 +52,7 @@ const guy=spr(1000,1200,()=>{shadow(60,0,.35);g.fillStyle=lin(0,-100,0,600,'#2a2
  g.fillStyle='#17181b';g.beginPath();g.moveTo(-158,-270);g.bezierCurveTo(-215,-570,215,-570,158,-270);g.bezierCurveTo(140,-400,-110,-390,-158,-270);g.fill();
  });
 function burst(x,y,r,rot,col){at(x,y,1,rot,()=>{g.fillStyle=col;g.beginPath();const n=36;for(let i=0;i<n*2;i++){const a=i*Math.PI/n,q=i%2?r*.9:r;g.lineTo(Math.cos(a)*q,Math.sin(a)*q)}g.fill();g.strokeStyle='#0002';g.lineWidth=5;for(let i=0;i<n;i++){const a=i*2*Math.PI/n;g.beginPath();g.moveTo(0,0);g.lineTo(Math.cos(a)*r*.93,Math.sin(a)*r*.93);g.stroke()}})}
+let film=null; // this frame of a beat's own video shot
 let shot=null,box=null; // the cut-out for this frame, and where it goes so the head sits under the caption
 const speaker=(t,s)=>{const p=out((t-s)/.45);if(!SPK){at(540,lerp(1700,1420,p)-(t-s)*5,1+(t-s)*.018,0,()=>put(guy));return}
  if(!shot)return;at(540,1920+lerp(240,0,p),1+(t-s)*.012,0,()=>{shadow(60,0,.35);g.translate(-540,-1920);g.drawImage(shot,...box)})};
@@ -81,12 +82,12 @@ number:(t,s,L,K)=>{if(L==='back'){const p=out((t-s)/.5);at(540,1060,p*(1+(t-s)*.
 };
 function caption(b,t){let y=b.y;const base=b.bg==='paper'?INK:WHITE;g.textBaseline='alphabetic';g.textAlign='left';
  for(const[sz,ws]of b.lines){y+=sz*.86;const sp=sz*.21;let w=0;const m=ws.map(q=>{g.font=`${q[2]?800:300} ${sz}px D`;g.letterSpacing=(-sz*.045)+'px';const v=g.measureText(q[0]).width;w+=v;return v});w+=sp*(ws.length-1);const fit=Math.min(1,960/w);let x=540-w*fit/2;
-  ws.forEach((q,i)=>{const p=out((t-q[1])/.26);if(t>=q[1]){g.save();g.font=`${q[2]?800:300} ${sz}px D`;g.letterSpacing=(-sz*.045)+'px';g.globalAlpha=cl((t-q[1]+.03)/.12);const cx=x+m[i]*fit/2,s=q[2]?lerp(1.22,1,p):1;g.translate(cx,y+(q[2]?0:lerp(38,0,p)));g.scale(s*fit,s*fit);if(p<.75)g.filter=`blur(${(1-p)*14}px)`;g.fillStyle=q[3]||base;if(b.bg==='black'){g.shadowColor='#ffffff40';g.shadowBlur=26}g.fillText(q[0],-m[i]/2,0);g.restore()}x+=(m[i]+sp)*fit});y+=sz*.16+12}}
+  ws.forEach((q,i)=>{const p=out((t-q[1])/.26);if(t>=q[1]){g.save();g.font=`${q[2]?800:300} ${sz}px D`;g.letterSpacing=(-sz*.045)+'px';g.globalAlpha=cl((t-q[1]+.03)/.12);const cx=x+m[i]*fit/2,s=q[2]?lerp(1.22,1,p):1;g.translate(cx,y+(q[2]?0:lerp(38,0,p)));g.scale(s*fit,s*fit);if(p<.75)g.filter=`blur(${(1-p)*14}px)`;g.fillStyle=q[3]||base;if(b.clip){g.shadowColor='#000c';g.shadowBlur=40}else if(b.bg==='black'){g.shadowColor='#ffffff40';g.shadowBlur=26}g.fillText(q[0],-m[i]/2,0);g.restore()}x+=(m[i]+sp)*fit});y+=sz*.16+12}}
 // which: 'all' or one of bg, back, spk, front, text  -> separate transparent layers
-// layer: 'all' or one of bg, back, spk, front, text (each on its own transparent frame)
+// layer: 'all' or one of bg, clip, back, spk, front, text (each on its own transparent frame)
 function draw(t,layer){g=g0;g.setTransform(1,0,0,1,0,0);g.clearRect(0,0,W,H);let i=B.length-1;while(i&&B[i].s>t+1e-6)i--;const b=B[i],on=k=>layer==='all'||layer===k;
  let sx=0,sy=0;for(const h of b.hits||[]){const d=t-h;if(d>=0&&d<.4){sx=Math.sin(d*90)*16*Math.exp(-d*11);sy=Math.cos(d*75)*20*Math.exp(-d*11)}}
- if(on('bg'))g.drawImage(BG[b.bg],0,0);g.save();g.translate(sx,sy);for(const l of['back','spk','front'])if(on(l))PIC[b.pic](t,b.s,l,b.keys);if(on('text'))caption(b,t);g.restore()}
+ if(on('bg'))g.drawImage(BG[b.bg],0,0);if(on('clip')&&film)at(540,960,1+.14*(1-out((t-b.s)/.28))+(t-b.s)*.03,0,()=>g.drawImage(film,-540,-960));g.save();g.translate(sx,sy);for(const l of['back','spk','front'])if(on(l)&&b.pic)PIC[b.pic](t,b.s,l,b.keys);if(on('text'))caption(b,t);g.restore()}
 const ready=Promise.all([document.fonts.load('300 50px D'),document.fonts.load('800 50px D')]).then(()=>{
  cards=[card(kara,.95,RED,'Kara'),card(kangha,.95,'#c9c5bd','Kangha'),card(kirpan,.34,'#1b1b1f','Kirpan')];
  const redo=(k,f)=>{const o=g;g=k.getContext('2d');g.setTransform(1,0,0,1,0,0);g.clearRect(0,0,k.width,k.height);g.translate(k.width/2,k.height/2);f();g=o};
@@ -97,7 +98,8 @@ const ready=Promise.all([document.fonts.load('300 50px D'),document.fonts.load('
 // Draws every frame of one layer and posts the raw pixels to make_layers.py, which feeds ffmpeg.
 (async()=>{try{await ready;const plan=await(await fetch('/plan.json')).json();B=plan.beats;FPS=plan.fps;N=plan.frames;SPK=plan.speaker;
  for(const job of plan.jobs){for(const f of job.at||Array.from({length:N},(_,i)=>i)){
-  const t=f/FPS;let i=B.length-1;while(i&&B[i].s>t+1e-6)i--;shot=null;
+  const t=f/FPS;let i=B.length-1;while(i&&B[i].s>t+1e-6)i--;shot=film=null;
+  if(B[i].clip&&(job.layer==='clip'||job.layer==='all'))film=await createImageBitmap(await(await fetch('/clip/'+f+'.png')).blob());
   if(SPK&&(job.layer==='spk'||job.layer==='all')&&B[i].speaker){box=plan.boxes[f];shot=await createImageBitmap(await(await fetch('/speaker/'+f+'.png')).blob())}
   draw(t,job.layer);const r=await fetch(`/frame?job=${job.name}&f=${f}`,{method:'POST',body:g0.getImageData(0,0,W,H).data});if(!r.ok)throw Error(await r.text())}
   await fetch(`/done?job=${job.name}`,{method:'POST'})}

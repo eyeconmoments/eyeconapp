@@ -12,7 +12,7 @@ from xml.sax.saxutils import escape
 W, H = 1080, 1920
 HEAD_TOP, HERE = 700, Path(__file__).resolve().parent
 RATE, FPS = '24000/1001', 24000 / 1001
-LAYERS = [('bg', '1 background'), ('back', '2 shapes behind'), ('spk', '3 speaker'), ('front', '4 pictures'), ('text', '5 captions')]
+LAYERS = [('bg', '1 background'), ('clip', '1b video shot'), ('back', '2 shapes behind'), ('spk', '3 speaker'), ('front', '4 pictures'), ('text', '5 captions')]
 
 
 def norm(w):
@@ -68,7 +68,7 @@ def time_beats(beats, heard, total):
         lines = [[size, [[w[0], next(left)] + w[1:] for w in line]] for size, line in beat['lines']]
         spoken = [w for _, line in lines for w in line]
         keys = [spoken[k][1] for k in beat.get('keys', [])]
-        frame = 0 if n == 0 else max(0, round((spoken[0][1] - 0.06) * FPS))
+        frame = 0 if n == 0 else round(beat.get('start', max(0, spoken[0][1] - 0.06)) * FPS)
         out.append({**beat, 'lines': lines, 'keys': keys, 'hits': keys if beat.get('hit') else [], 's': frame / FPS, 'frame': frame})
     if any(q['frame'] <= p['frame'] for p, q in zip(out, out[1:])):
         sys.exit('The beats are not in order; check words.json: ' + str([b['frame'] for b in out]))
@@ -127,6 +127,21 @@ def cut_out(args, frames, cuts, out):
     return boxes
 
 
+def video_shots(args, beats, frames, outdir):
+    """Takes the frames of each beat's own video shot ("clip": {"file", "from"}), filling the upright frame."""
+    folder = outdir / 'clip'
+    shutil.rmtree(folder, ignore_errors=True)
+    folder.mkdir()
+    for b, end in zip(beats, [b['frame'] for b in beats[1:]] + [frames]):
+        if 'clip' not in b:
+            continue
+        count = end - b['frame']
+        subprocess.run([args.ffmpeg, '-v', 'error', '-ss', str(b['clip']['from']), '-i', str(args.work / b['clip']['file']), '-vf', f'fps={RATE},scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},setsar=1', '-frames:v', str(count), '-start_number', str(b['frame']), '-compression_level', '1', str(folder / '%d.png')], check=True)
+        missing = [f for f in range(b['frame'], end) if not (folder / f'{f}.png').exists()]
+        if missing:
+            sys.exit(f"{b['clip']['file']} is too short for the beat {b['name']}: {len(missing)} of {count} frames missing")
+
+
 def serve(args, plan, outdir):
     """Opens layers.html in a hidden browser, which draws every frame and posts it back; ffmpeg writes the files."""
     jobs, running, state, finished = {j['name']: j for j in plan['jobs']}, {}, {'error': None}, threading.Event()
@@ -146,14 +161,14 @@ def serve(args, plan, outdir):
 
         def do_GET(self):
             path = self.path.split('?')[0]
-            speaker = re.fullmatch(r'/speaker/(\d+)\.png', path)
+            picture = re.fullmatch(r'/(speaker|clip)/(\d+)\.png', path)
             font = re.fullmatch(r'/fonts/([\w-]+\.otf)', path)
             if path == '/':
                 self.reply((HERE / 'layers.html').read_bytes(), 'text/html; charset=utf-8')
             elif path == '/plan.json':
                 self.reply(json.dumps(plan).encode(), 'application/json')
-            elif speaker and (outdir / 'speaker' / (speaker[1] + '.png')).exists():
-                self.reply((outdir / 'speaker' / (speaker[1] + '.png')).read_bytes(), 'image/png')
+            elif picture and (outdir / picture[1] / (picture[2] + '.png')).exists():
+                self.reply((outdir / picture[1] / (picture[2] + '.png')).read_bytes(), 'image/png')
             elif font and (HERE / 'fonts' / font[1]).exists():
                 self.reply((HERE / 'fonts' / font[1]).read_bytes(), 'font/otf')
             else:
@@ -220,7 +235,7 @@ def timeline(name, beats, frames, files, voice, voice_seconds):
             if key not in b['layers']:
                 continue
             n += 1
-            items += f'<clipitem id="c{n}"><name>{escape(path.stem[2:] + " - " + b["name"])}</name><enabled>TRUE</enabled><duration>{frames}</duration>{rate}<start>{b["frame"]}</start><end>{end}</end><in>{b["frame"]}</in><out>{end}</out>{file_tag(key, path, True)}</clipitem>'
+            items += f'<clipitem id="c{n}"><name>{escape(path.stem.split(' ', 1)[1] + " - " + b["name"])}</name><enabled>TRUE</enabled><duration>{frames}</duration>{rate}<start>{b["frame"]}</start><end>{end}</end><in>{b["frame"]}</in><out>{end}</out>{file_tag(key, path, True)}</clipitem>'
         tracks.append(f'<track>{items}</track>')
     length = min(frames, int(voice_seconds * FPS))
     sound = f'<track><clipitem id="voice"><name>voice</name><enabled>TRUE</enabled><duration>{length}</duration>{rate}<start>0</start><end>{length}</end><in>0</in><out>{length}</out>{file_tag("voicefile", voice, False)}<sourcetrack><mediatype>audio</mediatype><trackindex>1</trackindex></sourcetrack></clipitem></track>'
@@ -262,6 +277,7 @@ def main():
             sys.exit(f'{speaker} is left over from a run that stopped; delete it and start again')
         boxes = cut_out(args, frames, cuts, speaker)
 
+    video_shots(args, beats, frames, out)
     plan = {'beats': beats, 'fps': FPS, 'frames': frames, 'speaker': True, 'boxes': boxes}
     if args.stills:
         ends = [b['frame'] for b in beats[1:]] + [frames]
@@ -271,7 +287,7 @@ def main():
     opaque = ['-c:v', 'prores_ks', '-profile:v', '3', '-pix_fmt', 'yuv422p10le']
     clear = ['-c:v', 'prores_ks', '-profile:v', '4444', '-pix_fmt', 'yuva444p10le', '-alpha_bits', '8']
     colour = ['-vf', 'scale=out_color_matrix=bt709:out_range=tv', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-colorspace', 'bt709']
-    files = [(key, out / (title + '.mov')) for key, title in LAYERS]
+    files = [(key, out / (title + '.mov')) for key, title in LAYERS if any(key in b['layers'] for b in beats)]
     plan['jobs'] = [{'name': key, 'layer': key, 'encode': colour + (opaque if key == 'bg' else clear) + [str(path)]} for key, path in files]
     plan['jobs'].append({'name': 'preview', 'layer': 'all', 'encode': ['-i', str(args.work / 'voice.wav')] + colour + ['-c:v', 'libx264', '-crf', '18', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', str(out / 'preview.mp4')]})
     serve(args, plan, out)
