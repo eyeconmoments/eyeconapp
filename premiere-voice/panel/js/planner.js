@@ -52,6 +52,8 @@
       calls: function (s) { return [{ talk: 'pauses', grade: Math.round(s.value) }]; } },
     switch_cameras: { needs: {}, help: 'in a talking video with two cameras on two tracks, change camera at every new sentence. Must be the only step',
       calls: function () { return [{ talk: 'cameras' }]; } },
+    check_script: { needs: {}, help: 'check a talking video against the script pasted in the panel, and put things in the right order. Must be the only step',
+      calls: function () { return [{ talk: 'check' }]; } },
     add_marker: { needs: { at: [0, 1e6] }, help: 'add a marker at `at`, named `text`',
       calls: function (s) { return [{ jsx: 'addMarker', args: [ticks(s.at), String(s.text || '').slice(0, 200)] }]; } },
     play: { needs: {}, help: 'play', calls: function () { return [{ jsx: 'play', args: [] }]; } },
@@ -199,8 +201,8 @@
 
   /* Checks every step before anything runs. Returns [{name, calls}]. */
   function toCalls(steps) {
-    if (steps.length > 1 && steps.some(function (s) { return s && (s['do'] === 'cut_pauses' || s['do'] === 'switch_cameras'); })) {
-      throw new Error('Ask me for the pauses or the cameras on their own, one at a time.');
+    if (steps.length > 1 && steps.some(function (s) { return s && /^(cut_pauses|switch_cameras|check_script)$/.test(s['do']); })) {
+      throw new Error('Ask me for the pauses, the cameras or the script on their own, one at a time.');
     }
     if (steps.length > MAX_STEPS) { throw new Error('That is too many edits at once. Try a smaller part.'); }
     return steps.map(function (s) {

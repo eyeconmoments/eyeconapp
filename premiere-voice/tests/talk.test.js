@@ -39,15 +39,31 @@ function premiere(opts = {}) {
   let data = [
     { video: true, clips: [['ora', 100, 120, 7], ['ora2', 130, 140, 0]] }, { video: true, clips: [['red', 100, 120, 3], ['red2', 130, 140, 0]] },
     { video: false, clips: [['ora', 100, 120, 7], ['ora2', 130, 140, 0]] }, { video: false, clips: [['music', 95, 125, 0], ['song', 125, 145, 0]] }
-  ].map((t) => ({ ...t, clips: t.clips.map(([node, from, to, inn]) => ({ node, start: frames(from), end: frames(to), inn: frames(inn) })) }));
+  ].map((t) => ({ ...t, clips: t.clips.map(([node, from, to, inn]) => (opts.close && /2$/.test(node) ? [node, from - 9, to - 9, inn] : [node, from, to, inn])).map(([node, from, to, inn]) => ({ node, start: frames(from), end: frames(to), inn: frames(inn) })) }));
   const history = [], muted = {};
   const state = { head: 0, from: opts.marked === false ? -400000 : frames(100) / SECOND, to: frames(120) / SECOND, exported: [], sequences: null };
   const save = () => { history.push(JSON.stringify(data)); };
+  // Footage. Like Premiere, putting a picture on a track brings its sound along, for V2 to A2.
+  const footage = {}, labels = [];
+  const media = (node) => (footage[node] = footage[node] || { nodeId: node, label: 2, in: null, out: null, getMediaPath: () => 'C:\\film\\' + node + '.MOV',
+    getInPoint: () => ({ ticks: '0' }), getOutPoint: () => ({ ticks: String(frames(60)) }), getColorLabel() { return this.label; }, setColorLabel(l) { this.label = l; },
+    setInPoint(x) { this.in = Number(x); }, setOutPoint(x) { this.out = Number(x); } });
+  const put = (t, m, seconds) => {
+    const start = Math.round(seconds * SECOND);
+    save();
+    for (const n of t < 2 ? [t, t + 2] : [t]) { data[n].clips.push({ node: m.nodeId, start, end: start + m.out - m.in + (opts.wrongPiece ? 9 * FRAME : 0), inn: m.in }); labels.push(m.label); }
+  };
+  const marks = [];
+  const markers = {
+    getFirstMarker: () => marks[0], getNextMarker: (m) => marks[marks.indexOf(m) + 1], deleteMarker: (m) => { marks.splice(marks.indexOf(m), 1); },
+    createMarker: (s) => { const m = { start: s, end: s, setColorByIndex: (c) => { m.colour = c; } }; marks.push(m); return m; }
+  };
   const item = (t, i) => {
     const c = data[t].clips[i];
     const find = () => data[t].clips.find((x) => x === c) || c;
     return {
-      get start() { return time(find().start); }, get end() { return time(find().end); }, projectItem: { nodeId: c.node }, name: c.node, disabled: false,
+      get inPoint() { return time(find().inn); }, getSpeed: () => 1, components: Object.assign([], { numItems: 0 }),
+      get start() { return time(find().start); }, get end() { return time(find().end); }, projectItem: media(c.node), name: c.node, disabled: false,
       isSelected: () => false, setSelected() {},
       remove() { if (data[t].clips.includes(c)) { save(); data[t].clips.splice(data[t].clips.indexOf(c), 1); } },
       move(by) {
@@ -55,6 +71,7 @@ function premiere(opts = {}) {
         save();
         const all = opts.linked ? data.flatMap((x) => x.clips.filter((d) => d.node === c.node && d.start === c.start && d.end === c.end)) : [c];
         all.forEach((d) => { d.start += Number(by.ticks); d.end += Number(by.ticks); });
+        data.forEach((x) => x.clips.sort((d, e) => d.start - e.start));
         data.forEach((x) => { x.clips.forEach((d, n) => { if (n) { assert.ok(d.start >= x.clips[n - 1].end, 'clips overlap'); } }); });
       }
     };
@@ -62,6 +79,7 @@ function premiere(opts = {}) {
   const track = (t) => ({
     get clips() { return coll(data[t].clips.map((c, i) => item(t, i)), 'numItems'); }, transitions: { numItems: 0 },
     isLocked: () => opts.locked === t, isMuted: () => !!muted[t], setMute: (on) => { muted[t] = !!on; },
+    overwriteClip: (m, s) => put(t, m, s),
     razor(tc) {
       assert.strictEqual(tc, 'TC' + state.head);
       const c = data[t].clips.find((x) => x.start < state.head && state.head < x.end);
@@ -75,7 +93,7 @@ function premiere(opts = {}) {
   const seq = {
     sequenceID: 'one', name: 'all in one', timebase: String(FRAME), get end() { return String(Math.max(...data.flatMap((t) => t.clips.map((c) => c.end)))); },
     videoTracks: coll(v, 'numTracks'), audioTracks: coll(a, 'numTracks'),
-    getInPoint: () => String(state.from), getOutPoint: () => String(state.to), setOutPoint: (s) => { state.to = s; },
+    markers, getInPoint: () => String(state.from), getOutPoint: () => String(state.to), setOutPoint: (s) => { state.to = s; },
     getPlayerPosition: () => time(state.head), setPlayerPosition: (t) => { state.head = Number(t); },
     clone() { const copy = { sequenceID: 'copy' + sequences.length, name: 'all in one Copy' }; sequences.push(copy); sequences.numSequences = sequences.length; project.activeSequence = copy; },
     exportAsMediaDirect(file, preset, what) {
@@ -102,7 +120,7 @@ function premiere(opts = {}) {
   function File(p) { this.fsName = p; }
   const ctx = vm.createContext({ Time, File, app: { enableQE() {}, path: opts.programs, project }, qe });
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../panel/jsx/voice.jsx'), 'utf8'), ctx);
-  return { ctx, state, muted, clips: (t) => data[t].clips.map((c) => [c.node, c.start, c.end, c.inn]) };
+  return { ctx, state, muted, marks, labels, footage, clips: (t) => data[t].clips.map((c) => [c.node, c.start, c.end, c.inn]) };
 }
 
 /* The panel, with its buttons. google(parts) answers. */
@@ -113,16 +131,25 @@ function panel(opts = {}) {
   fs.writeFileSync(path.join(presets, 'Waveform Audio 48kHz 16-bit.epr'), '');
   const p = premiere({ ...opts, programs });
   const elements = {}, stored = { where: opts.where || 'marked', grade: String(opts.grade || 1), style: opts.style || 'tiktok' }, asked = [];
-  const element = (id) => (elements[id] = elements[id] || { id, value: '', style: {}, appendChild() {}, setAttribute() {}, on: {}, addEventListener(e, f) { this.on[e] = f; } });
+  const element = (id) => (elements[id] = elements[id] || { id, value: '', style: {}, kids: [], appendChild(k) { this.kids.push(k); }, setAttribute() {}, on: {}, addEventListener(e, f) { this.on[e] = f; } });
   const nodeRequire = (name) => {
     if (name === 'fs') { return { ...fs, readFileSync: (f, e) => { if (/gemini-key/.test(f)) { if (opts.google) { return 'k'; } throw new Error('none'); } return fs.readFileSync(f, e); } }; }
     if (name === 'https') {
       return { request: (o, done) => ({ on() {}, end: (body) => {
         const parts = JSON.parse(body).contents[0].parts;
         asked.push(parts);
+        if (/script/.test(JSON.parse(body).systemInstruction.parts[0].text) && !opts.script) { throw new Error('script asked for'); }
         const text = JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify(opts.google(parts)) }] } }] });
         setTimeout(() => done({ statusCode: 200, setEncoding() {}, on: (e, f) => f(e === 'data' ? text : undefined) }), 5);
       } }) };
+    }
+    if (name === 'child_process') {
+      return { spawn: (exe, args) => {
+        const node = /(\w+)\.MOV$/.exec(args[args.indexOf('-i') + 1])[1], on = {};
+        if (opts.footage) { fs.writeFileSync(args[args.length - 1], wav((t) => sample(t, opts.footage[node] || []), 40)); }
+        setTimeout(() => (opts.footage ? on.exit(0) : on.error(new Error('no ffmpeg'))), 5);
+        return { on: (e, f) => { on[e] = f; } };
+      } };
     }
     return require(name);
   };
@@ -130,14 +157,15 @@ function panel(opts = {}) {
     __adobe_cep__: { evalScript: (script, done) => setTimeout(() => done(vm.runInContext(script, p.ctx)), 0) } };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../panel/js/main.js'), 'utf8'), {
     window, require: nodeRequire, setTimeout, clearTimeout, process, localStorage: { getItem: (k) => stored[k] || null, setItem() {} },
-    document: { getElementById: element, createElement: () => element(Math.random()), hasFocus: () => true }
+    document: { getElementById: element, createElement: () => { const e = { style: {}, kids: [], appendChild(k) { this.kids.push(k); }, on: {}, addEventListener(n, f) { this.on[n] = f; } }; return e; }, hasFocus: () => true }
   });
+  elements.script.value = opts.script || '';
   const click = async (id) => {
     elements[id].on.click();
     for (let i = 0; i < 600 && (i < 2 || elements[id].disabled); i++) { await new Promise((r) => { setTimeout(r, 20); }); }
     return elements.status.textContent;
   };
-  return { ...p, click, asked };
+  return { ...p, click, asked, list: () => elements.findings.kids.map((li) => li.kids[0]) };
 }
 const near = (a, b, by, what) => assert.ok(Math.abs(a - b) <= by, `${what}: ${a} is not near ${b}`);
 
@@ -216,6 +244,78 @@ test('the camera changes at every sentence, also once the pauses are gone', asyn
 test('without Google the longer pauses decide', async () => {
   const p = panel();
   assert.match(await p.click('cameras'), /shots\. There is no Gemini key/);
+});
+
+/* The phrases of the video are in the order 1, 3, 2, (nothing from the script), 3 again. Line 4 is only in the unused part of the footage; line 5 nowhere. */
+const SCRIPT = 'One. Two.\nThree! Four.\nFive.';
+const hears = (parts) => {
+  const numbers = parts.filter((x) => /^Part/.test(x.text)).map((x) => Number(/\d+/.exec(x.text)[0]));
+  assert.match(parts[0].text, /^Script:\n1\. One\.\n2\. Two\.\n3\. Three!\n4\. Four\.\n5\. Five\.$/);
+  const says = numbers.length === 5 ? [[1], [3], [2], [], [3]] : numbers.map((n) => (n >= numbers.length - 1 ? [4] : []));
+  return { parts: numbers.map((n, i) => ({ number: n, words: 'words ' + n, lines: says[i], wrong: n === 1 && numbers.length === 5 ? 'He said Tuesday, not Monday.' : '' })) };
+};
+// 7 s into the footage is where the video starts, so it ends at 27.
+const ORA = TALKING.map(([a, b]) => [a + 7, b + 7]).concat([[29, 31], [31.5, 33]]);
+const RED = (c) => (c[3] - frames(3)) / SECOND, LOW = (c) => (c[3] - frames(7)) / SECOND;
+
+for (const linked of [false, true]) {
+  test('the script check puts lines in order, gets a missing one back and marks everything' + (linked ? ' (linked clips move together)' : ''), async () => {
+    const p = panel({ google: hears, script: SCRIPT, footage: { ora: ORA }, linked });
+    const before = [0, 1, 2, 3].map(p.clips);
+    assert.match(await p.click('check'), /^Script: 1 missing, 1 found in your footage and put in, \d moved, 1 said twice, 1 said differently\. Click/);
+    const [low, high, sound] = [0, 1, 2].map((t) => p.clips(t).filter((c) => /^(ora|red)$/.test(c[0])));
+    assert.deepStrictEqual(low, sound);
+    assert.deepStrictEqual(low.map((c) => c.slice(1, 3)), high.map((c) => c.slice(1, 3)));
+    low.forEach((c, i) => { near(LOW(c), RED(high[i]), 0.001, 'cameras in sync'); if (i) { assert.strictEqual(c[1], low[i - 1][2]); } });
+    // One, two (with what follows it), three, three again, four
+    const order = [0, 6.86, 3.96, 14.96, 21.96];
+    assert.strictEqual(low.length, 5);
+    low.forEach((c, i) => near(LOW(c), order[i], 0.06, 'piece ' + i));
+    near((low[4][2] - low[4][1]) / SECOND, 4.16, 0.1, 'the line that was missing');
+    assert.strictEqual(p.clips(3).length, 2);
+    assert.deepStrictEqual(p.clips(3), before[3]);
+    const other = p.clips(0).find((c) => c[0] === 'ora2');
+    assert.strictEqual(other[1], frames(130));   // there was room
+    assert.ok(p.labels.length && p.labels.every((l) => l === 7) && p.footage.ora.label === 2);
+    const mark = (name) => p.marks.filter((m) => m.name === 'Script: ' + name);
+    assert.deepStrictEqual([mark('missing')[0].colour, mark('missing')[0].comments], [1, 'Five.']);
+    near(mark('missing')[0].start, low[4][2] / SECOND, 0.05, 'where line five belongs');
+    assert.match(mark('put back')[0].comments, /^Four\. \(from C:.*ora\.MOV at 0:29\)$/);
+    near(mark('put back')[0].start, low[4][1] / SECOND, 0.05, 'the marker over line four');
+    assert.match(mark('different')[0].comments, /Tuesday/);
+    const list = p.list();
+    assert.strictEqual(list.length, p.marks.length);
+    list[list.length - 1].on.click();
+    await new Promise((r) => { setTimeout(r, 50); });
+    near(p.state.head / SECOND, low[4][2] / SECOND, 0.05, 'the playhead');
+    assert.strictEqual(await p.click('untalk'), 'Back to how it was');
+    assert.deepStrictEqual([0, 1, 2, 3].map(p.clips), before);
+  });
+}
+
+test('a script line that cannot be put back is only marked, and other videos make room when needed', async () => {
+  let p = panel({ google: hears, script: SCRIPT });   // no ffmpeg
+  assert.match(await p.click('check'), /^Script: 2 missing, \d moved/);
+  p = panel({ google: hears, script: SCRIPT, footage: { ora: ORA }, wrongPiece: true });
+  assert.match(await p.click('check'), /^Script: 2 missing, \d moved/);
+  assert.match(p.marks.map((m) => m.comments).join(), /Four\. \(it is in .*ora\.MOV at 0:29\)/);
+  assert.ok(p.clips(0).every((c) => c[2] <= frames(140)) && p.clips(3).length === 2, 'nothing left behind');
+  p = panel({ google: hears, script: SCRIPT, footage: { ora: ORA }, close: true });
+  await p.click('check');
+  const video = p.clips(0).filter((c) => c[0] === 'ora'), other = p.clips(0).find((c) => c[0] === 'ora2');
+  assert.strictEqual(other[1], video[video.length - 1][2]);
+  assert.deepStrictEqual(p.clips(2).find((c) => c[0] === 'ora2').slice(1, 3), other.slice(1, 3));
+  p = panel({ google: hears, script: SCRIPT, stuck: true });
+  const before = [0, 1, 2, 3].map(p.clips);
+  assert.match(await p.click('check'), /in the wrong place.*I put everything back\. So I only marked what I found\.$/);
+  assert.deepStrictEqual([0, 1, 2, 3].map(p.clips), before);
+  assert.ok(p.marks.length > 2);
+  assert.match(await panel({ google: hears, where: 'whole', script: SCRIPT }).click('check'), /^Mark just the one video/);
+  assert.match(await panel({ google: hears }).click('check'), /^Paste your script/);
+});
+
+test('a script is split into its sentences', () => {
+  assert.deepStrictEqual(talk.lines('Hi. I am Mr. Khan, it costs 3.5 pounds! "Really?" Yes.\n\nNo end\n...'), ['Hi.', 'I am Mr. Khan, it costs 3.5 pounds!', '"Really?"', 'Yes.', 'No end']);
 });
 
 test('when something goes wrong everything is put back', async () => {
