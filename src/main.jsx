@@ -17891,7 +17891,7 @@ The Eyecon Moments Team
                       onChange={e => setGalleryEmailModal(p => ({ ...p, email: e.target.value }))}
                       placeholder="client@example.com" autoFocus
                       className={`w-full px-3 py-2 rounded-lg border text-sm ${darkMode ? 'bg-gray-700 border-gray-600 text-white' : 'bg-white border-gray-300'}`} />
-                    {!galleryEmailModal.email && <p className="text-xs text-amber-500 mt-1">⚠ No email found in CRM — please enter manually</p>}
+                    {!galleryEmailModal.email && <p className="text-xs text-amber-500 mt-1">No email saved for this client. You can leave this empty and choose it in Gmail.</p>}
                   </div>
                   <div>
                     <label className={`block text-xs font-semibold mb-1 ${darkMode ? 'text-gray-300' : 'text-gray-600'}`}>Customer gallery link{code ? ` · code ${code}` : ''}</label>
@@ -17909,18 +17909,18 @@ The Eyecon Moments Team
                 <div className="flex gap-3 mt-5">
                   <button onClick={() => setGalleryEmailModal(null)} className={`flex-1 py-2.5 rounded-lg text-sm font-medium ${darkMode ? 'bg-gray-700 text-gray-300' : 'bg-gray-100 text-gray-700'}`}>Cancel</button>
                   <button
-                    disabled={!galleryEmailModal.email || !link}
+                    disabled={!link}
                     onClick={() => {
                       const subject = encodeURIComponent(isVideo ? 'Your Video Is Ready | Eyecon Moments' : 'Your Photos Are Ready | Eyecon Moments');
                       const body = encodeURIComponent(emailBody);
                       openMail(`mailto:${encodeURIComponent(galleryEmailModal.email)}?subject=${subject}&body=${body}`);
-                      logActivity('Gallery email sent', gemJob?.jobName || '', `${isVideo ? 'Video' : 'Photos'} · ${galleryEmailModal.email}`);
+                      logActivity('Gallery email sent', gemJob?.jobName || '', `${isVideo ? 'Video' : 'Photos'} · ${galleryEmailModal.email || 'address chosen in Gmail'}`);
                       const _gSentAt = new Date().toISOString();
                       db.from('jobs').update({ gallery_sent_at: _gSentAt }).eq('id', galleryEmailModal.jobId).then(() => {}); // only runs once .then is called
                       setEditingJobs(prev => prev.map(j => j.id === galleryEmailModal.jobId ? { ...j, gallerySentAt: new Date(_gSentAt) } : j));
                       setGalleryEmailModal(null);
                     }}
-                    className={`flex-1 py-2.5 rounded-lg text-sm font-semibold text-white transition-opacity ${(!galleryEmailModal.email || !link) ? 'opacity-40 cursor-not-allowed' : ''}`}
+                    className={`flex-1 py-2.5 rounded-lg text-sm font-semibold text-white transition-opacity ${!link ? 'opacity-40 cursor-not-allowed' : ''}`}
                     style={{background:'var(--gold)'}}>
                     Open in Gmail ✉
                   </button>
