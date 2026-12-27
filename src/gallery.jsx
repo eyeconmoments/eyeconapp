@@ -339,7 +339,7 @@ function Gallery({ data, code }) {
       <footer>
         <p>Thank you for letting us be part of your day.</p>
         <div>
-          <a className="btn" href={REVIEW} target="_blank" rel="noopener noreferrer">Leave a review</a>
+          <a className="btn" href={REVIEW} target="_blank" rel="noopener noreferrer">Leave us a 5-star review</a>
           <a className="btn" href={`${SITE}/${FROM_GALLERY}#portfolio`} target="_blank" rel="noopener noreferrer">See more of our work</a>
           <a className="btn" href="https://www.instagram.com/eyeconmoments/" target="_blank" rel="noopener noreferrer">Instagram</a>
         </div>
