@@ -2501,10 +2501,10 @@ function EyeconMoments() {
   const getJobName = (jobId) => editingJobs.find(j => j.id === jobId)?.jobName || 'Unknown Job';
   const getEntryLabel = (entry) => entry.jobId ? getJobName(entry.jobId) : (entry.description || 'General Work');
 
-  // Itineraries every member of staff can see: live now, or not finished yet with a schedule. Soonest first.
+  // Itineraries every member of staff can see: not finished yet with a schedule. Soonest first.
+  // isLive does not exempt a job from the date check — if the day has passed it drops off automatically.
   const getStaffItineraryJobs = () => editingJobs.filter(j => {
     if (archivedJobIds.includes(j.id) || !j.itinerary) return false;
-    if (j.itinerary.isLive === true) return true;
     if (!j.shootDate || !(j.itinerary.scheduleItems?.length > 0 || j.itinerary.slots)) return false;
     const start = timeToMins(j.itinerary.startTime || '10:00');
     let finish = timeToMins(j.itinerary.endTime || '23:59');
