@@ -3,6 +3,7 @@
  *   jsx: function in jsx/voice.jsx   args: its arguments ('$amount' = the "move up by" setting)
  *   at:  true if it acts at the playhead, so the playhead is taken from when you started speaking
  *   helper: true if the listening helper deals with it, so it never gets here
+ *   talk: a job from the TikTok part of the panel
  *   keys: a default Premiere shortcut, for things Premiere has no script call for
  */
 (function (root) {
@@ -12,7 +13,12 @@
     ['eight', 8], ['nine', 9], ['ten', 10], ['fifteen', 15], ['twenty', 20], ['thirty', 30]];
 
   var GROUPS = [
-    { title: 'TikTok', commands: [
+    { title: 'Talking videos', tiktok: true, commands: [
+      { say: ['cut the pauses', 'remove the pauses', 'remove the gaps'], talk: 'pauses' },
+      { say: ['switch cameras', 'switch the cameras'], talk: 'cameras' },
+      { say: ['check the script', 'check against the script'], talk: 'check' }
+    ] },
+    { title: 'Framing', commands: [
       { say: ['split here move up', 'split and move up', 'cut here move up'], jsx: 'splitMoveUp', args: ['$amount'], at: true },
       { say: ['split here move back', 'split and move back', 'cut here move back'], jsx: 'splitMoveBack', args: ['$amount'], at: true },
       { say: ['move up'], jsx: 'moveBy', args: [0, -0.05] },

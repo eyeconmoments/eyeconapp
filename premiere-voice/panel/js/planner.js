@@ -48,6 +48,12 @@
       calls: function (s) { return [{ look: 'save', name: lookName(s), replace: s.replace === true, range: range(s) }]; } },
     paste_look: { needs: {}, help: 'put the saved look called `text` on the selected clips, or on the clip under the playhead, or on the clips that start from `from` until just before `to`. Use the exact name from the list of saved looks. A look saved from several clips goes on in the same order, and its sound is placed underneath',
       calls: function (s) { return [{ look: 'paste', name: lookName(s), range: range(s) }]; } },
+    cut_pauses: { needs: { value: [1, 3] }, help: 'cut the silent pauses out of a talking video. `value` is how tight: 1 right up to the words, 2 a short breath left (normal), 3 a longer one. Must be the only step',
+      calls: function (s) { return [{ talk: 'pauses', grade: Math.round(s.value) }]; } },
+    switch_cameras: { needs: {}, help: 'in a talking video with two cameras on two tracks, change camera at every new sentence. Must be the only step',
+      calls: function () { return [{ talk: 'cameras' }]; } },
+    check_script: { needs: {}, help: 'check a talking video against the script pasted in the panel, and put things in the right order. Must be the only step',
+      calls: function () { return [{ talk: 'check' }]; } },
     add_marker: { needs: { at: [0, 1e6] }, help: 'add a marker at `at`, named `text`',
       calls: function (s) { return [{ jsx: 'addMarker', args: [ticks(s.at), String(s.text || '').slice(0, 200)] }]; } },
     play: { needs: {}, help: 'play', calls: function () { return [{ jsx: 'play', args: [] }]; } },
@@ -169,8 +175,8 @@
     };
   }
 
-  /* Reads Gemini's reply. Throws an Error with a plain message if there is no usable answer. */
-  function parse(statusCode, text) {
+  /* Reads Gemini's reply as JSON, or null. Throws an Error with a plain message if there is none. */
+  function answerIn(statusCode, text) {
     var reply;
     try { reply = JSON.parse(text); } catch (e) { reply = {}; }
     if (statusCode !== 200) {
@@ -181,8 +187,11 @@
     }
     var parts = (((reply.candidates || [])[0] || {}).content || {}).parts || [];
     var answer = parts.filter(function (p) { return p.text && !p.thought; }).map(function (p) { return p.text; }).join('');
-    var plan;
-    try { plan = JSON.parse(answer); } catch (e) { plan = null; }
+    try { return JSON.parse(answer); } catch (e) { return null; }
+  }
+
+  function parse(statusCode, text) {
+    var plan = answerIn(statusCode, text);
     if (!plan || !Array.isArray(plan.steps)) { throw new Error('I did not get a clear answer. Please say it again.'); }
     return {
       forYou: plan.for_you !== false, heard: String(plan.heard || ''), say: String(plan.say || ''),
@@ -192,6 +201,9 @@
 
   /* Checks every step before anything runs. Returns [{name, calls}]. */
   function toCalls(steps) {
+    if (steps.length > 1 && steps.some(function (s) { return s && /^(cut_pauses|switch_cameras|check_script)$/.test(s['do']); })) {
+      throw new Error('Ask me for the pauses, the cameras or the script on their own, one at a time.');
+    }
     if (steps.length > MAX_STEPS) { throw new Error('That is too many edits at once. Try a smaller part.'); }
     return steps.map(function (s) {
       var def = s && Object.prototype.hasOwnProperty.call(STEPS, s['do']) ? STEPS[s['do']] : null;
@@ -216,7 +228,7 @@
     });
   }
 
-  var api = { STEPS: STEPS, firstAnswer: firstAnswer, request: request, parse: parse, toCalls: toCalls };
+  var api = { STEPS: STEPS, firstAnswer: firstAnswer, request: request, answerIn: answerIn, parse: parse, toCalls: toCalls };
   if (typeof module !== 'undefined' && module.exports) { module.exports = api; }
   root.VoicePlanner = api;
 }(typeof window !== 'undefined' ? window : globalThis));

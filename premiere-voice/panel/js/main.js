@@ -11,6 +11,7 @@
     : (typeof cep_node !== 'undefined' ? cep_node.require : null);
   var commands = window.VoiceCommands;
   var planner = window.VoicePlanner;
+  var talk = window.VoiceTalk;
   var helper = null;
   var keysDone = null;   // called when the helper has tried a shortcut
 
@@ -22,6 +23,12 @@
   // ---- settings
   $('amount').value = localStorage.getItem('amount') || 25;
   $('wake').checked = localStorage.getItem('wake') === '1';
+  ['style', 'where', 'grade'].forEach(function (id) {
+    $(id).value = localStorage.getItem(id) || { style: 'tiktok', where: 'marked', grade: '2' }[id];
+    $(id).addEventListener('change', function () { localStorage.setItem(id, $(id).value); showStyle(); });
+  });
+  $('script').value = localStorage.getItem('script') || '';
+  $('script').addEventListener('change', function () { localStorage.setItem('script', $('script').value); });
   function amount() {
     var n = Number($('amount').value);
     return Math.min(60, Math.max(5, n || 25)) / 100;
@@ -57,6 +64,8 @@
   });
 
   // ---- the list of things to say
+  var onlyTiktok = [$('tiktok')];
+  function showStyle() { onlyTiktok.forEach(function (e) { e.hidden = $('style').value !== 'tiktok'; }); }
   commands.GROUPS.forEach(function (g) {
     var h = document.createElement('h2');
     h.textContent = g.title;
@@ -68,15 +77,18 @@
     });
     $('list').appendChild(h);
     $('list').appendChild(ul);
+    if (g.tiktok) { onlyTiktok.push(h, ul); }
   });
+  showStyle();
 
   // ---- talking to Premiere
-  function premiere(name, args) {
+  function premiere(name, args, wait) {
     var list = ['"' + name + '"'].concat(args.map(function (a) { return JSON.stringify(a); }));
     return new Promise(function (resolve, reject) {
       // It answers nothing while one of its own windows is waiting for a click, which would hold up everything after.
-      setTimeout(function () { reject(new Error('Premiere is not answering. Close any window it has open, then say it again.')); }, 20000);
+      var timer = setTimeout(function () { reject(new Error('Premiere is not answering. Close any window it has open, then try again.')); }, wait || 20000);
       window.__adobe_cep__.evalScript('VE.run(' + list.join(',') + ')', function (raw) {
+        clearTimeout(timer);
         var text = String(raw);
         var bar = text.indexOf('|');
         if (text.slice(0, bar) === 'ok') { resolve(text.slice(bar + 1)); }
@@ -176,18 +188,18 @@
     if (helper) { helper.stdin.write(how + ' ' + text.replace(/\s+/g, ' ') + '\n'); }
   }
 
-  function ask(call, key) {
+  function ask(call, key, read, wait) {
     var body = JSON.stringify(call.body);
     return new Promise(function (resolve, reject) {
       var req = nodeRequire('https').request({
-        hostname: 'generativelanguage.googleapis.com', path: call.path, method: 'POST', timeout: 10000,
+        hostname: 'generativelanguage.googleapis.com', path: call.path, method: 'POST', timeout: wait || 10000,
         headers: { 'Content-Type': 'application/json', 'Content-Length': nodeRequire('buffer').Buffer.byteLength(body), 'x-goog-api-key': key }
       }, function (res) {
         var text = '';
         res.setEncoding('utf8');
         res.on('data', function (d) { text += d; });
         res.on('end', function () {
-          try { resolve(planner.parse(res.statusCode, text)); } catch (e) { reject(e); }
+          try { resolve((read || planner.parse)(res.statusCode, text)); } catch (e) { reject(e); }
         });
       });
       req.on('timeout', function () { req.destroy(new Error('Gemini took too long. Try again.')); });
@@ -200,6 +212,7 @@
     var steps = planner.toCalls(plan.steps);   // refuses the whole plan if any step is wrong
     var done = 0, notes = [];
     if (!steps.length) { throw new Error(plan.say || 'I could not turn that into edits.'); }
+    if (steps[0].calls[0] && steps[0].calls[0].talk) { return doTalk(steps[0].calls[0].talk, steps[0].calls[0].grade); }
     if (document.hasFocus() && steps.some(function (s) { return s.calls.some(function (c) { return c.keys; }); })) {
       throw new Error('Click your timeline once, then say it again.');
     }
@@ -305,6 +318,7 @@
 
   function act(hit, startedAt) {
     var c = hit.command;
+    if (c.talk) { return Promise.resolve().then(function () { return doTalk(c.talk); }).then(status); }
     if (c.keys && document.hasFocus()) {
       return Promise.reject(new Error('Click your timeline once, then say it again.'));
     }
@@ -319,6 +333,309 @@
       status('“' + hit.phrase + '”' + (message ? ': ' + message : ''));
     });
   }
+
+  // ---- talking videos: cutting the pauses, and changing camera at every sentence
+  var TICKS = 254016000000;
+  var MINUTES = 60000;
+
+  /* One of Premiere's own presets for wav sound. */
+  function wavPreset(folder) {
+    var fs = nodeRequire('fs'), path = nodeRequire('path');
+    function list(dir) { try { return fs.readdirSync(dir).map(function (n) { return path.join(dir, n); }); } catch (e) { return []; } }
+    var programs = [folder.replace(/[^\\\/]*\.exe$/i, '')].concat(list('C:\\Program Files\\Adobe').filter(function (p) { return /Premiere Pro/.test(p); }));
+    var found = [];
+    programs.forEach(function (p) {
+      list(path.join(p, 'MediaIO', 'systempresets')).filter(function (d) { return /_57415645$/i.test(d); }).forEach(function (d) {   // "WAVE"
+        found = found.concat(list(d).filter(function (f) { return /\.epr$/i.test(f); }));
+      });
+    });
+    var best = found.filter(function (f) { return /48/.test(path.basename(f)) && /16/.test(path.basename(f)); })[0] || found[0];
+    if (!best) { throw new Error('I could not find Premiere\'s preset for saving sound.'); }
+    return best.replace(/\\/g, '/');
+  }
+
+  /* The sound of the talking, from Premiere itself, so any footage works. */
+  function talkSound(part, whole) {
+    var fs = nodeRequire('fs');
+    var file = nodeRequire('path').join(nodeRequire('os').tmpdir(), 'eyecon-talking-' + Date.now() + '.wav');
+    function clear() { try { fs.unlinkSync(file); } catch (e) { /* not there */ } }
+    function settled(size, tries) {   // it can still be writing the end
+      return new Promise(function (r) { setTimeout(r, 300); }).then(function () {
+        var now = fs.existsSync(file) ? fs.statSync(file).size : 0;
+        if (now > 44 && now === size) { return talk.readWav(fs.readFileSync(file)); }
+        if (!tries) { throw new Error('Premiere did not save the sound.'); }
+        return settled(now, tries - 1);
+      });
+    }
+    return premiere('talkSound', [file.replace(/\\/g, '/'), wavPreset(part.premiere), whole], 10 * MINUTES).then(function () { return settled(-1, 40); })
+      .then(function (sound) {
+        clear();
+        // A second of room, as some presets round it.
+        if (Math.abs(sound.samples.length / sound.rate - (part.to - part.from) / TICKS) > 1) { throw new Error('Premiere saved the wrong part of the sound, so I left everything alone.'); }
+        return sound;
+      }, function (e) { clear(); throw e; });
+  }
+
+  /* Whether each phrase begins a sentence. Goes by the length of the pauses if Google can't be asked. */
+  function newSentences(sound, list) {
+    var isNew = [], key = readKey(), Buffer = nodeRequire('buffer').Buffer;
+    if (!key) { return Promise.resolve({ isNew: talk.guess(sound, list), note: ' There is no Gemini key, so I went by the pauses.' }); }
+    return talk.batches(list).reduce(function (before, batch) {
+      return before.then(function () {
+        return planner.firstAnswer(function (model) { return ask(talk.request(model, sound, list, batch, Buffer), key, planner.answerIn, MINUTES); }, 20000, MINUTES);
+      }).then(function (answer) { talk.read(answer, batch, isNew); });
+    }, Promise.resolve()).then(function () { return { isNew: isNew, note: '' }; }, function () {
+      return { isNew: talk.guess(sound, list), note: ' Google didn\'t answer, so I went by the pauses.' };
+    });
+  }
+
+  /* Runs the cuts. If one goes wrong, everything is put back. */
+  function carryOut(whole, work) {
+    var copy;
+    return premiere('talkBegin', [whole], MINUTES).then(function (name) { copy = name; return work(); }).then(function (text) {
+      return premiere('talkEnd', []).then(function (more) { return text + more + ' The old version is kept as "' + copy + '".'; });
+    }).catch(function (e) {
+      if (!copy) { throw e; }
+      return premiere('talkUndo', [], 5 * MINUTES).then(function () { throw new Error(e.message + ' I put everything back.'); }, function (u) { throw new Error(e.message + ' ' + u.message); });
+    });
+  }
+
+  function cutPauses(part, sound, grade, whole) {
+    var frame = part.frame / TICKS, ranges = [];
+    talk.pauses(sound, grade, frame, part.shots.map(function (s) { return (s - part.from) / TICKS; })).forEach(function (p) {
+      part.blocks.forEach(function (b) {   // the empty space between two videos isn't a pause
+        var from = Math.max(part.from + p[0] * part.frame, b[0]), to = Math.min(part.from + p[1] * part.frame, b[1]);
+        if (to - from >= 2 * part.frame) { ranges.push([from, to]); }
+      });
+    });
+    if (!ranges.length) { return Promise.resolve('There are no pauses to cut there.'); }
+    var seconds = ranges.reduce(function (sum, r) { return sum + r[1] - r[0]; }, 0) / TICKS;
+    var last = ranges.slice().reverse(), left = [];
+    while (last.length) { left.push(last.splice(0, 4)); }
+    return carryOut(whole, function () {
+      return left.reduce(function (before, some, i) {
+        return before.then(function () {
+          status('Cutting pause ' + (i * 4 + 1) + ' of ' + ranges.length + '…');
+          return premiere('talkCut', [some], 2 * MINUTES);
+        });
+      }, Promise.resolve()).then(function () {
+        status('Closing the gaps…');
+        return premiere('talkClose', [ranges], 10 * MINUTES);
+      }).then(function () { return 'Cut ' + ranges.length + (ranges.length === 1 ? ' pause' : ' pauses') + ', ' + Math.round(seconds * 10) / 10 + ' seconds in all.'; });
+    });
+  }
+
+  function switchCameras(part, sound, whole) {
+    var list = talk.phrases(sound, part.cuts.concat(part.blocks.map(function (b) { return b[0]; })).map(function (c) { return (c - part.from) / TICKS; }));
+    status('Working out the sentences…');
+    return newSentences(sound, list).then(function (found) {
+      var times = talk.changes(list, found.isNew, 1.2).map(function (t) { return part.from + Math.round(t * TICKS / part.frame) * part.frame; });
+      if (!times.length) { return 'I only found one sentence there, so there is nowhere to switch.' + found.note; }
+      return carryOut(whole, function () {
+        status('Switching cameras…');
+        return premiere('talkCameras', [times], 10 * MINUTES).then(function (shots) { return 'Switched cameras: ' + shots + ' shots.' + found.note; });
+      });
+    });
+  }
+
+  // ---- checking against the script
+  // Premiere's marker colours, and the same in the panel's list.
+  var MARKS = { missing: [1, '#d9534f'], found: [0, '#5cb85c'], moved: [7, '#4bc5d9'], twice: [4, '#e0c341'], wrong: [3, '#e08a3c'] };
+
+  function clock(ticks) {
+    var s = Math.max(0, Math.round(ticks / TICKS));
+    return Math.floor(s / 60) + ':' + ('0' + s % 60).slice(-2);
+  }
+
+  /* What each phrase says of the script. */
+  function askScript(script, sound, list) {
+    var said = [], key = readKey(), Buffer = nodeRequire('buffer').Buffer;
+    if (!key) { return Promise.reject(new Error('I need Google to understand the talking. Paste your Gemini key in the panel first.')); }
+    return talk.batches(list).reduce(function (before, batch) {
+      return before.then(function () {
+        return planner.firstAnswer(function (model) { return ask(talk.scriptRequest(model, script, sound, list, batch, Buffer), key, planner.answerIn, MINUTES); }, 25000, MINUTES);
+      }).then(function (answer) { talk.readScript(answer, batch, said, script.length); });
+    }, Promise.resolve()).then(function () { return said; });
+  }
+
+  /* The sound of some footage, all of it, or null if this PC has no ffmpeg or can't read it. */
+  function footageSound(path) {
+    var fs = nodeRequire('fs');
+    var file = nodeRequire('path').join(nodeRequire('os').tmpdir(), 'eyecon-footage-' + Date.now() + '.wav');
+    return new Promise(function (resolve) {
+      var child = nodeRequire('child_process').spawn('ffmpeg', ['-v', 'error', '-i', path, '-t', '1200', '-vn', '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le', '-y', file], { windowsHide: true });
+      child.on('error', function () { resolve(null); });
+      child.on('exit', function () {
+        try { resolve(talk.readWav(fs.readFileSync(file))); } catch (e) { resolve(null); }
+        try { fs.unlinkSync(file); } catch (e) { /* not there */ }
+      });
+    });
+  }
+
+  /* Looks for lines that aren't in the video in the footage it was made from. Gives {line: {path, from, to, like}}, in ticks. */
+  function findMissing(script, missing, files) {
+    var found = {}, paths = files.map(function (f) { return f.path; }).filter(function (p, i, all) { return all.indexOf(p) === i; });
+    return paths.reduce(function (before, path) {
+      return before.then(function () {
+        var left = missing.filter(function (l) { return !found[l]; }), used = files.filter(function (f) { return f.path === path; }), sound, list;
+        if (!left.length) { return null; }
+        status('Looking for what is missing in ' + nodeRequire('path').basename(path) + '…');
+        return footageSound(path).then(function (s) {
+          if (!s) { return null; }
+          sound = s;
+          try { list = talk.phrases(sound, []); } catch (e) { return null; }
+          list = list.filter(function (p) {   // what is in the video already can't be it
+            return !used.some(function (f) { return p[0] >= f['in'] / TICKS - 0.2 && p[1] <= (f['in'] + f.end - f.start) / TICKS + 0.2; });
+          });
+          return list.length ? askScript(script, sound, list) : null;
+        }).then(function (said) {
+          if (!said) { return; }
+          var takes = talk.takes(sound, list, said, left);
+          Object.keys(takes).forEach(function (l) { found[l] = { path: path, from: takes[l][0] * TICKS, to: takes[l][1] * TICKS, like: used[0].start }; });
+        });
+      });
+    }, Promise.resolve()).then(function () { return found; });
+  }
+
+  function checkScript(part, sound, whole) {
+    var script = talk.lines($('script').value), list, said, result, files, found = {};
+    if (part.blocks.length !== 1) { throw new Error('Mark just the one video this script is for with In and Out, then try again.'); }
+    var video = part.videos[0];
+    function round(t) { return Math.round(t / part.frame) * part.frame; }
+    list = talk.phrases(sound, part.cuts.map(function (c) { return (c - part.from) / TICKS; }));
+    var bounds = list.map(function (p, i) { return i ? part.from + round(p[0] * TICKS) : Math.max(part.from, video[0]); }).concat([Math.min(part.to, video[1])]);
+    status('Comparing it with your script…');
+    return askScript(script, sound, list).then(function (s) {
+      said = s;
+      result = talk.compare(said, script.length);
+      if (result.missing.length === script.length) { throw new Error('Nothing in this video is from that script. Is it the right one?'); }
+      return result.missing.length ? premiere('talkFiles', [whole], MINUTES).then(function (text) {
+        files = JSON.parse(text);
+        return findMissing(script, result.missing, files);
+      }).then(function (f) { found = f; }, function () { /* they are only marked, then */ }) : null;
+    }).then(function () {
+      if (!result.moved.length && !Object.keys(found).length) { return ''; }
+      return carryOut(whole, function () { status('Putting it in order…'); return fetchAll().then(arrange); }).catch(function (e) {
+        found = {};
+        result.stuck = true;
+        return e.message + ' So I only marked what I found.';
+      });
+    }).then(function (note) {
+      var finds = findings();
+      return premiere('talkMarkers', [finds.map(function (f) { return { at: f.at, length: f.length, name: f.name, note: f.note, colour: MARKS[f.kind][0] }; })], MINUTES).then(function () {
+        show(finds);
+        if (!finds.length) { return 'Every line of the script is there, in the right order.'; }
+        function count(kind) { return finds.filter(function (f) { return f.kind === kind; }).length; }
+        var parts = [[count('missing'), 'missing'], [count('found'), 'found in your footage and put in'], [count('moved'), result.stuck ? 'in the wrong place' : 'moved'], [count('twice'), 'said twice'], [count('wrong'), 'said differently']];
+        return 'Script: ' + parts.filter(function (p) { return p[0]; }).map(function (p) { return p[0] + ' ' + p[1]; }).join(', ') + '. Click one in the list to go there. ' + note;
+      });
+    });
+
+    /* Leaves each found line after the end of the timeline for now. The ones that don't work are only marked. */
+    function fetchAll() {
+      var at = round(part.end + 10 * TICKS);
+      return Object.keys(found).reduce(function (before, l) {
+        return before.then(function () {
+          var f = found[l], here = at, length = round(f.to) - round(f.from);
+          // The look of the line before it, if that is from the same footage.
+          result.order.forEach(function (i) {
+            files.forEach(function (c) { if (result.keys[i] < l && c.path === f.path && c.start <= bounds[i] && bounds[i] < c.end) { f.like = bounds[i]; } });
+          });
+          f.like = Math.max(f.like, bounds[0]);
+          return premiere('talkFetch', [{ path: f.path, from: round(f.from), to: round(f.to) }, here, f.like], 2 * MINUTES).then(function () {
+            f.now = [here, here + length];
+            at += length + 10 * part.frame;
+          }, function () { f.failed = true; return premiere('talkForget', [here], MINUTES); });
+        });
+      }, Promise.resolve());
+    }
+
+    /* Everything in its final order: {part} or {line}, with where it is now. */
+    function sequence() {
+      var out = [], lines = Object.keys(found).map(Number).filter(function (l) { return found[l].now; }).sort(function (a, b) { return a - b; });
+      (result.stuck ? said.map(function (s, i) { return i; }) : result.order).forEach(function (i) {
+        while (lines.length && lines[0] < result.keys[i]) { out.push({ line: lines[0], now: found[lines.shift()].now }); }
+        out.push({ part: i, now: [bounds[i], bounds[i + 1]] });
+      });
+      return out.concat(lines.map(function (l) { return { line: l, now: found[l].now }; }));
+    }
+
+    function arrange() {
+      var pieces = [];
+      [[video[0], bounds[0]]].concat(sequence().map(function (s) { return s.now; }), [[bounds[bounds.length - 1], video[1]]]).forEach(function (p) {
+        var last = pieces[pieces.length - 1];
+        if (p[1] <= p[0]) { return; }
+        if (last && last[1] === p[0]) { last[1] = p[1]; } else { pieces.push(p.slice()); }
+      });
+      if (pieces.length < 2) { return 'Everything else was in order.'; }
+      return premiere('talkArrange', [pieces], 10 * MINUTES).then(function () { return ''; });
+    }
+
+    /* What to mark, where it is now. */
+    function findings() {
+      var out = [], at = bounds[0], seq = sequence().map(function (s) { s.at = at; at += s.now[1] - s.now[0]; return s; });
+      function add(kind, where, length, name, note) { out.push({ kind: kind, at: where, length: length, name: name, note: note }); }
+      seq.forEach(function (s) {
+        var length = s.now[1] - s.now[0];
+        if (s.line !== undefined) {
+          add('found', s.at, length, 'put back', script[s.line] + ' (from ' + nodeRequire('path').basename(found[s.line].path) + ' at ' + clock(found[s.line].from) + ')');
+          return;
+        }
+        var words = said[s.part].words;
+        if (result.moved.indexOf(s.part) >= 0) { add('moved', s.at, length, result.stuck ? 'wrong place' : 'moved', words + (result.stuck ? '' : ' (was at ' + clock(s.now[0]) + ')')); }
+        if (result.twice.indexOf(s.part) >= 0) { add('twice', s.at, length, 'said twice', words); }
+        if (said[s.part].wrong) { add('wrong', s.at, length, 'different', said[s.part].wrong + ' They said: ' + words); }
+      });
+      result.missing.forEach(function (l) {
+        var f = found[l];
+        if (f && f.now) { return; }
+        var next = seq.filter(function (s) { return s.part !== undefined && result.keys[s.part] > l; })[0];
+        add('missing', next ? next.at : at, 0, 'missing', script[l] + (f ? ' (it is in ' + nodeRequire('path').basename(f.path) + ' at ' + clock(f.from) + ')' : ''));
+      });
+      return out.sort(function (a, b) { return a.at - b.at; });
+    }
+  }
+
+  function show(finds) {
+    $('findings').textContent = '';
+    finds.forEach(function (f) {
+      var li = document.createElement('li'), b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = clock(f.at) + ' ' + f.name + ': ' + f.note;
+      b.style.borderLeftColor = MARKS[f.kind][1];
+      b.addEventListener('click', function () { inTurn(function () { return premiere('goToSeconds', [f.at / TICKS]); }).catch(function (e) { status(e.message, true); }); });
+      li.appendChild(b);
+      $('findings').appendChild(li);
+    });
+  }
+
+  /* what: 'pauses', 'cameras' or 'check'. Gives what to tell them. Runs in the queue, like any other edit. */
+  function doTalk(what, grade) {
+    if ($('style').value !== 'tiktok') { throw new Error('Choose TikTok as the type of video first.'); }
+    var whole = $('where').value === 'whole';
+    if (!nodeRequire) { throw new Error('This panel was not installed properly. Run the installer again.'); }
+    if (what === 'check' && !talk.lines($('script').value).length) { throw new Error('Paste your script in the box first.'); }
+    status('Listening to the video…');
+    return premiere('talkPart', [whole], MINUTES).then(function (text) {
+      var part = JSON.parse(text);
+      if ((part.to - part.from) / TICKS > 1800) { throw new Error('That is more than half an hour. Mark a shorter part and choose In to Out.'); }
+      return talkSound(part, whole).then(function (sound) {
+        if (what === 'check') { return checkScript(part, sound, whole); }
+        return what === 'pauses' ? cutPauses(part, sound, grade || Number($('grade').value), whole) : switchCameras(part, sound, whole);
+      });
+    });
+  }
+
+  ['pauses', 'cameras', 'check', 'untalk'].forEach(function (id) {
+    $(id).addEventListener('click', function () {
+      var tools = ['pauses', 'cameras', 'check', 'untalk'].map($);
+      tools.forEach(function (b) { b.disabled = true; });
+      inTurn(function () { return id === 'untalk' ? premiere('talkUndo', [], 5 * MINUTES) : doTalk(id); }).then(function (text) {
+        remember('They pressed a button. ' + text);
+        status(text);
+      }, function (e) { status(e.message, true); }).then(function () { tools.forEach(function (b) { b.disabled = false; }); });
+    });
+  });
 
   // One edit at a time, in the order they were said.
   var queue = Promise.resolve();

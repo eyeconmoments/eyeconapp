@@ -10,6 +10,25 @@
   <div id="level" aria-hidden="true"><div id="bar"></div></div>
   <div id="status" role="status">Click Start listening, then click your timeline.</div>
 
+  <label class="row">Type of video
+    <select id="style"><option value="tiktok">TikTok</option><option value="wedding">Wedding</option></select>
+  </label>
+  <div id="tiktok">
+    <label class="row">Work on
+      <select id="where"><option value="marked">In to Out</option><option value="whole">Whole video</option></select>
+    </label>
+    <label class="row">How tight
+      <select id="grade"><option value="1">1: right up to the words</option><option value="2">2: a short breath</option><option value="3">3: a longer breath</option></select>
+    </label>
+    <button id="pauses" class="tool" type="button">Cut the pauses</button>
+    <button id="cameras" class="tool" type="button">Switch camera every sentence</button>
+    <textarea id="script" rows="5" placeholder="Paste your script here" aria-label="Your script"></textarea>
+    <button id="check" class="tool" type="button">Check against the script</button>
+    <button id="untalk" class="tool" type="button">Undo the last one</button>
+    <ul id="findings"></ul>
+    <p class="hint">The script check puts lines in script order, gets missing ones back from your footage if they were said there, and marks what it did in colour. Best order: script, pauses, cameras. For cameras, put one on the track above the other. Google works out the sentences from the sound. A copy of your sequence is kept each time.</p>
+  </div>
+
   <button id="say" type="button">Say a whole sentence</button>
   <p class="hint">Or just ask: "Move this video up so I can put something at the bottom." "Premiere, split here, then cut out the last two seconds."</p>
 
@@ -28,6 +47,7 @@
 
   <script src="js/commands.js"></script>
   <script src="js/planner.js"></script>
+  <script src="js/talk.js"></script>
   <script src="js/main.js"></script>
 </body>
 </html>
