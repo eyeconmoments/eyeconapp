@@ -457,7 +457,280 @@ VE.placeSound = function (seq, sound, start) {
     return null;
 };
 
+/* ---- talking videos: these work on the whole video or between the sequence's In and Out points */
+
+/* {from, to} in ticks. */
+VE.part = function (seq, whole) {
+    if (whole) { return { from: 0, to: Number(seq.end) }; }
+    var from = Number(seq.getInPoint()), to = Number(seq.getOutPoint());   // unset ones are a large negative number
+    if (!(from >= 0) || !(to > from)) { throw new Error('Mark the part first: press I at the start and O at the end. Or choose Whole video.'); }
+    return { from: VE.snap(seq, from * 254016000000), to: VE.snap(seq, to * 254016000000) };
+};
+
+/* The stretches with pictures all along, as [from, to]. An empty space ends one: what comes after is another video. */
+VE.blocks = function (seq) {
+    var all = [], out = [];
+    for (var t = 0; t < seq.videoTracks.numTracks; t++) {
+        for (var i = 0, clips = seq.videoTracks[t].clips; i < clips.numItems; i++) { all.push([VE.ticks(clips[i].start), VE.ticks(clips[i].end)]); }
+    }
+    all.sort(function (a, b) { return a[0] - b[0]; });
+    for (var n = 0; n < all.length; n++) {
+        var last = out[out.length - 1];
+        if (last && all[n][0] <= last[1]) { last[1] = Math.max(last[1], all[n][1]); } else { out.push(all[n]); }
+    }
+    return out;
+};
+
+VE.isMuted = function (track) { return VE.attempt(function () { return !!track.isMuted(); }, false); };
+
+/*
+ * The clips in a stretch as {video, index, clip, together}. together: has to be cut along with the talking, which is
+ * every picture, the sound that came with one, and the sound of the talking itself. Music and effects are not.
+ */
+VE.stretch = function (seq, from, to) {
+    var out = [], nodes = {}, talk = {}, any = false, lists = [seq.videoTracks, seq.audioTracks], i;
+    for (var l = 0; l < 2; l++) {
+        for (var t = 0; t < lists[l].numTracks; t++) {
+            var clips = lists[l][t].clips;
+            for (i = 0; i < clips.numItems; i++) {
+                if (VE.ticks(clips[i].start) >= to || VE.ticks(clips[i].end) <= from) { continue; }
+                var id = VE.nodeId(clips[i]);
+                if (l === 0 && id !== null) { nodes['_' + id] = true; }
+                out.push({ video: l === 0, index: t, clip: clips[i], together: l === 0 || !!nodes['_' + id] });
+                if (l === 1 && nodes['_' + id] && !clips[i].disabled && !VE.isMuted(lists[l][t])) { talk[t] = any = true; }
+            }
+        }
+    }
+    // Sound recorded apart from the picture: it is on the first track with any sound.
+    for (i = 0; i < out.length && !any; i++) {
+        if (!out[i].video && !out[i].clip.disabled && !VE.isMuted(seq.audioTracks[out[i].index])) { talk[out[i].index] = any = true; }
+    }
+    if (!any) { throw new Error('There is no sound of anybody talking between your In and Out points.'); }
+    for (i = 0; i < out.length; i++) { if (!out[i].video && talk[out[i].index]) { out[i].together = true; } }
+    return { clips: out, talk: talk };
+};
+
+/* The first track above the lowest picture that has pictures nearly all along the stretch, or null. */
+VE.secondCamera = function (seq, from, to) {
+    var clips = VE.stretch(seq, from, to).clips, low = null, covered = {};
+    for (var i = 0; i < clips.length; i++) {
+        if (!clips[i].video) { continue; }
+        var t = clips[i].index;
+        if (low === null) { low = t; }
+        covered[t] = (covered[t] || 0) + Math.min(to, VE.ticks(clips[i].clip.end)) - Math.max(from, VE.ticks(clips[i].clip.start));
+        if (t > low && covered[t] >= (to - from) * 0.7) { return t; }
+    }
+    return null;
+};
+
+VE.countFades = function (seq) {
+    var n = 0;
+    for (var v = 0; v < seq.videoTracks.numTracks; v++) { n += VE.attempt(function () { return seq.videoTracks[v].transitions.numItems; }, 0); }
+    for (var a = 0; a < seq.audioTracks.numTracks; a++) { n += VE.attempt(function () { return seq.audioTracks[a].transitions.numItems; }, 0); }
+    return n;
+};
+
+/* What the timeline looks like, to tell whether undoing really brought it back. */
+VE.shape = function (seq) {
+    var out = [], lists = [seq.videoTracks, seq.audioTracks];
+    for (var l = 0; l < 2; l++) {
+        for (var t = 0; t < lists[l].numTracks; t++) {
+            for (var i = 0, clips = lists[l][t].clips; i < clips.numItems; i++) { out.push(clips[i].start.ticks + '-' + clips[i].end.ticks); }
+            out.push('/');
+        }
+    }
+    return out.join();
+};
+
+/* The sequence the cutting began on, so nothing happens to another one opened meanwhile. */
+VE.talkSequence = function () {
+    var seq = VE.seq();
+    if (!VE.talkJob || seq.sequenceID !== VE.talkJob.id) { throw new Error('You opened another sequence while I was cutting.'); }
+    return seq;
+};
+
+VE.moveTo = function (seq, clip, target) {
+    var by = target - VE.ticks(clip.start);
+    if (Math.abs(by) < VE.frame(seq) / 2) { return; }   // it may have come along with the clip it is linked to
+    clip.move(VE.time(by));
+    if (Math.abs(VE.ticks(clip.start) - target) > VE.frame(seq) / 2) { throw new Error('Premiere did not move a clip where it should go.'); }
+};
+
 VE.commands = {
+    /* What the panel needs to know before it cuts. Times in ticks. */
+    talkPart: function (whole) {
+        var seq = VE.seq(), part = VE.part(seq, whole), found = VE.stretch(seq, part.from, part.to), cuts = [], blocks = [], all = VE.blocks(seq);
+        for (var i = 0; i < found.clips.length; i++) {
+            var c = found.clips[i], start = VE.ticks(c.clip.start);
+            if (!c.video && found.talk[c.index] && start > part.from) { cuts.push(start); }
+        }
+        for (var b = 0; b < all.length; b++) {
+            var from = Math.max(all[b][0], part.from), to = Math.min(all[b][1], part.to);
+            if (to > from) { blocks.push('[' + from + ',' + to + ']'); }
+        }
+        return '{"from":' + part.from + ',"to":' + part.to + ',"frame":' + VE.frame(seq) + ',"cuts":[' + cuts.join(',') + '],"blocks":[' + blocks.join(',') +
+            '],"premiere":' + VE.quote(VE.attempt(function () { return String(app.path); }, '')) + '}';
+    },
+
+    /* Saves the sound of the talking, without the music, as a wav. */
+    talkSound: function (path, preset, whole) {
+        var seq = VE.seq(), part = VE.part(seq, whole), talk = VE.stretch(seq, part.from, part.to).talk, muted = [];
+        try {
+            for (var t = 0; t < seq.audioTracks.numTracks; t++) {
+                if (!talk[t] && !VE.isMuted(seq.audioTracks[t])) { muted.push(t); seq.audioTracks[t].setMute(1); }
+            }
+            return String(seq.exportAsMediaDirect(new File(path).fsName, new File(preset).fsName, whole ? 0 : 1));   // everything, or In to Out
+        } finally {
+            for (var m = 0; m < muted.length; m++) { seq.audioTracks[muted[m]].setMute(0); }
+        }
+    },
+
+    /* Keeps a copy of the sequence, as Premiere may not remember as many steps as this takes. Returns its name. */
+    talkBegin: function (whole) {
+        var seq = VE.seq(), part = VE.part(seq, whole), clips = VE.stretch(seq, part.from, part.to).clips;
+        for (var i = 0; i < clips.length; i++) {
+            var track = (clips[i].video ? seq.videoTracks : seq.audioTracks)[clips[i].index];
+            if (clips[i].together && VE.attempt(function () { return track.isLocked(); }, false)) {
+                throw new Error('Unlock ' + (clips[i].video ? 'V' : 'A') + (clips[i].index + 1) + ' first, or it would lose sync.');
+            }
+        }
+        var old = {}, all = app.project.sequences, name = seq.name + ' (before cuts)', copy = null, s;
+        for (s = 0; s < all.numSequences; s++) { old[all[s].sequenceID] = true; }
+        seq.clone();
+        for (s = 0; s < all.numSequences; s++) { if (!old[all[s].sequenceID]) { copy = all[s]; } }
+        if (!copy) { throw new Error('Premiere did not make the safety copy, so I left everything alone.'); }
+        copy.name = name;
+        if (VE.seq().sequenceID !== seq.sequenceID) { app.project.openSequence(seq.sequenceID); }
+        VE.commands.deselect();
+        VE.talkJob = { id: seq.sequenceID, copy: name, part: part, whole: whole, blocks: VE.blocks(seq), from: VE.undoIndex(), shape: VE.shape(seq), fades: VE.countFades(seq) };
+        return name;
+    },
+
+    /* Cuts these ranges out and leaves the holes. Later ones first, as [from, to] in ticks. */
+    talkCut: function (ranges) {
+        var seq = VE.talkSequence();
+        for (var r = 0; r < ranges.length; r++) {
+            for (var e = 1; e >= 0; e--) {
+                var at = ranges[r][e], clips = VE.stretch(seq, ranges[r][0], ranges[r][1]).clips;
+                VE.movePlayhead(seq, at);
+                for (var i = 0; i < clips.length; i++) {
+                    if (clips[i].together && VE.ticks(clips[i].clip.start) < at && at < VE.ticks(clips[i].clip.end)) { VE.cutTrack(seq, clips[i].video, clips[i].index, at); }
+                }
+            }
+            var inside = VE.stretch(seq, ranges[r][0], ranges[r][1]).clips;
+            for (var n = inside.length - 1; n >= 0; n--) {
+                if (inside[n].together) { VE.attempt(function () { inside[n].clip.remove(false, false); }, null); }   // it may have gone with its picture
+            }
+        }
+        return '';
+    },
+
+    /*
+     * Closes the holes. What follows moves up as far as the first empty space, so other videos further along stay where
+     * they are. Sound that began before the first hole, like music, stays put.
+     */
+    talkClose: function (ranges) {
+        var seq = VE.talkSequence(), job = VE.talkJob, lists = [seq.videoTracks, seq.audioTracks], nodes = {};
+        function gone(time) {   // how much was cut out between the start of its video and this
+            for (var b = 0, sum = 0; b < job.blocks.length; b++) {
+                if (time < job.blocks[b][0] || time > job.blocks[b][1]) { continue; }
+                for (var r = 0; r < ranges.length; r++) {
+                    if (ranges[r][0] >= job.blocks[b][0]) { sum += Math.max(0, Math.min(time, ranges[r][1]) - ranges[r][0]); }
+                }
+                return sum;
+            }
+            return 0;
+        }
+        // Everything is worked out before anything moves, as a clip can bring the one it is linked to along.
+        var plans = [], t, i;
+        for (var l = 0; l < 2; l++) {
+            for (t = 0; t < lists[l].numTracks; t++) {
+                var track = lists[l][t], plan = [], free = 0, synced = l === 0;
+                for (i = 0; i < track.clips.numItems; i++) {
+                    var start = VE.ticks(track.clips[i].start), stop = VE.ticks(track.clips[i].end), own = l === 0 || !!nodes['_' + VE.nodeId(track.clips[i])];
+                    if (l === 0) { nodes['_' + VE.nodeId(track.clips[i])] = true; }
+                    var target = start - gone(start);
+                    if (target < free) {
+                        if (own) { throw new Error('Two clips would end up on top of each other.'); }
+                        target = free;   // music that follows other music
+                    }
+                    synced = synced || own;
+                    if (target !== start) { plan.push([i, target]); }
+                    free = target + stop - start;
+                }
+                if (!plan.length) { continue; }
+                if (VE.attempt(function () { return track.isLocked(); }, false)) {
+                    if (!synced) { continue; }
+                    throw new Error('Unlock ' + (l ? 'A' : 'V') + (t + 1) + ' first, or it would lose sync.');
+                }
+                plans.push({ track: track, moves: plan });
+            }
+        }
+        // The order on a track doesn't change, so neither do the numbers.
+        for (t = 0; t < plans.length; t++) {
+            for (i = 0; i < plans[t].moves.length; i++) { VE.moveTo(seq, plans[t].track.clips[plans[t].moves[i][0]], plans[t].moves[i][1]); }
+        }
+        for (t = 0; t < plans.length; t++) {
+            for (i = 0; i < plans[t].moves.length; i++) {
+                if (Math.abs(VE.ticks(plans[t].track.clips[plans[t].moves[i][0]].start) - plans[t].moves[i][1]) > VE.frame(seq) / 2) { throw new Error('Premiere moved a clip by itself.'); }
+            }
+        }
+        if (!job.whole) { seq.setOutPoint((job.part.to - gone(job.part.to)) / 254016000000); }
+        VE.movePlayhead(seq, job.part.from);
+        return '';
+    },
+
+    /*
+     * In each video, the first shot shows the upper camera, the next the lower one, and so on. Only the upper one's
+     * picture is cut. Returns how many shots there are.
+     */
+    talkCameras: function (times) {
+        var seq = VE.talkSequence(), job = VE.talkJob, shots = 0;
+        for (var b = 0; b < job.blocks.length; b++) {
+            var from = Math.max(job.blocks[b][0], job.part.from), to = Math.min(job.blocks[b][1], job.part.to);
+            var high = to > from ? VE.secondCamera(seq, from, to) : null;
+            if (high === null) { continue; }
+            var track = seq.videoTracks[high], edges = [from], i;
+            for (i = 0; i < times.length; i++) { if (times[i] > from && times[i] < to) { edges.push(times[i]); } }
+            edges.push(to);
+            for (i = edges.length - 1; i >= 0; i--) {
+                VE.movePlayhead(seq, edges[i]);
+                VE.cutTrack(seq, true, high, edges[i]);
+            }
+            for (var n = 1; n + 1 < edges.length; n += 2) {
+                for (var c = track.clips.numItems - 1; c >= 0; c--) {
+                    if (VE.ticks(track.clips[c].start) >= edges[n] && VE.ticks(track.clips[c].end) <= edges[n + 1]) { track.clips[c].remove(false, false); }
+                }
+            }
+            shots += edges.length - 1;
+        }
+        if (!shots) { throw new Error('Put your second camera on the track above the first, all the way along, then try again.'); }
+        VE.movePlayhead(seq, job.part.from);
+        return String(shots);
+    },
+
+    /* Everything since talkBegin can now be undone together. Returns what to add to the message. */
+    talkEnd: function () {
+        var seq = VE.talkSequence(), lost = VE.talkJob.fades - VE.countFades(seq);
+        VE.talkJob.after = VE.shape(seq);
+        VE.lastEdit = null;
+        return lost > 0 ? ' ' + lost + (lost === 1 ? ' transition was' : ' transitions were') + ' lost.' : '';
+    },
+
+    /* Takes the last cutting back. */
+    talkUndo: function () {
+        var job = VE.talkJob;
+        if (!job) { throw new Error('There is nothing to undo.'); }
+        var seq = VE.talkSequence(), copy = 'Use the copy called "' + job.copy + '" in your project.';
+        if (job.after && VE.shape(seq) !== job.after) { throw new Error('You have changed the video since. ' + copy); }
+        for (var i = VE.undoIndex() - job.from; i > 0 && VE.shape(seq) !== job.shape; i--) { qe.project.undo(); }
+        if (VE.shape(seq) !== job.shape) { throw new Error('Premiere could not undo all of it. ' + copy); }
+        if (!job.whole) { seq.setOutPoint(job.part.to / 254016000000); }
+        VE.talkJob = null;
+        VE.lastEdit = null;
+        return 'Back to how it was';
+    },
+
     /* What the clips look like, for the panel to keep: a list of effects for each clip, in order. */
     readLook: function (from, to) {
         var seq = VE.seq(), clips = VE.lookClips(seq, from, to), out = [], sounds = [];
@@ -711,6 +984,7 @@ VE.commands = {
 
     undo: function () {
         var steps = 1, now = VE.undoIndex();
+        if (VE.talkJob && VE.talkJob.after === VE.attempt(function () { return VE.shape(VE.seq()); }, '')) { return VE.commands.talkUndo(); }
         if (VE.lastEdit && now === VE.lastEdit.to) { steps = VE.lastEdit.to - VE.lastEdit.from; }
         VE.lastEdit = null;
         for (var i = 0; i < steps; i++) { qe.project.undo(); }

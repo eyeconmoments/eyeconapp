@@ -1,0 +1,240 @@
+'use strict';
+/* The TikTok buttons from the click to the timeline: the real panel and the real Premiere script, with stand-ins for Premiere and Google. */
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const talk = require('../panel/js/talk.js');
+
+const SECOND = 254016000000;
+const FRAME = 10594584000;   // 23.976 a second
+const RATE = 48000;
+const frames = (seconds) => Math.round(seconds * SECOND / FRAME) * FRAME;
+
+/* What the camera heard: talking in these stretches, a noisy room in between. */
+const TALKING = [[0.5, 3], [4, 6.5], [6.9, 9], [10.2, 13], [13.1, 14], [15, 19.5]];
+function sample(t, talking = TALKING) {
+  const noise = (Math.sin(t * 91234.567) * 43758.5453) % 1 * 0.006;
+  return talking.some(([a, b]) => t >= a && t < b) ? Math.sin(2 * Math.PI * 220 * t) * 0.15 + noise : noise;
+}
+function wav(at, seconds) {
+  const n = Math.round(seconds * RATE), out = Buffer.alloc(44 + n * 4);
+  out.write('RIFF', 0); out.writeUInt32LE(36 + n * 4, 4); out.write('WAVEfmt ', 8); out.writeUInt32LE(16, 16); out.writeUInt16LE(1, 20); out.writeUInt16LE(2, 22);
+  out.writeUInt32LE(RATE, 24); out.writeUInt32LE(RATE * 4, 28); out.writeUInt16LE(4, 32); out.writeUInt16LE(16, 34); out.write('data', 36); out.writeUInt32LE(n * 4, 40);
+  for (let i = 0; i < n; i++) {
+    const v = Math.max(-32768, Math.min(32767, Math.round(at(i / RATE) * 32767)));
+    out.writeInt16LE(v, 44 + i * 4); out.writeInt16LE(v, 46 + i * 4);
+  }
+  return out;
+}
+
+/*
+ * A timeline like Rupon's: two cameras over one sound at 100 s, another video after an empty space, and music under
+ * the first. linked: moving a picture takes its sound along. history: how many steps can be undone.
+ */
+function premiere(opts = {}) {
+  const time = (t) => ({ ticks: String(t) });
+  const coll = (list, count) => { const c = list.slice(); c[count] = list.length; return c; };
+  let data = [
+    { video: true, clips: [['ora', 100, 120, 7], ['ora2', 130, 140, 0]] }, { video: true, clips: [['red', 100, 120, 3], ['red2', 130, 140, 0]] },
+    { video: false, clips: [['ora', 100, 120, 7], ['ora2', 130, 140, 0]] }, { video: false, clips: [['music', 95, 125, 0], ['song', 125, 145, 0]] }
+  ].map((t) => ({ ...t, clips: t.clips.map(([node, from, to, inn]) => ({ node, start: frames(from), end: frames(to), inn: frames(inn) })) }));
+  const history = [], muted = {};
+  const state = { head: 0, from: opts.marked === false ? -400000 : frames(100) / SECOND, to: frames(120) / SECOND, exported: [], sequences: null };
+  const save = () => { history.push(JSON.stringify(data)); };
+  const item = (t, i) => {
+    const c = data[t].clips[i];
+    const find = () => data[t].clips.find((x) => x === c) || c;
+    return {
+      get start() { return time(find().start); }, get end() { return time(find().end); }, projectItem: { nodeId: c.node }, name: c.node, disabled: false,
+      isSelected: () => false, setSelected() {},
+      remove() { if (data[t].clips.includes(c)) { save(); data[t].clips.splice(data[t].clips.indexOf(c), 1); } },
+      move(by) {
+        if (opts.stuck && c.start > frames(110)) { return; }
+        save();
+        const all = opts.linked ? data.flatMap((x) => x.clips.filter((d) => d.node === c.node && d.start === c.start && d.end === c.end)) : [c];
+        all.forEach((d) => { d.start += Number(by.ticks); d.end += Number(by.ticks); });
+        data.forEach((x) => { x.clips.forEach((d, n) => { if (n) { assert.ok(d.start >= x.clips[n - 1].end, 'clips overlap'); } }); });
+      }
+    };
+  };
+  const track = (t) => ({
+    get clips() { return coll(data[t].clips.map((c, i) => item(t, i)), 'numItems'); }, transitions: { numItems: 0 },
+    isLocked: () => opts.locked === t, isMuted: () => !!muted[t], setMute: (on) => { muted[t] = !!on; },
+    razor(tc) {
+      assert.strictEqual(tc, 'TC' + state.head);
+      const c = data[t].clips.find((x) => x.start < state.head && state.head < x.end);
+      if (!c) { return; }
+      save();
+      data[t].clips.splice(data[t].clips.indexOf(c) + 1, 0, { node: c.node, start: state.head, end: c.end, inn: c.inn + state.head - c.start });
+      c.end = state.head;
+    }
+  });
+  const v = [track(0), track(1)], a = [track(2), track(3)];
+  const seq = {
+    sequenceID: 'one', name: 'all in one', timebase: String(FRAME), get end() { return String(Math.max(...data.flatMap((t) => t.clips.map((c) => c.end)))); },
+    videoTracks: coll(v, 'numTracks'), audioTracks: coll(a, 'numTracks'),
+    getInPoint: () => String(state.from), getOutPoint: () => String(state.to), setOutPoint: (s) => { state.to = s; },
+    getPlayerPosition: () => time(state.head), setPlayerPosition: (t) => { state.head = Number(t); },
+    clone() { const copy = { sequenceID: 'copy' + sequences.length, name: 'all in one Copy' }; sequences.push(copy); sequences.numSequences = sequences.length; project.activeSequence = copy; },
+    exportAsMediaDirect(file, preset, what) {
+      state.exported.push([file, preset, what, Object.keys(muted).filter((m) => muted[m])]);
+      const from = what === 1 ? Math.round(state.from * SECOND) : 0, to = what === 1 ? state.to * SECOND : Number(seq.end);
+      fs.writeFileSync(file, wav((t) => {
+        const at = from + t * SECOND, c = data[2].clips.find((x) => x.start <= at && at < x.end);
+        return c ? sample((at - c.start + c.inn) / SECOND - (c.node === 'ora' ? 7 : 0)) : 0;
+      }, (to - from) / SECOND));
+      return 'No Error';
+    }
+  };
+  const sequences = [seq];
+  sequences.numSequences = 1;
+  state.sequences = sequences;
+  const project = { activeSequence: seq, sequences, openSequence: () => { project.activeSequence = seq; } };
+  let lost = 0;
+  const qe = { project: {
+    undoStackIndex: () => history.length,
+    undo: () => { if (lost++ < (opts.history || Infinity)) { data = JSON.parse(history.pop()); } },
+    getActiveSequence: () => ({ CTI: { get timecode() { return 'TC' + state.head; } }, getVideoTrackAt: (i) => v[i], getAudioTrackAt: (i) => a[i] })
+  } };
+  function Time() { this.ticks = '0'; }
+  function File(p) { this.fsName = p; }
+  const ctx = vm.createContext({ Time, File, app: { enableQE() {}, path: opts.programs, project }, qe });
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../panel/jsx/voice.jsx'), 'utf8'), ctx);
+  return { ctx, state, muted, clips: (t) => data[t].clips.map((c) => [c.node, c.start, c.end, c.inn]) };
+}
+
+/* The panel, with its buttons. google(parts) answers. */
+function panel(opts = {}) {
+  const programs = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'premiere-'));
+  const presets = path.join(programs, 'MediaIO', 'systempresets', '3F3F3F3F_57415645');
+  fs.mkdirSync(presets, { recursive: true });
+  fs.writeFileSync(path.join(presets, 'Waveform Audio 48kHz 16-bit.epr'), '');
+  const p = premiere({ ...opts, programs });
+  const elements = {}, stored = { where: opts.where || 'marked', grade: String(opts.grade || 1), style: opts.style || 'tiktok' }, asked = [];
+  const element = (id) => (elements[id] = elements[id] || { id, value: '', style: {}, appendChild() {}, setAttribute() {}, on: {}, addEventListener(e, f) { this.on[e] = f; } });
+  const nodeRequire = (name) => {
+    if (name === 'fs') { return { ...fs, readFileSync: (f, e) => { if (/gemini-key/.test(f)) { if (opts.google) { return 'k'; } throw new Error('none'); } return fs.readFileSync(f, e); } }; }
+    if (name === 'https') {
+      return { request: (o, done) => ({ on() {}, end: (body) => {
+        const parts = JSON.parse(body).contents[0].parts;
+        asked.push(parts);
+        const text = JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify(opts.google(parts)) }] } }] });
+        setTimeout(() => done({ statusCode: 200, setEncoding() {}, on: (e, f) => f(e === 'data' ? text : undefined) }), 5);
+      } }) };
+    }
+    return require(name);
+  };
+  const window = { VoiceCommands: require('../panel/js/commands.js'), VoicePlanner: require('../panel/js/planner.js'), VoiceTalk: talk, addEventListener() {}, location: { pathname: '/' },
+    __adobe_cep__: { evalScript: (script, done) => setTimeout(() => done(vm.runInContext(script, p.ctx)), 0) } };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../panel/js/main.js'), 'utf8'), {
+    window, require: nodeRequire, setTimeout, clearTimeout, process, localStorage: { getItem: (k) => stored[k] || null, setItem() {} },
+    document: { getElementById: element, createElement: () => element(Math.random()), hasFocus: () => true }
+  });
+  const click = async (id) => {
+    elements[id].on.click();
+    for (let i = 0; i < 600 && (i < 2 || elements[id].disabled); i++) { await new Promise((r) => { setTimeout(r, 20); }); }
+    return elements.status.textContent;
+  };
+  return { ...p, click, asked };
+}
+const near = (a, b, by, what) => assert.ok(Math.abs(a - b) <= by, `${what}: ${a} is not near ${b}`);
+
+/* Picture and sound of the same moment must still meet, and only pauses may be missing. */
+function inSync(p) {
+  const [low, high, sound] = [0, 1, 2].map((t) => p.clips(t).filter((c) => /^(ora|red)$/.test(c[0])));
+  assert.deepStrictEqual(low, sound);
+  assert.deepStrictEqual(high.map((c) => [c[1], c[2]]), low.map((c) => [c[1], c[2]]));
+  high.forEach((c, i) => assert.strictEqual(low[i][3] - c[3], frames(7) - frames(3), 'cameras out of sync'));
+  low.forEach((c, i) => { if (i) { assert.strictEqual(c[1], low[i - 1][2], 'a hole or an overlap'); } });
+  return low.map((c) => [(c[3] - frames(7)) / SECOND, (c[3] - frames(7) + c[2] - c[1]) / SECOND]);
+}
+
+for (const linked of [false, true]) {
+  test('the pauses go, everything stays in sync, and the other video and the music stay put' + (linked ? ' (linked clips move together)' : ''), async () => {
+    const p = panel({ linked });
+    const before = [0, 1, 2, 3].map(p.clips);
+    assert.match(await p.click('pauses'), /^Cut 6 pauses, 4(\.\d)? seconds in all\. The old version is kept as "all in one \(before cuts\)"\.$/);
+    const kept = inSync(p);
+    const words = [[0.5, 3], [4, 6.5], [6.9, 9], [10.2, 14], [15, 19.5]];
+    assert.strictEqual(kept.length, 5);
+    kept.forEach((k, i) => { near(k[0], words[i][0], 0.1, 'start'); near(k[1], words[i][1], 0.1, 'end'); assert.ok(k[0] <= words[i][0] && k[1] >= words[i][1] - 0.02, 'a word was clipped'); });
+    for (const t of [0, 1, 2]) { assert.deepStrictEqual(p.clips(t).slice(-1), before[t].slice(-1)); }
+    assert.deepStrictEqual(p.clips(3), before[3]);
+    near(p.state.to, 100 + kept.reduce((s, k) => s + k[1] - k[0], 0), 0.05, 'the Out point');
+    assert.strictEqual(p.state.sequences[1].name, 'all in one (before cuts)');
+    const [file, preset, what, muted] = p.state.exported[0];
+    assert.match(preset, /48kHz 16-bit\.epr$/);
+    assert.deepStrictEqual([what, muted], [1, ['3']]);   // In to Out, without the music
+    assert.ok(!p.muted[3] && !fs.existsSync(file));
+    assert.strictEqual(await p.click('untalk'), 'Back to how it was');
+    assert.deepStrictEqual([0, 1, 2, 3].map(p.clips), before);
+    near(p.state.to, 120, 0.05, 'the Out point');
+  });
+}
+
+test('a higher grade leaves more', async () => {
+  const lengths = [];
+  for (const grade of [1, 2, 3]) {
+    const p = panel({ grade });
+    await p.click('pauses');
+    lengths.push(inSync(p).reduce((s, k) => s + k[1] - k[0], 0));
+  }
+  assert.ok(lengths[0] < lengths[1] && lengths[1] < lengths[2], String(lengths));
+});
+
+test('the whole video: both are cut and neither slides into the other', async () => {
+  const p = panel({ where: 'whole' });
+  assert.match(await p.click('pauses'), /^Cut \d+ pauses/);
+  inSync(p);
+  const second = p.clips(0).filter((c) => c[0] === 'ora2');
+  assert.strictEqual(second[0][1], frames(130));
+  assert.ok(second.length > 1 && second[second.length - 1][2] < frames(140));
+  assert.strictEqual(p.state.exported[0][2], 0);
+});
+
+test('the camera changes at every sentence, also once the pauses are gone', async () => {
+  // "and then" carries on the sentence; everything else is new.
+  const google = (parts) => ({ parts: parts.filter((x) => x.text).map((x) => { const n = Number(/\d+/.exec(x.text)[0]); return { number: n, words: 'words', new_sentence: n !== 3 }; }) });
+  for (const cutFirst of [false, true]) {
+    const p = panel({ google });
+    if (cutFirst) { await p.click('pauses'); }
+    const low = p.clips(0), music = p.clips(3);
+    assert.match(await p.click('cameras'), /^Switched cameras: 4 shots\. The old/);
+    assert.deepStrictEqual([p.clips(0), p.clips(3)], [low, music]);
+    assert.strictEqual(p.asked[0].filter((x) => x.inlineData).length, 5);
+    const shown = p.clips(1).filter((c) => c[0] === 'red');
+    const from = shown.map((c) => (c[3] - frames(3)) / SECOND);
+    near(from[0], cutFirst ? 0.46 : 0, 0.1, 'the first shot');
+    assert.ok(from.some((f) => Math.abs(f - 10.2) < 0.1), 'the third sentence is on the second camera: ' + from);
+    assert.ok(!shown.some((c) => (c[3] - frames(3)) / SECOND > 3.6 && (c[3] - frames(3)) / SECOND < 10), 'the second sentence is on the first camera');
+    shown.forEach((c) => assert.strictEqual((c[1] - c[3]) - (low.find((l) => l[1] <= c[1] && c[1] < l[2])[1] - low.find((l) => l[1] <= c[1] && c[1] < l[2])[3]), frames(7) - frames(3), 'out of sync'));
+  }
+});
+
+test('without Google the longer pauses decide', async () => {
+  const p = panel();
+  assert.match(await p.click('cameras'), /shots\. There is no Gemini key/);
+});
+
+test('when something goes wrong everything is put back', async () => {
+  for (const [opts, message] of [
+    [{ stuck: true }, /did not move a clip where it should go\. I put everything back\.$/],
+    [{ locked: 1 }, /^Unlock V2 first/], [{ marked: false }, /^Mark the part first/], [{ style: 'wedding' }, /^Choose TikTok/]
+  ]) {
+    const p = panel(opts), before = [0, 1, 2, 3].map(p.clips);
+    assert.match(await p.click('pauses'), message);
+    assert.deepStrictEqual([0, 1, 2, 3].map(p.clips), before);
+  }
+  const p = panel({ history: 3 });
+  await p.click('pauses');
+  assert.match(await p.click('untalk'), /could not undo all of it\. Use the copy called "all in one \(before cuts\)"/);
+});
+
+test('sound with no pauses, or nobody in it, is left alone', () => {
+  const sound = (at) => talk.readWav(wav(at, 5));
+  assert.throws(() => talk.pauses(sound(() => 0), 1, 1 / 25), /can't hear anybody/);
+  assert.throws(() => talk.pauses(sound((t) => sample(1 + t / 5)), 1, 1 / 25), /too noisy, or there are no pauses/);
+  assert.throws(() => talk.readWav(Buffer.from('nonsense')), /could not read/);
+});

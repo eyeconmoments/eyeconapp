@@ -11,6 +11,7 @@
     : (typeof cep_node !== 'undefined' ? cep_node.require : null);
   var commands = window.VoiceCommands;
   var planner = window.VoicePlanner;
+  var talk = window.VoiceTalk;
   var helper = null;
   var keysDone = null;   // called when the helper has tried a shortcut
 
@@ -22,6 +23,10 @@
   // ---- settings
   $('amount').value = localStorage.getItem('amount') || 25;
   $('wake').checked = localStorage.getItem('wake') === '1';
+  ['style', 'where', 'grade'].forEach(function (id) {
+    $(id).value = localStorage.getItem(id) || { style: 'tiktok', where: 'marked', grade: '2' }[id];
+    $(id).addEventListener('change', function () { localStorage.setItem(id, $(id).value); showStyle(); });
+  });
   function amount() {
     var n = Number($('amount').value);
     return Math.min(60, Math.max(5, n || 25)) / 100;
@@ -57,6 +62,8 @@
   });
 
   // ---- the list of things to say
+  var onlyTiktok = [$('tiktok')];
+  function showStyle() { onlyTiktok.forEach(function (e) { e.hidden = $('style').value !== 'tiktok'; }); }
   commands.GROUPS.forEach(function (g) {
     var h = document.createElement('h2');
     h.textContent = g.title;
@@ -68,15 +75,18 @@
     });
     $('list').appendChild(h);
     $('list').appendChild(ul);
+    if (g.tiktok) { onlyTiktok.push(h, ul); }
   });
+  showStyle();
 
   // ---- talking to Premiere
-  function premiere(name, args) {
+  function premiere(name, args, wait) {
     var list = ['"' + name + '"'].concat(args.map(function (a) { return JSON.stringify(a); }));
     return new Promise(function (resolve, reject) {
       // It answers nothing while one of its own windows is waiting for a click, which would hold up everything after.
-      setTimeout(function () { reject(new Error('Premiere is not answering. Close any window it has open, then say it again.')); }, 20000);
+      var timer = setTimeout(function () { reject(new Error('Premiere is not answering. Close any window it has open, then try again.')); }, wait || 20000);
       window.__adobe_cep__.evalScript('VE.run(' + list.join(',') + ')', function (raw) {
+        clearTimeout(timer);
         var text = String(raw);
         var bar = text.indexOf('|');
         if (text.slice(0, bar) === 'ok') { resolve(text.slice(bar + 1)); }
@@ -176,18 +186,18 @@
     if (helper) { helper.stdin.write(how + ' ' + text.replace(/\s+/g, ' ') + '\n'); }
   }
 
-  function ask(call, key) {
+  function ask(call, key, read, wait) {
     var body = JSON.stringify(call.body);
     return new Promise(function (resolve, reject) {
       var req = nodeRequire('https').request({
-        hostname: 'generativelanguage.googleapis.com', path: call.path, method: 'POST', timeout: 10000,
+        hostname: 'generativelanguage.googleapis.com', path: call.path, method: 'POST', timeout: wait || 10000,
         headers: { 'Content-Type': 'application/json', 'Content-Length': nodeRequire('buffer').Buffer.byteLength(body), 'x-goog-api-key': key }
       }, function (res) {
         var text = '';
         res.setEncoding('utf8');
         res.on('data', function (d) { text += d; });
         res.on('end', function () {
-          try { resolve(planner.parse(res.statusCode, text)); } catch (e) { reject(e); }
+          try { resolve((read || planner.parse)(res.statusCode, text)); } catch (e) { reject(e); }
         });
       });
       req.on('timeout', function () { req.destroy(new Error('Gemini took too long. Try again.')); });
@@ -200,6 +210,7 @@
     var steps = planner.toCalls(plan.steps);   // refuses the whole plan if any step is wrong
     var done = 0, notes = [];
     if (!steps.length) { throw new Error(plan.say || 'I could not turn that into edits.'); }
+    if (steps[0].calls[0] && steps[0].calls[0].talk) { return doTalk(steps[0].calls[0].talk, steps[0].calls[0].grade); }
     if (document.hasFocus() && steps.some(function (s) { return s.calls.some(function (c) { return c.keys; }); })) {
       throw new Error('Click your timeline once, then say it again.');
     }
@@ -305,6 +316,7 @@
 
   function act(hit, startedAt) {
     var c = hit.command;
+    if (c.talk) { return Promise.resolve().then(function () { return doTalk(c.talk); }).then(status); }
     if (c.keys && document.hasFocus()) {
       return Promise.reject(new Error('Click your timeline once, then say it again.'));
     }
@@ -319,6 +331,136 @@
       status('“' + hit.phrase + '”' + (message ? ': ' + message : ''));
     });
   }
+
+  // ---- talking videos: cutting the pauses, and changing camera at every sentence
+  var TICKS = 254016000000;
+  var MINUTES = 60000;
+
+  /* One of Premiere's own presets for wav sound. */
+  function wavPreset(folder) {
+    var fs = nodeRequire('fs'), path = nodeRequire('path');
+    function list(dir) { try { return fs.readdirSync(dir).map(function (n) { return path.join(dir, n); }); } catch (e) { return []; } }
+    var programs = [folder.replace(/[^\\\/]*\.exe$/i, '')].concat(list('C:\\Program Files\\Adobe').filter(function (p) { return /Premiere Pro/.test(p); }));
+    var found = [];
+    programs.forEach(function (p) {
+      list(path.join(p, 'MediaIO', 'systempresets')).filter(function (d) { return /_57415645$/i.test(d); }).forEach(function (d) {   // "WAVE"
+        found = found.concat(list(d).filter(function (f) { return /\.epr$/i.test(f); }));
+      });
+    });
+    var best = found.filter(function (f) { return /48/.test(path.basename(f)) && /16/.test(path.basename(f)); })[0] || found[0];
+    if (!best) { throw new Error('I could not find Premiere\'s preset for saving sound.'); }
+    return best.replace(/\\/g, '/');
+  }
+
+  /* The sound of the talking, from Premiere itself, so any footage works. */
+  function talkSound(part, whole) {
+    var fs = nodeRequire('fs');
+    var file = nodeRequire('path').join(nodeRequire('os').tmpdir(), 'eyecon-talking-' + Date.now() + '.wav');
+    function clear() { try { fs.unlinkSync(file); } catch (e) { /* not there */ } }
+    function settled(size, tries) {   // it can still be writing the end
+      return new Promise(function (r) { setTimeout(r, 300); }).then(function () {
+        var now = fs.existsSync(file) ? fs.statSync(file).size : 0;
+        if (now > 44 && now === size) { return talk.readWav(fs.readFileSync(file)); }
+        if (!tries) { throw new Error('Premiere did not save the sound.'); }
+        return settled(now, tries - 1);
+      });
+    }
+    return premiere('talkSound', [file.replace(/\\/g, '/'), wavPreset(part.premiere), whole], 10 * MINUTES).then(function () { return settled(-1, 40); })
+      .then(function (sound) {
+        clear();
+        // A second of room, as some presets round it.
+        if (Math.abs(sound.samples.length / sound.rate - (part.to - part.from) / TICKS) > 1) { throw new Error('Premiere saved the wrong part of the sound, so I left everything alone.'); }
+        return sound;
+      }, function (e) { clear(); throw e; });
+  }
+
+  /* Whether each phrase begins a sentence. Goes by the length of the pauses if Google can't be asked. */
+  function newSentences(sound, list) {
+    var isNew = [], key = readKey(), Buffer = nodeRequire('buffer').Buffer;
+    if (!key) { return Promise.resolve({ isNew: talk.guess(sound, list), note: ' There is no Gemini key, so I went by the pauses.' }); }
+    return talk.batches(list).reduce(function (before, batch) {
+      return before.then(function () {
+        return planner.firstAnswer(function (model) { return ask(talk.request(model, sound, list, batch, Buffer), key, planner.answerIn, MINUTES); }, 20000, MINUTES);
+      }).then(function (answer) { talk.read(answer, batch, isNew); });
+    }, Promise.resolve()).then(function () { return { isNew: isNew, note: '' }; }, function () {
+      return { isNew: talk.guess(sound, list), note: ' Google didn\'t answer, so I went by the pauses.' };
+    });
+  }
+
+  /* Runs the cuts. If one goes wrong, everything is put back. */
+  function carryOut(whole, work) {
+    var copy;
+    return premiere('talkBegin', [whole], MINUTES).then(function (name) { copy = name; return work(); }).then(function (text) {
+      return premiere('talkEnd', []).then(function (more) { return text + more + ' The old version is kept as "' + copy + '".'; });
+    }).catch(function (e) {
+      if (!copy) { throw e; }
+      return premiere('talkUndo', [], 5 * MINUTES).then(function () { throw new Error(e.message + ' I put everything back.'); }, function (u) { throw new Error(e.message + ' ' + u.message); });
+    });
+  }
+
+  function cutPauses(part, sound, grade, whole) {
+    var frame = part.frame / TICKS, ranges = [];
+    talk.pauses(sound, grade, frame).forEach(function (p) {
+      part.blocks.forEach(function (b) {   // the empty space between two videos isn't a pause
+        var from = Math.max(part.from + p[0] * part.frame, b[0]), to = Math.min(part.from + p[1] * part.frame, b[1]);
+        if (to - from >= 2 * part.frame) { ranges.push([from, to]); }
+      });
+    });
+    if (!ranges.length) { return Promise.resolve('There are no pauses to cut there.'); }
+    var seconds = ranges.reduce(function (sum, r) { return sum + r[1] - r[0]; }, 0) / TICKS;
+    var last = ranges.slice().reverse(), left = [];
+    while (last.length) { left.push(last.splice(0, 4)); }
+    return carryOut(whole, function () {
+      return left.reduce(function (before, some, i) {
+        return before.then(function () {
+          status('Cutting pause ' + (i * 4 + 1) + ' of ' + ranges.length + '…');
+          return premiere('talkCut', [some], 2 * MINUTES);
+        });
+      }, Promise.resolve()).then(function () {
+        status('Closing the gaps…');
+        return premiere('talkClose', [ranges], 10 * MINUTES);
+      }).then(function () { return 'Cut ' + ranges.length + (ranges.length === 1 ? ' pause' : ' pauses') + ', ' + Math.round(seconds * 10) / 10 + ' seconds in all.'; });
+    });
+  }
+
+  function switchCameras(part, sound, whole) {
+    var list = talk.phrases(sound, part.cuts.concat(part.blocks.map(function (b) { return b[0]; })).map(function (c) { return (c - part.from) / TICKS; }));
+    status('Working out the sentences…');
+    return newSentences(sound, list).then(function (found) {
+      var times = talk.changes(list, found.isNew, 1.2).map(function (t) { return part.from + Math.round(t * TICKS / part.frame) * part.frame; });
+      if (!times.length) { return 'I only found one sentence there, so there is nowhere to switch.' + found.note; }
+      return carryOut(whole, function () {
+        status('Switching cameras…');
+        return premiere('talkCameras', [times], 10 * MINUTES).then(function (shots) { return 'Switched cameras: ' + shots + ' shots.' + found.note; });
+      });
+    });
+  }
+
+  /* what: 'pauses' or 'cameras'. Gives what to tell them. Runs in the queue, like any other edit. */
+  function doTalk(what, grade) {
+    if ($('style').value !== 'tiktok') { throw new Error('Choose TikTok as the type of video first.'); }
+    var whole = $('where').value === 'whole';
+    if (!nodeRequire) { throw new Error('This panel was not installed properly. Run the installer again.'); }
+    status('Listening to the video…');
+    return premiere('talkPart', [whole], MINUTES).then(function (text) {
+      var part = JSON.parse(text);
+      if ((part.to - part.from) / TICKS > 1800) { throw new Error('That is more than half an hour. Mark a shorter part and choose In to Out.'); }
+      return talkSound(part, whole).then(function (sound) {
+        return what === 'pauses' ? cutPauses(part, sound, grade || Number($('grade').value), whole) : switchCameras(part, sound, whole);
+      });
+    });
+  }
+
+  ['pauses', 'cameras', 'untalk'].forEach(function (id) {
+    $(id).addEventListener('click', function () {
+      var tools = ['pauses', 'cameras', 'untalk'].map($);
+      tools.forEach(function (b) { b.disabled = true; });
+      inTurn(function () { return id === 'untalk' ? premiere('talkUndo', [], 5 * MINUTES) : doTalk(id); }).then(function (text) {
+        remember('They pressed a button. ' + text);
+        status(text);
+      }, function (e) { status(e.message, true); }).then(function () { tools.forEach(function (b) { b.disabled = false; }); });
+    });
+  });
 
   // One edit at a time, in the order they were said.
   var queue = Promise.resolve();

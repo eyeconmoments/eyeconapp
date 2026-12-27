@@ -187,7 +187,7 @@ test('every phrase leads to something that exists', () => {
   assert.strictEqual(all.length / 2, commands.GROUPS.flatMap((g) => g.commands.flatMap((c) => c.say)).length, 'no phrase used twice');
   for (const phrase of all) {
     const { command: c } = commands.resolve(phrase, 0.25);
-    assert.ok(c.jsx || c.keys || c.helper, phrase);
+    assert.ok(c.jsx || c.keys || c.helper || c.talk, phrase);
     if (c.jsx) { assert.match(src, new RegExp(`^    ${c.jsx}: function`, 'm'), phrase); }
   }
   assert.deepStrictEqual(commands.resolve('back fifteen seconds').args, [-15]);
@@ -293,9 +293,10 @@ test('bad plans are refused before anything runs', () => {
   assert.throws(() => planner.toCalls([{ do: 'split', at: '5' }]), /could not work out the at/);
   assert.throws(() => planner.toCalls([{ do: 'set_scale', value: 9e9 }]), /value/);
   assert.throws(() => planner.toCalls(Array(61).fill({ do: 'play' })), /too many/);
+  assert.throws(() => planner.toCalls([{ do: 'play' }, { do: 'switch_cameras' }]), /on their own/);
   const src = fs.readFileSync(path.join(__dirname, '../panel/jsx/voice.jsx'), 'utf8');
   for (const name of Object.keys(planner.STEPS)) {
-    for (const c of planner.toCalls([{ do: name, at: 1, x: 1, y: 1, value: 5, track: 'V1', text: 'a' }])[0].calls) {
+    for (const c of planner.toCalls([{ do: name, at: 1, x: 1, y: 1, value: 3, track: 'V1', text: 'a' }])[0].calls) {
       if (c.jsx) { assert.match(src, new RegExp(`^    ${c.jsx}: function`, 'm'), name); }
     }
   }
@@ -349,7 +350,7 @@ function panel(answers) {
     if (name === 'moveBy') { timeline++; }
     setTimeout(done, 1, 'ok|' + ({ position: '5', describe: 'timeline ' + timeline, readLook: '{"clips":[[],[]],"sounds":[{}]}', pasteLook: 'Pasted on 2 clips' }[name] || ''));
   };
-  const window = { VoiceCommands: commands, VoicePlanner: planner, __adobe_cep__: { evalScript }, addEventListener() {}, location: { pathname: '/C:/panel/index.html' } };
+  const window = { VoiceCommands: commands, VoicePlanner: planner, VoiceTalk: require('../panel/js/talk.js'), __adobe_cep__: { evalScript }, addEventListener() {}, location: { pathname: '/C:/panel/index.html' } };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../panel/js/main.js'), 'utf8'), {
     window, require: nodeRequire, setTimeout, clearTimeout, process, localStorage: { getItem: () => null, setItem() {} },
     document: { getElementById: element, createElement: () => element(Math.random()), hasFocus: () => false }
