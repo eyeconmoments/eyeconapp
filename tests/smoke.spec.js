@@ -437,8 +437,17 @@ test('customer gallery needs the code, then shows photos full screen', async ({ 
   await page.getByRole('button', { name: 'View Photo 1' }).click();
   const viewer = page.getByRole('dialog');
   await expect(viewer).toHaveAttribute('aria-label', 'Photo 1');
+  const photoOnScreen = viewer.locator('.slide[aria-hidden=false] .photo');
+  await viewer.getByRole('button', { name: 'Zoom in' }).click();
+  await expect(photoOnScreen).toHaveAttribute('style', /scale\(1\.6\)/);
+  await viewer.getByRole('button', { name: 'Zoom out' }).click();
+  await expect(photoOnScreen).toHaveAttribute('style', /scale\(1\)/);
+  await expect(viewer.getByRole('button', { name: 'Zoom out' })).toHaveCount(0);
+  await photoOnScreen.dblclick();
+  await expect(photoOnScreen).toHaveAttribute('style', /scale\(2\.5\)/);
   await page.keyboard.press('ArrowRight');
   await expect(viewer).toHaveAttribute('aria-label', 'Photo 2');
+  await expect(viewer.getByRole('button', { name: 'Zoom out' })).toHaveCount(0);
   await page.goBack();
   await expect(viewer).toHaveCount(0);
   await expect(page.getByRole('heading', { name: 'Zain & Aaliyah' })).toBeVisible();
