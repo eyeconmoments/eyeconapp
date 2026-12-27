@@ -402,7 +402,7 @@
 
   function cutPauses(part, sound, grade, whole) {
     var frame = part.frame / TICKS, ranges = [];
-    talk.pauses(sound, grade, frame).forEach(function (p) {
+    talk.pauses(sound, grade, frame, part.shots.map(function (s) { return (s - part.from) / TICKS; })).forEach(function (p) {
       part.blocks.forEach(function (b) {   // the empty space between two videos isn't a pause
         var from = Math.max(part.from + p[0] * part.frame, b[0]), to = Math.min(part.from + p[1] * part.frame, b[1]);
         if (to - from >= 2 * part.frame) { ranges.push([from, to]); }

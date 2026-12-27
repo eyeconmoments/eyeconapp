@@ -6,6 +6,7 @@
   'use strict';
 
   var STEP = 0.01;   // one loudness reading
+  var BESIDE = 6;    // this many frames of a shot are too few to see
 
   /*
    * How tight the cut is, by grade. after and before: what is left next to the words, as the very end of a word and
@@ -92,12 +93,22 @@
     return out;
   }
 
-  /* What to cut out, on whole frames. frame is the length of one, in seconds. */
-  function pauses(sound, grade, frame) {
+  /*
+   * What to cut out, on whole frames. frame is the length of one, in seconds. shots: where the picture changes
+   * already. A cut that would land just beside one goes right to it, as long as no words are lost, or a few frames
+   * of the other camera would be left.
+   */
+  function pauses(sound, grade, frame, shots) {
     var g = GRADES[grade], end = sound.samples.length / sound.rate;
     return quiet(sound, g.from).map(function (p) {
       var from = p[0] === 0 ? 0 : p[0] + g.after, to = p[1] >= end - 2 * STEP ? end : p[1] - g.before;
-      return [Math.ceil(from / frame - 1e-6), Math.floor(to / frame + 1e-6)];
+      var first = Math.ceil(from / frame - 1e-6), last = Math.floor(to / frame + 1e-6), start = first, stop = last;
+      (shots || []).forEach(function (s) {
+        var at = Math.round(s / frame);
+        if (at < first && first - at <= BESIDE && s >= p[0]) { start = Math.min(start, at); }
+        if (at > last && at - last <= BESIDE && s <= p[1]) { stop = Math.max(stop, at); }
+      });
+      return [start, stop];
     }).filter(function (p) { return p[1] - p[0] >= 2; });
   }
 

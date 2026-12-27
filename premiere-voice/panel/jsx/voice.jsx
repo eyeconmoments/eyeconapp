@@ -618,16 +618,17 @@ VE.place = function (item, track, from, length, at) {
 VE.commands = {
     /* What the panel needs to know before it cuts. Times in ticks. */
     talkPart: function (whole) {
-        var seq = VE.seq(), part = VE.part(seq, whole), found = VE.stretch(seq, part.from, part.to), cuts = [], blocks = [], videos = [], all = VE.blocks(seq);
+        var seq = VE.seq(), part = VE.part(seq, whole), found = VE.stretch(seq, part.from, part.to), cuts = [], shots = [], blocks = [], videos = [], all = VE.blocks(seq);
         for (var i = 0; i < found.clips.length; i++) {
             var c = found.clips[i], start = VE.ticks(c.clip.start);
             if (!c.video && found.talk[c.index] && start > part.from) { cuts.push(start); }
+            if (c.video) { shots.push(start, VE.ticks(c.clip.end)); }
         }
         for (var b = 0; b < all.length; b++) {
             var from = Math.max(all[b][0], part.from), to = Math.min(all[b][1], part.to);
             if (to > from) { blocks.push('[' + from + ',' + to + ']'); videos.push('[' + all[b] + ']'); }
         }
-        return '{"from":' + part.from + ',"to":' + part.to + ',"frame":' + VE.frame(seq) + ',"cuts":[' + cuts.join(',') + '],"blocks":[' + blocks.join(',') +
+        return '{"from":' + part.from + ',"to":' + part.to + ',"frame":' + VE.frame(seq) + ',"cuts":[' + cuts.join(',') + '],"shots":[' + shots.join(',') + '],"blocks":[' + blocks.join(',') +
             '],"videos":[' + videos.join(',') + '],"end":' + Number(seq.end) + ',"premiere":' + VE.quote(VE.attempt(function () { return String(app.path); }, '')) + '}';
     },
 
@@ -667,18 +668,33 @@ VE.commands = {
 
     /* Cuts these ranges out and leaves the holes. Later ones first, as [from, to] in ticks. */
     talkCut: function (ranges) {
-        var seq = VE.talkSequence();
+        var seq = VE.talkSequence(), few = 6 * VE.frame(seq);
         for (var r = 0; r < ranges.length; r++) {
+            var cut = {};
             for (var e = 1; e >= 0; e--) {
                 var at = ranges[r][e], clips = VE.stretch(seq, ranges[r][0], ranges[r][1]).clips;
                 VE.movePlayhead(seq, at);
                 for (var i = 0; i < clips.length; i++) {
-                    if (clips[i].together && VE.ticks(clips[i].clip.start) < at && at < VE.ticks(clips[i].clip.end)) { VE.cutTrack(seq, clips[i].video, clips[i].index, at); }
+                    if (clips[i].together && VE.ticks(clips[i].clip.start) < at && at < VE.ticks(clips[i].clip.end)) {
+                        VE.cutTrack(seq, clips[i].video, clips[i].index, at);
+                        if (clips[i].video) { cut[clips[i].index] = true; }
+                    }
                 }
             }
             var inside = VE.stretch(seq, ranges[r][0], ranges[r][1]).clips;
             for (var n = inside.length - 1; n >= 0; n--) {
                 if (inside[n].together) { VE.attempt(function () { inside[n].clip.remove(false, false); }, null); }   // it may have gone with its picture
+            }
+            // A few frames left of a shot that was cut goes too, if there is a picture under it.
+            var beside = VE.stretch(seq, ranges[r][0] - 1, ranges[r][1] + 1).clips;
+            for (n = 0; n < beside.length; n++) {
+                var c = beside[n].clip, from = VE.ticks(c.start), under = false;
+                if (!beside[n].video || !cut[beside[n].index] || VE.ticks(c.end) - from > few) { continue; }
+                for (i = 0; i < beside[n].index; i++) {
+                    var low = VE.clipAt(seq.videoTracks[i], from);
+                    under = under || (low !== null && VE.ticks(low.end) >= VE.ticks(c.end));
+                }
+                if (under) { c.remove(false, false); }
             }
         }
         return '';
