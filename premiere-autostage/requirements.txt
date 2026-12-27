@@ -11,3 +11,4 @@ winrt-Windows.Graphics.Imaging>=2.0,<4
 winrt-Windows.Media.Ocr>=2.0,<4
 winrt-Windows.Storage.Streams>=2.0,<4
 certifi>=2024.0
+sv-ttk>=2.6.0

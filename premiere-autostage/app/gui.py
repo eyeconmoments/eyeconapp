@@ -36,8 +36,8 @@ class App:
         except Exception:
             pass
         self.job_running = False
-        root.geometry("980x700")
-        root.minsize(720, 480)
+        root.geometry("980x900")
+        root.minsize(720, 650)
 
         # -- job setup ---------------------------------------------------
         setup = ttk.LabelFrame(root, text="New stage", padding=8)
