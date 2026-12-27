@@ -356,7 +356,7 @@ test('staff see the exact stated times', async ({ page }) => {
 // ── Client gallery ───────────────────────────────────────────────────────────
 
 const DRIVE = 'https://drive.google.com/drive/folders/abcdefghij12345';
-const GALLERY = { url: `https://eyeconapp.netlify.app/gallery/50-${'a'.repeat(32)}`, code: '2901', names: 'Zain & Aaliyah', files: 12, saveNames: true };
+const GALLERY = { url: `https://eyeconmoments.co.uk/gallery/50-${'a'.repeat(32)}`, code: '2901', names: 'Zain & Aaliyah', files: 12, saveNames: true };
 
 test('job card separates the customer link from the Drive folder, and emails only the customer link', async ({ page }) => {
   const errors = collectErrors(page);
@@ -379,24 +379,57 @@ test('job card separates the customer link from the Drive folder, and emails onl
     await expect(email).toContainText(words);
     await expect(email).toContainText(GALLERY.url);
     await expect(email).toContainText('Your code: 2901');
+    await expect(email).toContainText('within the first 30 days');
+    await expect(email).toContainText('at least 2 months');
     await expect(email).not.toContainText('drive.google');
   }
   expect(errors, `Page errors:\n${errors.join('\n')}`).toHaveLength(0);
 });
 
+for (const archived of [false, true]) {
+  test(`a customer's memory stick request shows on the home screen and under RTSO${archived ? ', even on an archived job' : ''}`, async ({ page }) => {
+    await openWithJob(page, 1, { ...TODAY_JOB, job_name: 'Zain & Aaliyah', shoot_date: '2027-01-29', archived, rtso: true, client_address: '1 Test Road, Blackburn BB1 1AA', wage_entries: [{ type: 'stick_request', at: '2027-03-10T10:00:00Z' }], itinerary: null });
+    const button = page.getByRole('button', { name: /RTSO \(1\)/ });
+    await expect(button).toContainText('Zain & Aaliyah requested a memory stick');
+    await button.click();
+    await expect(page.getByText('1 Test Road, Blackburn BB1 1AA')).toBeVisible();
+    const tick = page.getByLabel('Zain & Aaliyah: memory stick sent');
+    await tick.click();
+    await expect(page.getByText('Already sent')).toBeVisible();
+    await expect(tick).toBeChecked();
+    const saved = await page.evaluate(() => window.__dbWrites.filter(w => w.body?.job_sent).pop().body.wage_entries);
+    expect(saved.find(e => e.type === 'stick_request').sentAt).toBeTruthy();
+    await tick.click(); // ticked by mistake: goes back on the list
+    await expect(page.getByRole('button', { name: /RTSO \(1\)/ })).toBeVisible();
+    await page.getByRole('button', { name: 'Jobs', exact: true }).click();
+    await page.getByRole('button', { name: /List View/ }).click();
+    await expect(page.getByText('Customer requested this on 10 Mar')).toBeVisible();
+  });
+}
+
 test('customer gallery needs the code, then shows photos full screen', async ({ page }) => {
   const errors = collectErrors(page);
   const photo = n => ({ id: `p${n}`, name: `Photo ${n}.jpg`, kind: 'photo', size: 9e6, w: 1500, h: 1000, secs: 0, thumb: '' });
-  await page.route('**/.netlify/functions/client-gallery', r => (r.request().postDataJSON().code === '2901'
-    ? r.fulfill({ json: { names: 'Zain & Aaliyah', date: '2027-01-29', sections: [{ title: 'Nikaah', files: [photo(1), photo(2)] }] } })
+  await page.route('**/gallery-api', r => (r.request().postDataJSON().action === 'stick'
+    ? r.fulfill({ json: { ok: true } })
+    : r.request().postDataJSON().code === '2901'
+    ? r.fulfill({ json: { names: 'Zain & Aaliyah', date: '2027-01-29', stickAsked: false, stickDaysLeft: 20, sections: [{ title: 'Nikaah', files: [photo(1), photo(2)] }] } })
     : r.fulfill({ status: 401, json: { error: 'wrong_code' } })));
   await page.route(/googleusercontent|drive\.google/, r => r.abort());
-  await page.goto(`/gallery.html?t=50-${'a'.repeat(32)}`);
+  await page.goto(`http://localhost:4174/gallery.html?t=50-${'a'.repeat(32)}`);
   const code = page.getByLabel('Four-digit code');
   await code.fill('1111');
   await expect(page.getByText('That code isn’t right')).toBeVisible();
   await code.fill('2901');
   await expect(page.getByRole('heading', { name: 'Zain & Aaliyah' })).toBeVisible();
+  await expect(page.getByText('keep your own backup')).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Terms and conditions' })).toHaveAttribute('href', 'https://eyeconmoments.co.uk/terms');
+  await expect(page.getByRole('link', { name: 'Leave a review' })).toHaveAttribute('href', /g\.page\/r\/.*\/review$/);
+  await expect(page.getByText('20 days left')).toBeVisible();
+  await page.getByRole('button', { name: 'Request your memory stick' }).click();
+  await page.getByLabel(/postal address/).fill('Zain Ali\n1 Test Road\nBlackburn BB1 1AA');
+  await page.getByRole('button', { name: 'Send my request' }).click();
+  await expect(page.getByText('We have your request')).toBeVisible();
   await page.getByRole('button', { name: 'View Photo 1' }).click();
   const viewer = page.getByRole('dialog');
   await expect(viewer).toHaveAttribute('aria-label', 'Photo 1');

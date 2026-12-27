@@ -7,6 +7,7 @@ import './gallery.css';
 const TOKEN = (/^\/gallery\/([\w-]+)\/?$/.exec(window.location.pathname) || [])[1]
   || new URLSearchParams(window.location.search).get('t') || '';
 const SAVED_CODE = `eyecon_gallery_${TOKEN.slice(-12)}`;
+const REVIEW = 'https://g.page/r/CStaxvrfL1GAEBM/review'; // Google reviews, as linked from the website's aftercare page
 const SITE = 'https://eyeconmoments.co.uk';
 const FROM_GALLERY = '?utm_source=client-gallery';
 const IS_IOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
@@ -16,12 +17,15 @@ const storage = {
   set: v => { try { v ? localStorage.setItem(SAVED_CODE, v) : localStorage.removeItem(SAVED_CODE); } catch {} },
 };
 
-const openGallery = async (code) => {
-  const res = await fetch('/.netlify/functions/client-gallery', {
+const ask = async (request) => {
+  const res = await fetch('/gallery-api', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ action: 'open', token: TOKEN, code }),
+    body: JSON.stringify({ token: TOKEN, ...request }),
   });
-  const data = await res.json().catch(() => ({}));
+  return { res, data: await res.json().catch(() => ({})) };
+};
+const openGallery = async (code) => {
+  const { res, data } = await ask({ action: 'open', code });
   return res.ok && data.sections ? { data } : { error: data.error || 'unavailable' };
 };
 
@@ -59,11 +63,11 @@ function Stage({ children }) {
   return (
     <header className="stage">
       <picture>
-        <source media="(max-aspect-ratio: 4/5)" srcSet="/gallery-art/tall.webp" />
-        <img className="art" src="/gallery-art/wide.webp" alt="" />
+        <source media="(max-aspect-ratio: 4/5)" srcSet="/gallery-files/tall.webp" />
+        <img className="art" src="/gallery-files/wide.webp" alt="" />
       </picture>
       <a className="brand" href={SITE + '/' + FROM_GALLERY} target="_blank" rel="noopener noreferrer">
-        <img src="/logo.png" alt="" /> Eyecon Moments
+        <img src="/gallery-files/logo.png" alt="" /> Eyecon Moments
       </a>
       {children}
     </header>
@@ -85,7 +89,7 @@ function Lock({ onOpen, firstError }) {
     setBusy(true); setError('');
     const result = await openGallery(value).catch(() => ({ error: 'unavailable' }));
     setBusy(false);
-    if (result.data) { storage.set(value); onOpen(result.data); return; }
+    if (result.data) { storage.set(value); onOpen(result.data, value); return; }
     setError(result.error); setCode('');
     setTimeout(() => input.current?.focus(), 0);
   };
@@ -266,7 +270,44 @@ function Section({ section, id, all, onView }) {
   );
 }
 
-function Gallery({ data }) {
+// Sends the postal address straight to the team's job list; no email app involved.
+function MemoryStick({ code, asked, daysLeft }) {
+  const [step, setStep] = useState(asked ? 'sent' : 'start'); // start, form, sending, sent, closed
+  const [address, setAddress] = useState('');
+  const [error, setError] = useState('');
+  const send = async e => {
+    e.preventDefault();
+    if (address.trim().length < 10) { setError('Please enter your full postal address, including the postcode.'); return; }
+    setStep('sending'); setError('');
+    const { res, data } = await ask({ action: 'stick', code, address }).catch(() => ({ res: {}, data: {} }));
+    if (res.ok && data.ok) { setStep('sent'); return; }
+    if (data.error === 'stick_closed') { setStep('closed'); return; }
+    setStep('form');
+    setError(data.error === 'address' ? 'Please enter your full postal address, including the postcode.' : 'We couldn’t send your request. Please check your connection and try again.');
+  };
+  if (step === 'closed' || (daysLeft === 0 && step === 'start')) return null;
+  return (
+    <section className="stick" aria-labelledby="stick-title">
+      <h2 id="stick-title">Your memory stick</h2>
+      {step === 'sent' && <p role="status">Thank you. We have your request and your postal address.</p>}
+      {step === 'start' && <>
+        <p>Happy with everything? Ask us to post your memory stick to you.</p>
+        <button className="btn solid" onClick={() => setStep('form')}>Request your memory stick</button>
+        {daysLeft > 0 && <p className="left"><b>{daysLeft} {daysLeft === 1 ? 'day' : 'days'} left</b> to request it</p>}
+      </>}
+      {(step === 'form' || step === 'sending') && (
+        <form onSubmit={send} noValidate>
+          <label htmlFor="stick-address">Name and postal address, including postcode</label>
+          <textarea id="stick-address" rows={5} maxLength={400} autoFocus autoComplete="street-address" value={address} onChange={e => setAddress(e.target.value)} aria-describedby="stick-note" />
+          <p className="note" id="stick-note" role="alert">{error}</p>
+          <button className="btn solid" disabled={step === 'sending'}>{step === 'sending' ? 'Sending…' : 'Send my request'}</button>
+        </form>
+      )}
+    </section>
+  );
+}
+
+function Gallery({ data, code }) {
   const [viewing, setViewing] = useState(null);
   const [current, setCurrent] = useState('part-0');
   const all = useDownloadAll();
@@ -290,15 +331,21 @@ function Gallery({ data }) {
       </Stage>
       <main id="files">
         {sections.length > 1 && <div className="bar"><nav aria-label="Parts of your gallery">{sections.map((s, i) => <a key={i} href={`#part-${i}`} aria-current={current === `part-${i}` ? 'true' : undefined}>{s.title}</a>)}</nav></div>}
+        {sections.length > 0 && <p className="keep"><b>This is not a permanent gallery and it may be deleted soon.</b> We keep it up for at least 2 months, but can’t promise any longer. Please download your files now and keep your own backup.</p>}
         {sections.length === 0 && <p className="empty">Your files are still being added. Please come back to this link soon.</p>}
         {sections.map((s, i) => <Section key={i} id={`part-${i}`} section={s} all={all} onView={f => setViewing(viewable.indexOf(f))} />)}
+        {sections.length > 0 && <MemoryStick code={code} asked={data.stickAsked} daysLeft={data.stickDaysLeft} />}
       </main>
       <footer>
         <p>Thank you for letting us be part of your day.</p>
         <div>
+          <a className="btn" href={REVIEW} target="_blank" rel="noopener noreferrer">Leave a review</a>
           <a className="btn" href={`${SITE}/${FROM_GALLERY}#portfolio`} target="_blank" rel="noopener noreferrer">See more of our work</a>
-          <a className="btn" href={`${SITE}/quote${FROM_GALLERY}`} target="_blank" rel="noopener noreferrer">Get a quote</a>
           <a className="btn" href="https://www.instagram.com/eyeconmoments/" target="_blank" rel="noopener noreferrer">Instagram</a>
+        </div>
+        <div className="terms">
+          <p>By using our services you accept our terms and conditions.</p>
+          <a className="btn solid" href={`${SITE}/terms`} target="_blank" rel="noopener noreferrer">Terms and conditions</a>
         </div>
       </footer>
       </div>
@@ -309,18 +356,19 @@ function Gallery({ data }) {
 
 function App() {
   const [data, setData] = useState(null);
+  const [code, setCode] = useState('');
   const [state, setState] = useState(TOKEN ? (storage.get() ? 'returning' : 'lock') : 'not_found');
   useEffect(() => {
     if (state !== 'returning') return;
     openGallery(storage.get()).catch(() => ({ error: 'unavailable' })).then(r => {
-      if (r.data) { setData(r.data); return; }
+      if (r.data) { setCode(storage.get()); setData(r.data); return; }
       if (r.error === 'wrong_code') storage.set('');
       setState(r.error === 'wrong_code' ? 'lock' : r.error);
     });
   }, []);
-  if (data) return <Gallery data={data} />;
+  if (data) return <Gallery data={data} code={code} />;
   if (state === 'returning') return <Stage><main className="welcome lock"><h1>Opening your gallery</h1></main></Stage>;
-  return <Lock onOpen={setData} firstError={state === 'lock' ? '' : state} />;
+  return <Lock onOpen={(d, c) => { setCode(c); setData(d); }} firstError={state === 'lock' ? '' : state} />;
 }
 
 createRoot(document.getElementById('gallery')).render(<App />);

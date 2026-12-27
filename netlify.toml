@@ -27,25 +27,12 @@
   [headers.values]
     Cache-Control = "public, max-age=31536000, immutable"
 
-# Client galleries: private links, kept out of search engines
-[[headers]]
-  for = "/gallery/*"
-  [headers.values]
-    Cache-Control = "no-cache"
-    X-Robots-Tag = "noindex, nofollow"
-    Referrer-Policy = "no-referrer"
-
-# On the gallery address only /gallery/... is for clients; its front page is the main website
-[[redirects]]
-  from = "https://gallery.eyeconmoments.co.uk/"
-  to = "https://eyeconmoments.co.uk/"
-  status = 302
-  force = true
-
+# Customer galleries live on the main website (see vite.gallery.config.js), never on this app
 [[redirects]]
   from = "/gallery/*"
-  to = "/gallery.html"
-  status = 200
+  to = "https://eyeconmoments.co.uk/gallery/:splat"
+  status = 302
+  force = true
 
 [[redirects]]
   from = "/client/*"
