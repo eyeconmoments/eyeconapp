@@ -380,10 +380,20 @@ test('job card separates the customer link from the Drive folder, and emails onl
     await expect(email).toContainText(words);
     await expect(email).toContainText(GALLERY.url);
     await expect(email).toContainText('Your code: 2901');
-    await expect(email).toContainText('within the first 30 days');
+    await expect(email).toContainText('backed up your files yourself');
     await expect(email).toContainText('at least 2 months');
     await expect(email).not.toContainText('drive.google');
+    if (button === 'Video email') await expect(email).toContainText('docs.google.com/forms');
+    else await expect(email).not.toContainText(/amendment|docs\.google/i);
   }
+  // Rupon picks the address from Gmail's own list, so an empty one must not block the button
+  await page.getByPlaceholder('client@example.com').fill('');
+  await page.evaluate(() => { window.open = url => { window.__opened = url; }; });
+  await page.getByRole('button', { name: /Open in Gmail/ }).click();
+  const gmail = new URL(await page.evaluate(() => window.__opened));
+  expect(gmail.host).toBe('mail.google.com');
+  expect(gmail.searchParams.get('to')).toBe('');
+  expect(gmail.searchParams.get('body')).toContain('Your code: 2901');
   expect(errors, `Page errors:\n${errors.join('\n')}`).toHaveLength(0);
 });
 

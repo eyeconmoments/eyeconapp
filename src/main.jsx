@@ -17863,9 +17863,12 @@ The Eyecon Moments Team
             isVideo
               ? 'We would advise you to download the video to watch it in full quality. If it was uploaded recently it may not play in the gallery straight away, but you can still download it.'
               : 'We would advise you to download the photos to keep them in full quality.',
-            `Please let us know what you think of our work. Amendments can be made if you so wish. Write them out clearly${isVideo ? ' with timestamps' : ', with the photo names,'} using the form below. This should be completed no later than 30 days after this email, after which the files will be automatically deleted from our hard drive.`,
-            AMENDMENTS_URL,
-            'IMPORTANT: YOUR MEMORY STICK\nYou can only ask for your memory stick within the first 30 days after this email. When you are happy with everything, press "Request your memory stick" at the bottom of your gallery and enter your postal address. If we have not heard from you after 30 days, we will assume you are happy to keep your files on your phone or computer, and it will be up to you to download them.',
+            // Only videos can be amended: the photos email has no changes form
+            ...(isVideo ? [
+              'Please let us know what you think of our work. Amendments can be made if you so wish. Write them out clearly with timestamps using the form below. This should be completed no later than 30 days after this email, after which the files will be automatically deleted from our hard drive.',
+              AMENDMENTS_URL,
+            ] : ['Please let us know what you think of our work.']),
+            'IMPORTANT: YOUR MEMORY STICK\nIf you would like a memory stick, you must ask for it within 30 days of this email. Press "Request your memory stick" at the bottom of your gallery and enter your postal address. If you do not ask within the first 30 days, we will take it that you do not need one and that you have saved and backed up your files yourself.',
             'IMPORTANT: DOWNLOAD YOUR FILES\nYour gallery will not be online forever. We will keep it up for at least 2 months, but we cannot promise how long it will stay after that. Please download everything now and keep your own backup.',
             'Kind regards,\nEyecon Moments',
           ].join('\n\n');
@@ -17888,7 +17891,7 @@ The Eyecon Moments Team
                       onChange={e => setGalleryEmailModal(p => ({ ...p, email: e.target.value }))}
                       placeholder="client@example.com" autoFocus
                       className={`w-full px-3 py-2 rounded-lg border text-sm ${darkMode ? 'bg-gray-700 border-gray-600 text-white' : 'bg-white border-gray-300'}`} />
-                    {!galleryEmailModal.email && <p className="text-xs text-amber-500 mt-1">⚠ No email found in CRM — please enter manually</p>}
+                    {!galleryEmailModal.email && <p className="text-xs text-amber-500 mt-1">No email saved for this client. You can leave this empty and choose it in Gmail.</p>}
                   </div>
                   <div>
                     <label className={`block text-xs font-semibold mb-1 ${darkMode ? 'text-gray-300' : 'text-gray-600'}`}>Customer gallery link{code ? ` · code ${code}` : ''}</label>
@@ -17906,18 +17909,18 @@ The Eyecon Moments Team
                 <div className="flex gap-3 mt-5">
                   <button onClick={() => setGalleryEmailModal(null)} className={`flex-1 py-2.5 rounded-lg text-sm font-medium ${darkMode ? 'bg-gray-700 text-gray-300' : 'bg-gray-100 text-gray-700'}`}>Cancel</button>
                   <button
-                    disabled={!galleryEmailModal.email || !link}
+                    disabled={!link}
                     onClick={() => {
                       const subject = encodeURIComponent(isVideo ? 'Your Video Is Ready | Eyecon Moments' : 'Your Photos Are Ready | Eyecon Moments');
                       const body = encodeURIComponent(emailBody);
                       openMail(`mailto:${encodeURIComponent(galleryEmailModal.email)}?subject=${subject}&body=${body}`);
-                      logActivity('Gallery email sent', gemJob?.jobName || '', `${isVideo ? 'Video' : 'Photos'} · ${galleryEmailModal.email}`);
+                      logActivity('Gallery email sent', gemJob?.jobName || '', `${isVideo ? 'Video' : 'Photos'} · ${galleryEmailModal.email || 'address chosen in Gmail'}`);
                       const _gSentAt = new Date().toISOString();
                       db.from('jobs').update({ gallery_sent_at: _gSentAt }).eq('id', galleryEmailModal.jobId).then(() => {}); // only runs once .then is called
                       setEditingJobs(prev => prev.map(j => j.id === galleryEmailModal.jobId ? { ...j, gallerySentAt: new Date(_gSentAt) } : j));
                       setGalleryEmailModal(null);
                     }}
-                    className={`flex-1 py-2.5 rounded-lg text-sm font-semibold text-white transition-opacity ${(!galleryEmailModal.email || !link) ? 'opacity-40 cursor-not-allowed' : ''}`}
+                    className={`flex-1 py-2.5 rounded-lg text-sm font-semibold text-white transition-opacity ${!link ? 'opacity-40 cursor-not-allowed' : ''}`}
                     style={{background:'var(--gold)'}}>
                     Open in Gmail ✉
                   </button>
