@@ -218,11 +218,11 @@ class AutoClicker:
             self.log(f"   (  {line})")
         self.button = None
         raise ColourAbort(
-            "Can't find the Lumetri Auto button. "
-            "Make sure the Lumetri Color panel is open, docked or floating (not minimised), "
-            "with Basic Correction expanded and the Auto button visible. "
-            "If Premiere is on a second monitor with different Windows scaling, "
-            "try pressing 'Calibrate Auto button' first, then Start again."
+            "Can't find the Lumetri Auto button.\n\n"
+            "Quick fix: press 'Calibrate Auto button' (in the toolbar above the log), "
+            "then triple-click the Auto button in Premiere — the tool will remember its exact position.\n\n"
+            "Also check: Lumetri Color panel is open (not minimised), Basic Correction is expanded, "
+            "and the Auto button is visible on screen."
         )
 
     def _belongs_to_premiere(self, x, y) -> bool:
