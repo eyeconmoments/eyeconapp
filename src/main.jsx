@@ -1812,6 +1812,7 @@ function EyeconMoments() {
   const [qcLoading, setQcLoading] = useState(false);
   const [qcClipEdits, setQcClipEdits] = useState({});
   const [qcToken, setQcToken] = useState(() => { try { return sessionStorage.getItem('eyecon_qc_token') || ''; } catch(_) { return ''; } });
+  const [staffToken, setStaffToken] = useState(() => { try { return sessionStorage.getItem('eyecon_staff_token') || ''; } catch(_) { return ''; } });
   const [qcPendingPairs, setQcPendingPairs] = useState([]);
   const [qcError, setQcError] = useState('');
   const [showRecentPaid, setShowRecentPaid] = useState(false);
@@ -2331,17 +2332,18 @@ function EyeconMoments() {
     if (!studentRegEmail.trim() || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(studentRegEmail.trim())) { setStudentRegError('Please enter a valid email address.'); return; }
     if (!/^\d{4}$/.test(studentRegPin)) { setStudentRegError('PIN must be exactly 4 digits.'); return; }
     if (studentRegPin !== studentRegPinConfirm) { setStudentRegError('PINs do not match.'); return; }
-    const username = studentRegName.trim().split(' ')[0] + '_' + Date.now().toString().slice(-4);
-    const newEmp = {
-      name: studentRegName.trim(), username, password: '', pin: studentRegPin,
-      role: 'student', hourly_rate: 0, phone: '', emergency_contact: '',
-      emergency_phone: '', address: '', can_be_assigned: false,
-      email: studentRegEmail.trim().toLowerCase()
-    };
-    const { data, error } = await db.from('employees').insert([newEmp]).select();
-    if (error) { setStudentRegError('Could not create account: ' + error.message); return; }
-    if (data?.[0]) {
-      const student = rowToEmployee(data[0]);
+    let student;
+    try {
+      const res = await fetch('/.netlify/functions/staff-login?action=add-student', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: studentRegName.trim(), email: studentRegEmail.trim().toLowerCase(), pin: studentRegPin }),
+      });
+      const json = await res.json();
+      if (!res.ok) { setStudentRegError(json?.error || 'Could not create account.'); return; }
+      student = json.employee;
+    } catch (e) { setStudentRegError('Network error — please try again.'); return; }
+    if (student) {
       setEmployees(prev => [...prev, student]);
       setCurrentUser(student);
       try { sessionStorage.setItem('eyecon_saved_user', String(student.id)); } catch(_) {}
@@ -2357,7 +2359,18 @@ function EyeconMoments() {
       setLoginUsername(''); setLoginPin('');
       return;
     }
-    const employee = employees.find(e =>
+
+    // Determine whether this looks like a student name login (for the server call)
+    const isStudentName = employees.some(e =>
+      e.role === 'student' &&
+      e.name.toLowerCase() === loginUsername.trim().toLowerCase()
+    );
+    const loginAction = isStudentName ? 'login-by-name' : 'login';
+    const loginField = isStudentName ? 'name' : 'username';
+
+    // Run server-side and client-side checks in parallel.
+    // Client-side is kept as a fallback so a server issue can't lock anyone out.
+    const clientEmployee = employees.find(e =>
       e.username.toLowerCase() === loginUsername.toLowerCase() &&
       e.pin === loginPin
     ) || employees.find(e =>
@@ -2365,12 +2378,50 @@ function EyeconMoments() {
       e.name.toLowerCase() === loginUsername.trim().toLowerCase() &&
       e.pin === loginPin
     );
+
+    let serverResult = null;
+    try {
+      const res = await fetch(`/.netlify/functions/staff-login?action=${loginAction}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ [loginField]: loginUsername.trim(), pin: loginPin }),
+      });
+      const json = await res.json();
+      if (res.ok && json.employee) serverResult = json;
+    } catch (_) { /* server unavailable — fall back to client-side */ }
+
+    let employee, sessionToken = null;
+    if (serverResult) {
+      // Server verified the PIN — use it and store session token
+      employee = serverResult.employee;
+      sessionToken = serverResult.sessionToken;
+    } else if (clientEmployee) {
+      // Server failed but client check passed — fall back gracefully
+      employee = clientEmployee;
+    } else {
+      alert('Invalid credentials');
+      return;
+    }
+
     if (employee) {
       const isSam = employee.username?.toLowerCase() === 'sam';
       let resolvedUser = isSam ? { ...employee, role: 'admin' } : employee;
       if (isSam && employee.role !== 'admin') {
-        await db.from('employees').update({ role: 'admin' }).eq('id', employee.id);
+        // Only attempt DB update if we have server verification (service role key)
+        if (sessionToken) {
+          fetch('/.netlify/functions/staff-login?action=update-role', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${sessionToken}` },
+            body: JSON.stringify({ employeeId: employee.id, role: 'admin' }),
+          }).catch(() => {});
+        } else {
+          await db.from('employees').update({ role: 'admin' }).eq('id', employee.id);
+        }
         setEmployees(prev => prev.map(e => e.id === employee.id ? { ...e, role: 'admin' } : e));
+      }
+      if (sessionToken) {
+        setStaffToken(sessionToken);
+        try { sessionStorage.setItem('eyecon_staff_token', sessionToken); } catch(_) {}
       }
       setCurrentUser(resolvedUser);
       if (resolvedUser.role === 'student') {
@@ -3781,24 +3832,42 @@ function EyeconMoments() {
   const addEmployee = async () => {
     const f = newEmployeeForm;
     if (!f.name || !f.username || !f.password || !f.pin) { alert('Name, username, password and PIN are required.'); return; }
-    const newEmp = {
-      name: f.name, username: f.username, password: f.password, pin: f.pin,
-      role: f.role, hourly_rate: parseFloat(f.hourlyRate) || 15,
-      phone: f.phone, emergency_contact: f.emergencyContact,
-      emergency_phone: f.emergencyPhone, address: f.address,
-      can_be_assigned: f.canBeAssigned
-    };
-    const { data, error } = await db.from('employees').insert([newEmp]).select();
-    if (error) { alert('Error adding employee: ' + error.message); return; }
-    if (data) setEmployees(prev => [...prev, rowToEmployee(data[0])]);
+    if (!staffToken) { alert('Session expired — please log out and back in.'); return; }
+    try {
+      const res = await fetch('/.netlify/functions/staff-login?action=add-employee', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${staffToken}` },
+        body: JSON.stringify({
+          name: f.name, username: f.username, password: f.password, pin: f.pin,
+          role: f.role, hourlyRate: parseFloat(f.hourlyRate) || 15,
+          phone: f.phone, emergencyContact: f.emergencyContact,
+          emergencyPhone: f.emergencyPhone, address: f.address,
+          canBeAssigned: f.canBeAssigned,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) { alert('Error adding employee: ' + (json?.error || res.status)); return; }
+      if (json.employee) setEmployees(prev => [...prev, json.employee]);
+    } catch (e) { alert('Network error adding employee: ' + e.message); return; }
     setShowAddEmployeeModal(false);
     setNewEmployeeForm({ name: '', username: '', password: '', pin: '', role: 'employee', hourlyRate: 15, phone: '', emergencyContact: '', emergencyPhone: '', address: '', canBeAssigned: true });
   };
 
   const deleteEmployee = async (employeeId) => {
     if (!window.confirm('Are you sure you want to delete this employee? This cannot be undone.')) return;
-    const { error } = await db.from('employees').delete().eq('id', employeeId);
-    if (error) { alert('Error deleting employee: ' + error.message); return; }
+    if (staffToken) {
+      try {
+        const res = await fetch('/.netlify/functions/staff-login?action=delete-employee', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${staffToken}` },
+          body: JSON.stringify({ employeeId }),
+        });
+        if (!res.ok) { const j = await res.json(); alert('Error deleting employee: ' + (j?.error || res.status)); return; }
+      } catch (e) { alert('Network error: ' + e.message); return; }
+    } else {
+      const { error } = await db.from('employees').delete().eq('id', employeeId);
+      if (error) { alert('Error deleting employee: ' + error.message); return; }
+    }
     setEmployees(prev => prev.filter(e => e.id !== employeeId));
   };
 
@@ -4244,7 +4313,15 @@ function EyeconMoments() {
   const updateEmployeeDetails = async (employeeId, field, value) => {
     const fieldMap = { hourlyRate: 'hourly_rate', emergencyContact: 'emergency_contact', emergencyPhone: 'emergency_phone', canBeAssigned: 'can_be_assigned' };
     const dbField = fieldMap[field] || field;
-    await db.from('employees').update({ [dbField]: value }).eq('id', employeeId);
+    if (field === 'hourlyRate' && staffToken) {
+      await fetch('/.netlify/functions/staff-login?action=update-pay-rate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${staffToken}` },
+        body: JSON.stringify({ employeeId, hourlyRate: value }),
+      });
+    } else {
+      await db.from('employees').update({ [dbField]: value }).eq('id', employeeId);
+    }
     setEmployees(prev => prev.map(emp => emp.id === employeeId ? { ...emp, [field]: value } : emp));
   };
 
@@ -21026,7 +21103,15 @@ Eyecon Moments
                       <div className="flex gap-1 mt-1">
                         {['employee','manager','admin'].map(r => (
                           <button key={r} onClick={async () => {
-                            await db.from('employees').update({ role: r }).eq('id', employee.id);
+                            if (staffToken) {
+                              await fetch('/.netlify/functions/staff-login?action=update-role', {
+                                method: 'POST',
+                                headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${staffToken}` },
+                                body: JSON.stringify({ employeeId: employee.id, role: r }),
+                              });
+                            } else {
+                              await db.from('employees').update({ role: r }).eq('id', employee.id);
+                            }
                             setEmployees(prev => prev.map(emp => emp.id === employee.id ? { ...emp, role: r } : emp));
                           }} className={`text-xs px-2 py-1 rounded font-medium border ${employee.role === r ? 'bg-blue-500 text-white border-blue-500' : darkMode ? 'bg-gray-700 text-gray-300 border-gray-600' : 'bg-white text-gray-600 border-gray-300'}`}>
                             {r === 'admin' ? 'Admin' : r === 'manager' ? 'Mgr' : 'Emp'}
