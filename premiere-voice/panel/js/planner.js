@@ -182,7 +182,11 @@
     if (statusCode !== 200) {
       var why = (reply.error && reply.error.message) || '';
       if (/api key/i.test(why) || statusCode === 401 || statusCode === 403) { throw new Error('Gemini did not accept the key. Check it in the panel.'); }
-      if (statusCode === 429) { throw new Error('Gemini says the limit is used up for now. Try again in a minute.'); }
+      if (statusCode === 429) {
+        var today = /PerDay/i.test(text), full = new Error(today ? 'Google\'s free limit for today is used up. It starts again at 8 in the morning.' : 'Gemini says the limit is used up for now. Try again in a minute.');
+        full.limit = today ? 'day' : 'minute';
+        throw full;
+      }
       throw new Error('Gemini had a problem (' + statusCode + '). Try again.');
     }
     var parts = (((reply.candidates || [])[0] || {}).content || {}).parts || [];
@@ -228,7 +232,7 @@
     });
   }
 
-  var api = { STEPS: STEPS, firstAnswer: firstAnswer, request: request, answerIn: answerIn, parse: parse, toCalls: toCalls };
+  var api = { STEPS: STEPS, MODELS: MODELS, firstAnswer: firstAnswer, request: request, answerIn: answerIn, parse: parse, toCalls: toCalls };
   if (typeof module !== 'undefined' && module.exports) { module.exports = api; }
   root.VoicePlanner = api;
 }(typeof window !== 'undefined' ? window : globalThis));

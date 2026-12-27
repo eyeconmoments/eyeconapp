@@ -65,7 +65,8 @@ function premiere(opts = {}) {
     const find = () => data[t].clips.find((x) => x === c) || c;
     return {
       get inPoint() { return time(find().inn); }, getSpeed: () => 1, components: Object.assign([], { numItems: 0 }),
-      get start() { return time(find().start); }, get end() { return time(find().end); }, projectItem: media(c.node), name: c.node, disabled: false,
+      get disabled() { return !!find().off; }, set disabled(off) { save(); find().off = off; },
+      get start() { return time(find().start); }, get end() { return time(find().end); }, projectItem: media(c.node), name: c.node,
       isSelected: () => false, setSelected() {},
       remove() { if (data[t].clips.includes(c)) { save(); data[t].clips.splice(data[t].clips.indexOf(c), 1); } },
       move(by) {
@@ -87,7 +88,7 @@ function premiere(opts = {}) {
       const c = data[t].clips.find((x) => x.start < state.head && state.head < x.end);
       if (!c) { return; }
       save();
-      data[t].clips.splice(data[t].clips.indexOf(c) + 1, 0, { node: c.node, start: state.head, end: c.end, inn: c.inn + state.head - c.start });
+      data[t].clips.splice(data[t].clips.indexOf(c) + 1, 0, { node: c.node, start: state.head, end: c.end, inn: c.inn + state.head - c.start, off: c.off });
       c.end = state.head;
     }
   });
@@ -122,7 +123,8 @@ function premiere(opts = {}) {
   function File(p) { this.fsName = p; }
   const ctx = vm.createContext({ Time, File, app: { enableQE() {}, path: opts.programs, project }, qe });
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../panel/jsx/voice.jsx'), 'utf8'), ctx);
-  return { ctx, state, muted, marks, labels, footage, clips: (t) => data[t].clips.map((c) => [c.node, c.start, c.end, c.inn]) };
+  return { ctx, state, muted, marks, labels, footage, clips: (t) => data[t].clips.map((c) => [c.node, c.start, c.end, c.inn]), off: (t) => data[t].clips.map((c) => !!c.off),
+    drop: (t, node) => { data[t].clips = data[t].clips.filter((c) => c.node !== node || !c.off); } };
 }
 
 /* The panel, with its buttons. google(parts) answers. */
@@ -133,7 +135,7 @@ function panel(opts = {}) {
   fs.writeFileSync(path.join(presets, 'Waveform Audio 48kHz 16-bit.epr'), '');
   const p = premiere({ ...opts, programs });
   const elements = {}, stored = { where: opts.where || 'marked', grade: String(opts.grade || 1), style: opts.style || 'tiktok' }, asked = [];
-  const element = (id) => (elements[id] = elements[id] || { id, value: '', style: {}, kids: [], appendChild(k) { this.kids.push(k); }, setAttribute() {}, on: {}, addEventListener(e, f) { this.on[e] = f; } });
+  const element = (id) => (elements[id] = elements[id] || { id, value: '', style: {}, kids: [], set textContent(x) { this.text = x; this.kids = []; }, get textContent() { return this.text; }, appendChild(k) { this.kids.push(k); }, setAttribute() {}, on: {}, addEventListener(e, f) { this.on[e] = f; } });
   const nodeRequire = (name) => {
     if (name === 'fs') { return { ...fs, readFileSync: (f, e) => { if (/gemini-key/.test(f)) { if (opts.google) { return 'k'; } throw new Error('none'); } return fs.readFileSync(f, e); } }; }
     if (name === 'https') {
@@ -141,6 +143,11 @@ function panel(opts = {}) {
         const parts = JSON.parse(body).contents[0].parts;
         asked.push(parts);
         if (/script/.test(JSON.parse(body).systemInstruction.parts[0].text) && !opts.script) { throw new Error('script asked for'); }
+        if ((opts.full || []).some((m) => o.path.includes(m))) {
+          const no = JSON.stringify({ error: { message: 'Quota exceeded', details: [{ quotaId: 'GenerateRequestsPerDayPerProjectPerModel-FreeTier' }] } });
+          setTimeout(() => done({ statusCode: 429, setEncoding() {}, on: (e, f) => f(e === 'data' ? no : undefined) }), 5);
+          return;
+        }
         const text = JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify(opts.google(parts)) }] } }] });
         setTimeout(() => done({ statusCode: 200, setEncoding() {}, on: (e, f) => f(e === 'data' ? text : undefined) }), 5);
       } }) };
@@ -204,27 +211,6 @@ for (const linked of [false, true]) {
   });
 }
 
-/* Cameras first, then pauses: no frame or two of either camera may be left where the two meet. */
-for (const grade of [1, 2, 3]) {
-  test('no slivers of the other camera are left, grade ' + grade, async () => {
-    const p = panel({ grade });
-    assert.match(await p.click('cameras'), /^Switched cameras: [3-9] shots/);
-    assert.match(await p.click('pauses'), /^Cut \d pauses/);
-    const first = (t) => p.clips(t).filter((c) => /^(ora|red)$/.test(c[0]));
-    const low = first(0), high = first(1), end = low[low.length - 1][2];
-    low.forEach((c, i) => { if (i) { assert.strictEqual(c[1], low[i - 1][2]); } });
-    assert.deepStrictEqual(low, first(2));
-    let at = low[0][1];
-    high.concat([[, end, end]]).forEach((c) => {
-      assert.ok(c[1] === at || c[1] - at > 6 * FRAME, 'a flash of the first camera: ' + (c[1] - at) / FRAME);
-      assert.ok(c[1] === c[2] || c[2] - c[1] > 6 * FRAME, 'a sliver of the second camera: ' + (c[2] - c[1]) / FRAME);
-      at = c[2];
-    });
-    const words = [[0.5, 3], [4, 6.5], [6.9, 9], [10.2, 13], [13.1, 14], [15, 19.5]];
-    words.forEach(([a, b]) => assert.ok(low.some((c) => { const s = (c[3] - frames(7)) / SECOND; return s <= a && s + (c[2] - c[1]) / SECOND >= b - 0.02; }), 'a word was clipped'));
-  });
-}
-
 test('a shot that ends just inside the words loses its last frames, one with nothing under it does not', async () => {
   for (const under of [true, false]) {
     const p = panel({ grade: 1, sliver: under ? 1 : 0 });
@@ -254,6 +240,8 @@ test('the whole video: both are cut and neither slides into the other', async ()
   assert.strictEqual(p.state.exported[0][2], 0);
 });
 
+const shownOn = (p) => { const off = p.off(1); return p.clips(1).filter((c, i) => c[0] === 'red' && !off[i]); };
+
 test('the camera changes at every sentence, also once the pauses are gone', async () => {
   // "and then" carries on the sentence; everything else is new.
   const google = (parts) => ({ parts: parts.filter((x) => x.text).map((x) => { const n = Number(/\d+/.exec(x.text)[0]); return { number: n, words: 'words', new_sentence: n !== 3 }; }) });
@@ -261,14 +249,14 @@ test('the camera changes at every sentence, also once the pauses are gone', asyn
     const p = panel({ google });
     if (cutFirst) { await p.click('pauses'); }
     const low = p.clips(0), music = p.clips(3);
-    assert.match(await p.click('cameras'), /^Switched cameras: 4 shots\. The old/);
+    assert.match(await p.click('cameras'), cutFirst ? /^Switched cameras: 5 shots\. The old/ : /^Switched cameras: 4 shots\. The old/);   // the pause inside the second sentence is a cut now
     assert.deepStrictEqual([p.clips(0), p.clips(3)], [low, music]);
     assert.strictEqual(p.asked[0].filter((x) => x.inlineData).length, 5);
-    const shown = p.clips(1).filter((c) => c[0] === 'red');
+    const shown = shownOn(p);
     const from = shown.map((c) => (c[3] - frames(3)) / SECOND);
     near(from[0], cutFirst ? 0.46 : 0, 0.1, 'the first shot');
-    assert.ok(from.some((f) => Math.abs(f - 10.2) < 0.1), 'the third sentence is on the second camera: ' + from);
-    assert.ok(!shown.some((c) => (c[3] - frames(3)) / SECOND > 3.6 && (c[3] - frames(3)) / SECOND < 10), 'the second sentence is on the first camera');
+    if (!cutFirst) { assert.ok(from.some((f) => Math.abs(f - 10.2) < 0.1), 'the third sentence is on the second camera: ' + from); }
+    assert.ok(cutFirst || !shown.some((c) => (c[3] - frames(3)) / SECOND > 3.6 && (c[3] - frames(3)) / SECOND < 10), 'the second sentence is on the first camera');
     shown.forEach((c) => assert.strictEqual((c[1] - c[3]) - (low.find((l) => l[1] <= c[1] && c[1] < l[2])[1] - low.find((l) => l[1] <= c[1] && c[1] < l[2])[3]), frames(7) - frames(3), 'out of sync'));
   }
 });
@@ -278,13 +266,65 @@ test('without Google the longer pauses decide', async () => {
   assert.match(await p.click('cameras'), /shots\. There is no Gemini key/);
 });
 
+/* The camera on screen, moment by moment, as [upper camera?, from, to]; and every cut where something was taken out. */
+function screen(p) {
+  const top = p.clips(1), off = p.off(1), out = [];
+  top.forEach((c, i) => {
+    if (c[0] !== 'red') { return; }
+    const last = out[out.length - 1];
+    if (last && last[0] === !off[i] && last[2] === c[1]) { last[2] = c[2]; } else { out.push([!off[i], c[1], c[2]]); }
+  });
+  const low = p.clips(0).filter((c) => c[0] === 'ora');
+  return { shots: out, jumps: low.filter((c, i) => i && low[i - 1][3] + low[i - 1][2] - low[i - 1][1] !== c[3]).map((c) => c[1]) };
+}
+
+test('the cameras take turns at every cut, whichever button comes first, and again if pressed again', async () => {
+  const google = (parts) => ({ parts: parts.filter((x) => x.text).map((x) => ({ number: Number(/\d+/.exec(x.text)[0]), words: 'words', new_sentence: false })) });
+  for (const grade of [1, 2, 3]) {
+    for (const order of [['pauses', 'cameras'], ['cameras', 'pauses'], ['cameras', 'pauses', 'cameras'], ['pauses', 'cameras', 'cameras']]) {
+      const p = panel({ grade, google: order[0] === 'cameras' && order.length === 2 ? undefined : google });
+      const texts = [];
+      for (const id of order) { texts.push(await p.click(id)); }
+      const { shots, jumps } = screen(p), what = grade + ' ' + order;
+      assert.ok(jumps.length >= 3, what + ' ' + texts);
+      if (order.length === 3 && order[0] === 'cameras') { assert.match(texts[0], /only one sentence/); }
+      jumps.forEach((j) => assert.ok(shots.some((s) => s[1] === j), what + ': the same camera on both sides of a cut'));
+      shots.forEach((s, i) => {
+        assert.ok(s[2] - s[1] >= 6 * FRAME, what + ': a sliver');
+        if (i) { assert.ok(s[0] !== shots[i - 1][0] && s[1] === shots[i - 1][2]); }
+      });
+      assert.strictEqual(shots[0][0], true);
+      inTime(p);
+    }
+  }
+});
+function inTime(p) {
+  p.clips(1).filter((c) => c[0] === 'red').forEach((c) => { const l = p.clips(0).find((x) => x[1] <= c[1] && c[1] < x[2]); assert.strictEqual(c[1] - c[3] - (l[1] - l[3]), frames(7) - frames(3), 'out of sync'); });
+}
+
+test('undo switches the cameras back too, and gaps in the upper camera are explained', async () => {
+  const p = panel();
+  await p.click('cameras');
+  assert.ok(p.off(1).some(Boolean));
+  assert.strictEqual(await p.click('untalk'), 'Back to how it was');
+  assert.ok(!p.off(1).some(Boolean) && p.clips(1).length === 2);
+  await p.click('cameras');
+  p.drop(1, 'red');   // as an earlier version of the panel left it
+  assert.match(await p.click('cameras'), /use the copy called "\(before cuts\)"/);
+});
+
 /* The phrases of the video are in the order 1, 3, 2, (nothing from the script), 3 again. Line 4 is only in the unused part of the footage; line 5 nowhere. */
 const SCRIPT = 'One. Two.\nThree! Four.\nFive.';
+// First it writes down the sound of each part, then it compares only the words.
+const wrote = (parts) => (/^Part/.test(parts[0].text) ? { parts: parts.filter((x) => x.text).map((x) => ({ number: Number(/\d+/.exec(x.text)[0]), words: 'words ' + /\d+/.exec(x.text)[0] })) } : null);
+const partsOf = (parts) => [...parts[1].text.matchAll(/^(\d+): words/gm)].map((m) => Number(m[1]));
 const hears = (parts) => {
-  const numbers = parts.filter((x) => /^Part/.test(x.text)).map((x) => Number(/\d+/.exec(x.text)[0]));
+  if (wrote(parts)) { return wrote(parts); }
+  assert.ok(!parts.some((x) => x.inlineData), 'sound sent again');
+  const numbers = partsOf(parts);
   assert.match(parts[0].text, /^Script:\n1\. One\.\n2\. Two\.\n3\. Three!\n4\. Four\.\n5\. Five\.$/);
   const says = numbers.length === 5 ? [[1], [3], [2], [], [3]] : numbers.map((n) => (n >= numbers.length - 1 ? [4] : []));
-  return { parts: numbers.map((n, i) => ({ number: n, words: 'words ' + n, lines: says[i], wrong: n === 1 && numbers.length === 5 ? 'He said Tuesday, not Monday.' : '' })) };
+  return { parts: numbers.map((n, i) => ({ number: n, lines: says[i], wrong: n === 1 && numbers.length === 5 ? 'He said Tuesday, not Monday.' : '' })) };
 };
 // 7 s into the footage is where the video starts, so it ends at 27.
 const ORA = TALKING.map(([a, b]) => [a + 7, b + 7]).concat([[29, 31], [31.5, 33]]);
@@ -342,8 +382,66 @@ test('a script line that cannot be put back is only marked, and other videos mak
   assert.match(await p.click('check'), /in the wrong place.*I put everything back\. So I only marked what I found\.$/);
   assert.deepStrictEqual([0, 1, 2, 3].map(p.clips), before);
   assert.ok(p.marks.length > 2);
-  assert.match(await panel({ google: hears, where: 'whole', script: SCRIPT }).click('check'), /^Mark just the one video/);
   assert.match(await panel({ google: hears }).click('check'), /^Paste your script/);
+});
+
+// Two videos: 1 and 2 (the second before the first), then 6. Both scripts end with the same line, which Google takes for the first script's both times.
+const TWO = 'Video 1: Fines\nOne. Two.\nThree.\nCall us today.\n\nVideo 2\nFive. Six.\nCall us today!';
+const bothVideos = (parts) => {
+  if (wrote(parts)) { return wrote(parts); }
+  assert.match(parts[0].text, /^Script:\n1\. One\.\n2\. Two\.\n3\. Three\.\n4\. Call us today\.\n5\. Five\.\n6\. Six\.\n7\. Call us today!$/);
+  assert.match(parts[1].text, /^Said:\nVideo 1\n1: words 1\n[^V]*\nVideo 2\n6: words 6\n/);
+  const says = [[2], [1], [], [], [4], [6], [4], [], []];
+  return { parts: partsOf(parts).map((n) => ({ number: n, lines: says[n - 1] || [], wrong: n === 6 ? 'He said ten, not six.' : '' })) };
+};
+
+test('several videos against several scripts: all is found, marked and listed, and nothing moves', async () => {
+  const p = panel({ google: bothVideos, where: 'whole', script: TWO, footage: { ora: ORA } });
+  const before = [0, 1, 2, 3].map(p.clips);
+  const text = await p.click('check');
+  assert.match(text, /^Checked 2 videos\. 2 missing, 1 in the wrong place, 1 said differently\. Click one/);
+  assert.deepStrictEqual([0, 1, 2, 3].map(p.clips), before);
+  assert.strictEqual(p.state.sequences.length, 1);
+  const missing = p.marks.filter((m) => m.name === 'Script: missing');
+  assert.deepStrictEqual(missing.map((m) => m.comments.replace(/ \(.*/, '')), ['Three.', 'Five.']);   // and not "Call us today", which was said in both
+  assert.ok(missing[0].start > 100 && missing[0].start < 121 && missing[1].start >= 129.9, 'each at its own video');
+  assert.strictEqual(p.list().length, 4);
+  // The same videos again: the words are known already.
+  const sound = () => p.asked.filter((x) => x.some((y) => y.inlineData)).length, asked = sound();
+  await p.click('check');
+  assert.strictEqual(sound(), asked);
+});
+
+test('a missing line is pointed to in the footage of the video it belongs to', async () => {
+  const google = (parts) => {
+    if (wrote(parts)) { return wrote(parts); }
+    const numbers = partsOf(parts);
+    if (/Video 2/.test(parts[1].text)) { return bothVideos(parts); }
+    return { parts: numbers.map((n, i) => ({ number: n, lines: i === numbers.length - 1 ? [3] : [], wrong: '' })) };
+  };
+  const p = panel({ google, where: 'whole', script: TWO, footage: { ora: ORA } });
+  assert.match(await p.click('check'), /1 of the missing is in your footage\. To have lines put back, mark just that video/);
+  assert.match(p.marks.map((m) => m.comments).join('|'), /Three\. \(it is in (C:.*)?ora\.MOV at 0:\d\d\)/);
+});
+
+test('when the free limit for the day runs out it says so, and carries on with the other model while it can', async () => {
+  const full = (models) => panel({ google: bothVideos, where: 'whole', script: TWO, full: models });
+  assert.match(await full(['gemini-3.8-flash']).click('check'), /^Checked 2 videos/);
+  const p = full(['gemini-3.8-flash', 'gemini-3.5-flash-lite']);
+  assert.match(await p.click('check'), /^Google's free limit for today is used up/);
+  assert.strictEqual(p.marks.length, 0);
+});
+
+test('a long sound is read a piece at a time, at 16 kHz', () => {
+  const file = path.join(fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'wav-')), 'a.wav');
+  const whole = wav((t) => sample(t), 12);
+  fs.writeFileSync(file, whole);
+  const long = talk.readLongWav(fs, file, Buffer), short = talk.readWav(whole);
+  assert.strictEqual(long.rate, 16000);
+  assert.strictEqual(long.samples.length, 12 * 16000);
+  for (const i of [0, 70000, 150001]) { near(long.samples[i], (short.samples[i * 3] + short.samples[i * 3 + 1] + short.samples[i * 3 + 2]) / 3, 1e-4, 'sample ' + i); }
+  const a = talk.pauses(long, 1, FRAME / SECOND), b = talk.pauses(short, 1, FRAME / SECOND);
+  assert.deepStrictEqual(a, b);
 });
 
 test('a script is split into its sentences', () => {

@@ -356,18 +356,18 @@
 
   /* The sound of the talking, from Premiere itself, so any footage works. */
   function talkSound(part, whole) {
-    var fs = nodeRequire('fs');
+    var fs = nodeRequire('fs'), long = (part.to - part.from) / TICKS > 600;
     var file = nodeRequire('path').join(nodeRequire('os').tmpdir(), 'eyecon-talking-' + Date.now() + '.wav');
     function clear() { try { fs.unlinkSync(file); } catch (e) { /* not there */ } }
     function settled(size, tries) {   // it can still be writing the end
       return new Promise(function (r) { setTimeout(r, 300); }).then(function () {
         var now = fs.existsSync(file) ? fs.statSync(file).size : 0;
-        if (now > 44 && now === size) { return talk.readWav(fs.readFileSync(file)); }
+        if (now > 44 && now === size) { return long ? talk.readLongWav(fs, file, nodeRequire('buffer').Buffer) : talk.readWav(fs.readFileSync(file)); }
         if (!tries) { throw new Error('Premiere did not save the sound.'); }
         return settled(now, tries - 1);
       });
     }
-    return premiere('talkSound', [file.replace(/\\/g, '/'), wavPreset(part.premiere), whole], 10 * MINUTES).then(function () { return settled(-1, 40); })
+    return premiere('talkSound', [file.replace(/\\/g, '/'), wavPreset(part.premiere), whole], 30 * MINUTES).then(function () { return settled(-1, 100); })
       .then(function (sound) {
         clear();
         // A second of room, as some presets round it.
@@ -421,7 +421,20 @@
       }, Promise.resolve()).then(function () {
         status('Closing the gaps…');
         return premiere('talkClose', [ranges], 10 * MINUTES);
-      }).then(function () { return 'Cut ' + ranges.length + (ranges.length === 1 ? ' pause' : ' pauses') + ', ' + Math.round(seconds * 10) / 10 + ' seconds in all.'; });
+      }).then(function () { return changeAgain(whole); }).then(function () { return 'Cut ' + ranges.length + (ranges.length === 1 ? ' pause' : ' pauses') + ', ' + Math.round(seconds * 10) / 10 + ' seconds in all.'; });
+    });
+  }
+
+  function shotsIn(part, blocks, starts) { return talk.shots(blocks, part.jumps, starts, 1.2 * TICKS, 0.25 * TICKS); }
+
+  /* After pauses are cut in videos whose cameras were switched before, two shots of one camera can meet. */
+  function changeAgain(whole) {
+    return premiere('talkPart', [whole], MINUTES).then(function (text) {
+      var part = JSON.parse(text), again = part.blocks.filter(function (b, i) { return part.switched[i]; });
+      if (!again.length) { return ''; }
+      status('Lining the cameras up again…');
+      var others = part.blocks.filter(function (b, i) { return !part.switched[i]; }).map(function (b) { return b[0]; });
+      return premiere('talkCameras', [shotsIn(part, again, part.changes), others], 10 * MINUTES);
     });
   }
 
@@ -429,11 +442,12 @@
     var list = talk.phrases(sound, part.cuts.concat(part.blocks.map(function (b) { return b[0]; })).map(function (c) { return (c - part.from) / TICKS; }));
     status('Working out the sentences…');
     return newSentences(sound, list).then(function (found) {
-      var times = talk.changes(list, found.isNew, 1.2).map(function (t) { return part.from + Math.round(t * TICKS / part.frame) * part.frame; });
-      if (!times.length) { return 'I only found one sentence there, so there is nowhere to switch.' + found.note; }
+      var starts = list.filter(function (p, i) { return i && found.isNew[i]; }).map(function (p) { return part.from + Math.round(p[0] * TICKS / part.frame) * part.frame; });
+      var times = shotsIn(part, part.blocks, starts);
+      if (!times.length) { return 'There is only one sentence there and no cuts, so there is nowhere to switch.' + found.note; }
       return carryOut(whole, function () {
         status('Switching cameras…');
-        return premiere('talkCameras', [times], 10 * MINUTES).then(function (shots) { return 'Switched cameras: ' + shots + ' shots.' + found.note; });
+        return premiere('talkCameras', [times, []], 10 * MINUTES).then(function (shots) { return 'Switched cameras: ' + shots + ' shots.' + found.note; });
       });
     });
   }
@@ -447,15 +461,75 @@
     return Math.floor(s / 60) + ':' + ('0' + s % 60).slice(-2);
   }
 
-  /* What each phrase says of the script. */
-  function askScript(script, sound, list) {
-    var said = [], key = readKey(), Buffer = nodeRequire('buffer').Buffer;
+  /*
+   * Asks one model after the other, twice round. A limit per minute is waited out; a model whose limit for today is
+   * used up is left alone for a while. make(model) gives the request, read(answer) what it says, or throws.
+   */
+  var spent = {};
+  function askPatiently(models, make, read) {
+    var key = readKey(), turns = models.concat(models), busy = false;
     if (!key) { return Promise.reject(new Error('I need Google to understand the talking. Paste your Gemini key in the panel first.')); }
-    return talk.batches(list).reduce(function (before, batch) {
+    function go(n, why) {
+      if (n === turns.length) { return Promise.reject(why); }
+      var model = turns[n];
+      if (spent[model] && Date.now() - spent[model].at < 10 * MINUTES) { return go(n + 1, spent[model].why); }
+      return new Promise(function (r) { if (n === models.length && busy) { setTimeout(r, 0.6 * MINUTES); } else { r(); } }).then(function () {
+        return ask(make(model), key, planner.answerIn, 2 * MINUTES);
+      }).then(read).catch(function (e) {
+        if (e.limit === 'day') { spent[model] = { at: Date.now(), why: e }; }
+        busy = busy || e.limit === 'minute';
+        return go(n + 1, e);
+      });
+    }
+    return go(0);
+  }
+
+  // The quick model has the bigger free limit by far, so it does the writing down. The better one does the comparing.
+  var QUICK = planner.MODELS.slice().reverse();
+
+  /* The words of each phrase. What was written down before is kept while the panel is open, so checking again costs nothing. */
+  var written = {};
+  function writeDown(sound, list, doing) {
+    var words = [], Buffer = nodeRequire('buffer').Buffer, crypto = nodeRequire('crypto'), groups = talk.batches(list);
+    return groups.reduce(function (before, batch, n) {
       return before.then(function () {
-        return planner.firstAnswer(function (model) { return ask(talk.scriptRequest(model, script, sound, list, batch, Buffer), key, planner.answerIn, MINUTES); }, 25000, MINUTES);
-      }).then(function (answer) { talk.readScript(answer, batch, said, script.length); });
-    }, Promise.resolve()).then(function () { return said; });
+        var parts = [];
+        for (var i = batch[0]; i < batch[1]; i++) {
+          var data = talk.piece(sound, list[i][0], list[i][1], Buffer), id = crypto.createHash('md5').update(data).digest('hex');
+          if (written[id] === undefined) { parts.push({ number: i + 1, data: data, id: id }); } else { words[i] = written[id]; }
+        }
+        function hear() {
+          return askPatiently(QUICK, function (model) { return talk.wordsRequest(model, parts); }, talk.readWords).then(function (heard) {
+            parts = parts.filter(function (p) {
+              if (heard[p.number] === undefined) { return true; }
+              words[p.number - 1] = written[p.id] = heard[p.number];
+              return false;
+            });
+          });
+        }
+        if (!parts.length) { return null; }
+        status(doing + (groups.length > 1 ? ' (' + (n + 1) + ' of ' + groups.length + ')' : '') + '…');
+        return hear().then(function () { return parts.length ? hear() : null; }).then(function () {   // once more for any it left out
+          if (parts.length > (batch[1] - batch[0]) / 5) { throw new Error('Google left out some of what was said. Please try again.'); }
+          parts.forEach(function (p) { words[p.number - 1] = ''; });
+        });
+      });
+    }, Promise.resolve()).then(function () { return words; });
+  }
+
+  /* What each phrase says of the script. video: which video each is in. */
+  function askScript(script, sound, list, video, doing, models) {
+    return writeDown(sound, list, doing).then(function (words) {
+      return talk.rounds(video).reduce(function (before, batch) {
+        return before.then(function (said) {
+          if (!words.slice(batch[0], batch[1]).some(Boolean)) { return said.concat(talk.readScript(null, batch, words, script.length)); }
+          status('Comparing it with your script…');
+          return askPatiently(models, function (model) { return talk.scriptRequest(model, script, words, video, batch); }, function (answer) {
+            return talk.readScript(answer, batch, words, script.length);
+          }).then(function (more) { return said.concat(more); });
+        });
+      }, Promise.resolve([]));
+    }).then(function (said) { talk.settle(said, video, script); return said; });
   }
 
   /* The sound of some footage, all of it, or null if this PC has no ffmpeg or can't read it. */
@@ -463,7 +537,7 @@
     var fs = nodeRequire('fs');
     var file = nodeRequire('path').join(nodeRequire('os').tmpdir(), 'eyecon-footage-' + Date.now() + '.wav');
     return new Promise(function (resolve) {
-      var child = nodeRequire('child_process').spawn('ffmpeg', ['-v', 'error', '-i', path, '-t', '1200', '-vn', '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le', '-y', file], { windowsHide: true });
+      var child = nodeRequire('child_process').spawn('ffmpeg', ['-v', 'error', '-i', path, '-t', '3600', '-vn', '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le', '-y', file], { windowsHide: true });
       child.on('error', function () { resolve(null); });
       child.on('exit', function () {
         try { resolve(talk.readWav(fs.readFileSync(file))); } catch (e) { resolve(null); }
@@ -472,14 +546,20 @@
     });
   }
 
-  /* Looks for lines that aren't in the video in the footage it was made from. Gives {line: {path, from, to, like}}, in ticks. */
-  function findMissing(script, missing, files) {
-    var found = {}, paths = files.map(function (f) { return f.path; }).filter(function (p, i, all) { return all.indexOf(p) === i; });
+  /*
+   * Looks for lines that aren't in the video in the footage it was made from. Gives {line: {path, from, to, like}}, in
+   * ticks. files: everywhere footage is used. near(line, file), if given, says whether to look for a line in a file.
+   */
+  function findMissing(script, missing, files, near, found) {
+    var paths = files.map(function (f) { return f.path; }).filter(function (p, i, all) { return all.indexOf(p) === i; });
+    found = found || {};
     return paths.reduce(function (before, path) {
       return before.then(function () {
-        var left = missing.filter(function (l) { return !found[l]; }), used = files.filter(function (f) { return f.path === path; }), sound, list;
+        var used = files.filter(function (f) { return f.path === path; }), sound, list;
+        var left = missing.filter(function (l) { return !found[l] && (!near || used.some(function (f) { return near(l, f); })); });
         if (!left.length) { return null; }
-        status('Looking for what is missing in ' + nodeRequire('path').basename(path) + '…');
+        var doing = 'Looking for what is missing in ' + nodeRequire('path').basename(path);
+        status(doing + '…');
         return footageSound(path).then(function (s) {
           if (!s) { return null; }
           sound = s;
@@ -487,7 +567,7 @@
           list = list.filter(function (p) {   // what is in the video already can't be it
             return !used.some(function (f) { return p[0] >= f['in'] / TICKS - 0.2 && p[1] <= (f['in'] + f.end - f.start) / TICKS + 0.2; });
           });
-          return list.length ? askScript(script, sound, list) : null;
+          return list.length ? askScript(script, sound, list, list.map(function () { return 0; }), doing, QUICK) : null;
         }).then(function (said) {
           if (!said) { return; }
           var takes = talk.takes(sound, list, said, left);
@@ -497,15 +577,75 @@
     }, Promise.resolve()).then(function () { return found; });
   }
 
+  function tally(finds, names) {
+    return names.map(function (n) { return [finds.filter(function (f) { return f.kind === n[0]; }).length, n[1]]; })
+      .filter(function (p) { return p[0]; }).map(function (p) { return p[0] + ' ' + p[1]; }).join(', ');
+  }
+
+  function putMarkers(finds) {
+    return premiere('talkMarkers', [finds.map(function (f) { return { at: f.at, length: f.length, name: f.name, note: f.note, colour: MARKS[f.kind][0] }; })], 5 * MINUTES).then(function () { show(finds); });
+  }
+
+  /* Several videos at once, against one script or many pasted together. Nothing is moved: it marks and lists what it finds. */
+  function checkAll(part, sound, whole) {
+    var scripts = talk.scripts($('script').value), script = scripts.lines, found = {}, said, missing, results = [], strangers = 0;
+    var videos = part.blocks.map(function (b) { return [(b[0] - part.from) / TICKS, (b[1] - part.from) / TICKS]; });
+    var all = talk.phrasesOfAll(sound, videos, part.cuts.map(function (c) { return (c - part.from) / TICKS; })), list = all.list, video = all.video;
+    if (!list.length) { throw new Error('I can\'t hear anybody talking there. Check that the sound isn\'t muted.'); }
+    function at(seconds) { return part.from + Math.round(seconds * TICKS / part.frame) * part.frame; }
+    return askScript(script, sound, list, video, 'Writing down what they say', planner.MODELS).then(function (s) {
+      said = s;
+      missing = talk.missingFromAll(said, scripts.script);
+      if (missing.length === script.length) { throw new Error('Nothing in these videos is from that script. Is it the right one?'); }
+      videos.forEach(function (v, n) {
+        var own = said.map(function (x, i) { return i; }).filter(function (i) { return video[i] === n; });
+        if (!own.length) { return; }
+        if (!own.some(function (i) { return said[i].lines.length; })) { strangers++; return; }
+        var r = talk.compare(own.map(function (i) { return said[i]; }), script.length);
+        results.push({ moved: r.moved.map(function (i) { return own[i]; }), twice: r.twice.map(function (i) { return own[i]; }) });
+      });
+      return putMarkers(findings());   // these are ready now; looking through the footage can take a while
+    }).then(function () {
+      if (!missing.length) { return ''; }
+      var where = {};
+      missing.forEach(function (m) { where[m.line] = part.blocks[video[m.part]]; });
+      return premiere('talkFiles', [whole], 5 * MINUTES).then(function (text) {
+        return findMissing(script, missing.map(function (m) { return m.line; }), JSON.parse(text), function (l, f) { return f.start < where[l][1] && f.end > where[l][0]; }, found);
+      }).then(function () { return ''; }, function (e) { return ' I could not look through all of your footage: ' + e.message; });
+    }).then(function (note) {
+      return putMarkers(findings()).then(function () {
+        var finds = findings(), counts = tally(finds, [['missing', 'missing'], ['moved', 'in the wrong place'], ['twice', 'said twice'], ['wrong', 'said differently']]), lost = Object.keys(found).length;
+        return 'Checked ' + videos.length + ' videos. ' + (counts ? counts[0].toUpperCase() + counts.slice(1) + '. Click one in the list to go there.' : 'Every line of the script is there.') +
+          (lost ? ' ' + lost + ' of the missing ' + (lost === 1 ? 'is' : 'are') + ' in your footage. To have lines put back, mark just that video and check again.' : '') +
+          (strangers ? ' ' + strangers + (strangers === 1 ? ' video says' : ' videos say') + ' nothing from the script.' : '') + note;
+      });
+    });
+
+    function findings() {
+      var out = [];
+      function add(kind, i, name, note) { out.push({ kind: kind, at: at(list[i][0]), length: at(list[i][1]) - at(list[i][0]), name: name, note: note }); }
+      results.forEach(function (r) {
+        r.moved.forEach(function (i) { add('moved', i, 'wrong place', said[i].words); });
+        r.twice.forEach(function (i) { add('twice', i, 'said twice', said[i].words); });
+      });
+      said.forEach(function (s, i) { if (s.wrong && s.lines.length) { add('wrong', i, 'different', s.wrong + ' They said: ' + s.words); } });
+      missing.forEach(function (m) {
+        var f = found[m.line];
+        out.push({ kind: 'missing', at: at(list[m.part][m.after ? 1 : 0]), length: 0, name: 'missing',
+          note: script[m.line] + (f ? ' (it is in ' + nodeRequire('path').basename(f.path) + ' at ' + clock(f.from) + ')' : '') });
+      });
+      return out.sort(function (a, b) { return a.at - b.at; });
+    }
+  }
+
   function checkScript(part, sound, whole) {
     var script = talk.lines($('script').value), list, said, result, files, found = {};
-    if (part.blocks.length !== 1) { throw new Error('Mark just the one video this script is for with In and Out, then try again.'); }
+    if (part.blocks.length > 1) { return checkAll(part, sound, whole); }
     var video = part.videos[0];
     function round(t) { return Math.round(t / part.frame) * part.frame; }
     list = talk.phrases(sound, part.cuts.map(function (c) { return (c - part.from) / TICKS; }));
     var bounds = list.map(function (p, i) { return i ? part.from + round(p[0] * TICKS) : Math.max(part.from, video[0]); }).concat([Math.min(part.to, video[1])]);
-    status('Comparing it with your script…');
-    return askScript(script, sound, list).then(function (s) {
+    return askScript(script, sound, list, list.map(function () { return 0; }), 'Writing down what they say', planner.MODELS).then(function (s) {
       said = s;
       result = talk.compare(said, script.length);
       if (result.missing.length === script.length) { throw new Error('Nothing in this video is from that script. Is it the right one?'); }
@@ -522,12 +662,9 @@
       });
     }).then(function (note) {
       var finds = findings();
-      return premiere('talkMarkers', [finds.map(function (f) { return { at: f.at, length: f.length, name: f.name, note: f.note, colour: MARKS[f.kind][0] }; })], MINUTES).then(function () {
-        show(finds);
+      return putMarkers(finds).then(function () {
         if (!finds.length) { return 'Every line of the script is there, in the right order.'; }
-        function count(kind) { return finds.filter(function (f) { return f.kind === kind; }).length; }
-        var parts = [[count('missing'), 'missing'], [count('found'), 'found in your footage and put in'], [count('moved'), result.stuck ? 'in the wrong place' : 'moved'], [count('twice'), 'said twice'], [count('wrong'), 'said differently']];
-        return 'Script: ' + parts.filter(function (p) { return p[0]; }).map(function (p) { return p[0] + ' ' + p[1]; }).join(', ') + '. Click one in the list to go there. ' + note;
+        return 'Script: ' + tally(finds, [['missing', 'missing'], ['found', 'found in your footage and put in'], ['moved', result.stuck ? 'in the wrong place' : 'moved'], ['twice', 'said twice'], ['wrong', 'said differently']]) + '. Click one in the list to go there. ' + note;
       });
     });
 
@@ -618,7 +755,8 @@
     status('Listening to the video…');
     return premiere('talkPart', [whole], MINUTES).then(function (text) {
       var part = JSON.parse(text);
-      if ((part.to - part.from) / TICKS > 1800) { throw new Error('That is more than half an hour. Mark a shorter part and choose In to Out.'); }
+      if (what !== 'check' && (part.to - part.from) / TICKS > 1800) { throw new Error('That is more than half an hour to cut at once. Mark a shorter part and choose In to Out.'); }
+      if (part.to - part.from > 600 * TICKS) { status('Listening to the videos… Premiere can be busy for a few minutes.'); }
       return talkSound(part, whole).then(function (sound) {
         if (what === 'check') { return checkScript(part, sound, whole); }
         return what === 'pauses' ? cutPauses(part, sound, grade || Number($('grade').value), whole) : switchCameras(part, sound, whole);
