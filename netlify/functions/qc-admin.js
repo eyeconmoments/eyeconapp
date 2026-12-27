@@ -139,7 +139,8 @@ exports.handler = async (event) => {
     try {
       const [perUser, global] = await Promise.all([
         sbFetch(`/rest/v1/qc_login_attempts?username_lc=eq.${encodeURIComponent(usernameLc)}&attempted_at=gt.${encodeURIComponent(tenMinAgo)}&select=id`),
-        sbFetch(`/rest/v1/qc_login_attempts?attempted_at=gt.${encodeURIComponent(tenMinAgo)}&select=id`),
+        // gallery:* rows are wrong codes on client galleries — they must not lock staff out
+        sbFetch(`/rest/v1/qc_login_attempts?attempted_at=gt.${encodeURIComponent(tenMinAgo)}&username_lc=not.like.gallery:*&select=id`),
       ]);
       attemptCount = Array.isArray(perUser) ? perUser.length : 0;
       globalCount = Array.isArray(global) ? global.length : 0;
@@ -191,7 +192,7 @@ exports.handler = async (event) => {
 
     // Clear all attempts on success — resets any global lockout caused by wrong-PIN attempts
     if (rateLimitAvailable) {
-      sbFetch('/rest/v1/qc_login_attempts?attempted_at=lte.9999-12-31T23:59:59Z', {
+      sbFetch('/rest/v1/qc_login_attempts?attempted_at=lte.9999-12-31T23:59:59Z&username_lc=not.like.gallery:*', {
         method: 'DELETE', headers: { Prefer: 'return=minimal' },
       }).catch(() => {});
     }

@@ -27,6 +27,26 @@
   [headers.values]
     Cache-Control = "public, max-age=31536000, immutable"
 
+# Client galleries: private links, kept out of search engines
+[[headers]]
+  for = "/gallery/*"
+  [headers.values]
+    Cache-Control = "no-cache"
+    X-Robots-Tag = "noindex, nofollow"
+    Referrer-Policy = "no-referrer"
+
+# On the gallery address only /gallery/... is for clients; its front page is the main website
+[[redirects]]
+  from = "https://gallery.eyeconmoments.co.uk/"
+  to = "https://eyeconmoments.co.uk/"
+  status = 302
+  force = true
+
+[[redirects]]
+  from = "/gallery/*"
+  to = "/gallery.html"
+  status = 200
+
 [[redirects]]
   from = "/client/*"
   to = "/index.html"

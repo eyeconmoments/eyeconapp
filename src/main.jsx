@@ -1781,7 +1781,8 @@ function EyeconMoments() {
   const toggleJobSection = (key) => setExpandedJobSections(p => ({...p, [key]: !p[key]}));
   const [jobSectionInputs, setJobSectionInputs] = useState({});
   const setJobInput = (key, val) => setJobSectionInputs(p => ({...p, [key]: val}));
-  const [galleryEmailModal, setGalleryEmailModal] = useState(null); // { jobId, email, driveLink }
+  const [galleryEmailModal, setGalleryEmailModal] = useState(null); // { jobId, email, kind: 'photos'|'video', link, code, loading, error }
+  const [customerGalleries, setCustomerGalleries] = useState({}); // jobId → { url, code, names, files, loading, error }
   const [creatingLinkIds, setCreatingLinkIds] = useState([]);
   const creatingLinkRef = React.useRef(new Set());
 
@@ -4959,6 +4960,68 @@ function EyeconMoments() {
       creatingLinkRef.current.delete(job.id);
       setCreatingLinkIds([...creatingLinkRef.current]);
     }
+  };
+
+  // The customer's side of a delivery: a private page on our own site, opened with the event
+  // date (DDMM). The server makes the link, so only signed-in admins and managers can get one.
+  const isDriveFolderLink = (url) => /^https:\/\/drive\.google\.com\/.*(folders\/|open\?)/.test(url || '');
+
+  const fetchCustomerGallery = async (jobId, isRetry = false) => {
+    let token = isRetry ? '' : qcToken;
+    if (!token && currentUser?.pin != null) {
+      const login = await fetch('/.netlify/functions/qc-admin?action=login', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: currentUser.username || '', pin: String(currentUser.pin) }),
+      }).then(r => r.json()).catch(() => ({}));
+      token = login.token || '';
+      if (token) {
+        setQcToken(token);
+        try { sessionStorage.setItem('eyecon_qc_token', token); } catch(_) {}
+      }
+    }
+    const res = await fetch('/.netlify/functions/client-gallery', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ action: 'link', job_id: jobId, ...(anthropicKey ? { clientApiKey: anthropicKey } : {}) }),
+    });
+    if (res.status === 401 && !isRetry) return fetchCustomerGallery(jobId, true);
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.url) throw new Error(data.error || 'Could not get the gallery link. Please try again.');
+    return data;
+  };
+
+  const loadCustomerGallery = async (job) => {
+    const put = (g) => setCustomerGalleries(prev => ({ ...prev, [job.id]: g }));
+    put({ loading: true });
+    try {
+      // Older links were only saved on one device: put the link on the job first
+      const entry = (await readWageEntries(job.id)).find(e => e.type === 'delivery_link');
+      if (!entry?.url) {
+        const url = getDeliveryLink(job).link || job.driveFolderUrl;
+        if (!url) throw new Error('Add the Google Drive folder first.');
+        await saveDeliveryEntry(job.id, { url });
+      }
+      const gallery = await fetchCustomerGallery(job.id);
+      // The customer's page reads the names from the job, so what AI worked out is kept there
+      if (gallery.saveNames) await saveDeliveryEntry(job.id, { galleryNames: gallery.names });
+      put(gallery);
+      return gallery;
+    } catch (e) {
+      put({ error: e.message });
+      throw e;
+    }
+  };
+
+  // Fills in the customer's gallery link and code; never falls back to the Drive link
+  const openGalleryEmail = async (job, email) => {
+    const fill = (changes) => setGalleryEmailModal(p => (p && p.jobId === job.id ? { ...p, ...changes } : p));
+    setGalleryEmailModal({ jobId: job.id, email, kind: job.hasPhotos && !job.hasVideo ? 'photos' : 'video', link: '', code: '', loading: true, error: '' });
+    const saved = getDeliveryLink(job).link;
+    if (saved && !isDriveFolderLink(saved)) { fill({ link: saved, loading: false }); return; } // e.g. WeTransfer
+    try {
+      const gallery = await loadCustomerGallery(job);
+      fill({ link: gallery.url, code: gallery.code, loading: false });
+    } catch (e) { fill({ loading: false, error: e.message }); }
   };
 
   const sendSMS = async (to, message) => {
@@ -16687,7 +16750,7 @@ The Eyecon Moments Team
                     {job.driveFolderUrl ? (
                       <div className={`flex items-center gap-2 mb-2 p-2 rounded-lg ${darkMode ? 'bg-green-900 border border-green-700' : 'bg-green-50 border border-green-200'}`}>
                         <span className="text-sm">📁</span>
-                        <span className={`text-xs font-semibold flex-1 ${darkMode ? 'text-green-300' : 'text-green-700'}`}>Google Drive Folder</span>
+                        <span className={`text-xs font-semibold flex-1 ${darkMode ? 'text-green-300' : 'text-green-700'}`}>Google Drive folder (staff only)</span>
                         <a href={job.driveFolderUrl} target="_blank" rel="noopener noreferrer"
                           className="text-xs font-bold px-2.5 py-1 bg-green-600 text-white rounded-lg hover:bg-green-700 whitespace-nowrap">
                           Open Folder →
@@ -17137,14 +17200,59 @@ The Eyecon Moments Team
                       const dlvKey = `eyecon_delivery_${job.id}`;
                       const dlv = getDeliveryLink(job);
                       const creating = creatingLinkIds.includes(job.id);
+                      const gal = customerGalleries[job.id];
                       const inputKey = `${job.id}-dlv`;
                       const inputVal = jobSectionInputs[inputKey] !== undefined ? jobSectionInputs[inputKey] : (dlv?.link || '');
                       const saveDlv = (link, sent) => { localStorage.setItem(dlvKey, JSON.stringify({ link, sent })); refreshLocal(); };
                       return (
                         <div className={`mb-3 p-3 rounded-lg ${darkMode ? 'bg-gray-700' : 'bg-gray-50'} border ${darkMode ? 'border-gray-600' : 'border-gray-200'}`}>
-                          <p className={`text-xs font-semibold mb-2 ${darkMode ? 'text-gray-300' : 'text-gray-600'}`}>📤 Gallery / Delivery Link {dlv?.sent ? <span className="text-green-500 font-normal ml-1">✅ Sent</span> : null}{job.gallerySentAt ? <span className={`font-normal ml-1 ${darkMode ? 'text-gray-400' : 'text-gray-400'}`}>· emailed {job.gallerySentAt.toLocaleDateString('en-GB',{day:'numeric',month:'short'})}</span> : null}</p>
+                          <p className={`text-xs font-semibold mb-2 ${darkMode ? 'text-gray-300' : 'text-gray-600'}`}>📤 Gallery / Delivery {dlv?.sent ? <span className="text-green-500 font-normal ml-1">✅ Sent</span> : null}{job.gallerySentAt ? <span className={`font-normal ml-1 ${darkMode ? 'text-gray-400' : 'text-gray-400'}`}>· emailed {job.gallerySentAt.toLocaleDateString('en-GB',{day:'numeric',month:'short'})}</span> : null}</p>
+
+                          {/* What the customer gets */}
+                          <div className="p-3 rounded-lg mb-3" style={{border:'1px solid rgba(193,167,106,0.5)',background:'rgba(193,167,106,0.08)'}}>
+                            <p className={`text-sm font-bold ${darkMode ? 'text-white' : 'text-gray-900'}`}>Customer gallery link</p>
+                            <p className={`text-xs mb-2 ${darkMode ? 'text-gray-300' : 'text-gray-600'}`}>Send this one. It opens their private gallery with a code.</p>
+                            {gal?.url ? (
+                              <div className="space-y-2">
+                                <p className={`text-xs break-all px-2 py-1.5 rounded ${darkMode ? 'bg-gray-800 text-gray-200' : 'bg-white text-gray-700'}`}>{gal.url}</p>
+                                <p className={`text-sm ${darkMode ? 'text-gray-200' : 'text-gray-700'}`}>Code: <strong className="tracking-widest">{gal.code}</strong> (the event date) · {gal.files} file{gal.files === 1 ? '' : 's'}</p>
+                                <label className={`block text-xs ${darkMode ? 'text-gray-300' : 'text-gray-600'}`}>Names shown on the gallery
+                                  <input key={gal.names} type="text" defaultValue={gal.names}
+                                    onBlur={async e => {
+                                      const names = e.target.value.trim();
+                                      if (!names || names === gal.names) return;
+                                      try {
+                                        await saveDeliveryEntry(job.id, { galleryNames: names });
+                                        setCustomerGalleries(prev => ({ ...prev, [job.id]: { ...prev[job.id], names } }));
+                                      } catch (err) { alert('Could not save the names: ' + err.message); }
+                                    }}
+                                    className={`mt-1 w-full px-2 py-1.5 rounded border text-sm ${darkMode ? 'bg-gray-600 border-gray-500 text-white' : 'bg-white border-gray-300 text-gray-900'}`} />
+                                </label>
+                                <div className="flex gap-2 flex-wrap">
+                                  <button onClick={async () => {
+                                    try { await navigator.clipboard.writeText(`Your private gallery: ${gal.url}\nCode: ${gal.code}`); alert('Customer link and code copied!'); }
+                                    catch { alert('Could not copy. Press and hold the link to copy it.'); }
+                                  }} className="flex-1 py-1.5 rounded text-xs font-semibold text-white" style={{background:'var(--gold-dark)'}}>Copy link and code</button>
+                                  <a href={gal.url} target="_blank" rel="noopener noreferrer" className="flex-1 py-1.5 rounded text-xs font-semibold bg-green-600 text-white text-center">View as customer</a>
+                                  {!dlv?.sent && <button onClick={() => saveDlv(dlv.link, true)} className="flex-1 py-1.5 rounded text-xs font-semibold bg-purple-500 text-white hover:bg-purple-600">Mark Sent</button>}
+                                </div>
+                              </div>
+                            ) : (dlv.link && !isDriveFolderLink(dlv.link)) ? (
+                              <p className={`text-xs ${darkMode ? 'text-amber-300' : 'text-amber-700'}`}>The gallery needs a Google Drive folder link below.</p>
+                            ) : (dlv.link || job.driveFolderUrl) ? (
+                              <button disabled={gal?.loading} onClick={() => loadCustomerGallery(job).catch(() => {})}
+                                className="w-full py-2 rounded text-sm font-semibold text-white disabled:opacity-60" style={{background:'var(--gold-dark)'}}>{gal?.loading ? 'Getting link…' : 'Get customer link and code'}</button>
+                            ) : (
+                              <p className={`text-xs ${darkMode ? 'text-gray-300' : 'text-gray-600'}`}>Add the Google Drive folder below first.</p>
+                            )}
+                            {gal?.error && <p role="alert" className="text-xs text-red-500 mt-2">{gal.error}</p>}
+                          </div>
+
+                          {/* Where the files live */}
+                          <p className={`text-sm font-bold ${darkMode ? 'text-white' : 'text-gray-900'}`}>Google Drive folder (staff only)</p>
+                          <p className={`text-xs mb-2 ${darkMode ? 'text-gray-300' : 'text-gray-600'}`}>Upload the finished files here. Don't send this link to customers.</p>
                           <div className="space-y-1.5">
-                            <input type="url" placeholder="Paste Pixieset, WeTransfer or Drive link..."
+                            <input type="url" placeholder="Paste the Google Drive folder link..." aria-label="Google Drive folder link"
                               value={inputVal}
                               onChange={e => setJobInput(inputKey, e.target.value)}
                               className={`w-full px-2 py-1 rounded border text-xs ${darkMode ? 'bg-gray-600 border-gray-500 text-white' : 'bg-white border-gray-300'}`} />
@@ -17156,15 +17264,14 @@ The Eyecon Moments Team
                                   setJobInput(inputKey, url);
                                   saveDlv(url, false);
                                 } catch (e) { alert('Could not create folder: ' + e.message); }
-                              }} className="flex-1 py-1 rounded text-xs font-semibold bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-60">{creating ? 'Creating…' : '🔗 Create Link'}</button>}
+                              }} className="flex-1 py-1 rounded text-xs font-semibold bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-60">{creating ? 'Creating…' : '📁 Create Folder'}</button>}
                               <button onClick={async () => {
                                 saveDlv(inputVal, dlv.sent);
+                                setCustomerGalleries(prev => ({ ...prev, [job.id]: undefined }));
                                 try { await saveDeliveryEntry(job.id, { url: inputVal }); }
                                 catch (e) { alert('Link saved on this device only: ' + e.message); }
                               }} className="flex-1 py-1 rounded text-xs font-semibold bg-blue-500 text-white hover:bg-blue-600">💾 Save</button>
-                              {dlv?.link && <button onClick={() => { try { navigator.clipboard.writeText(dlv.link); } catch {} alert('Link copied!'); }} className="flex-1 py-1 rounded text-xs font-semibold bg-gray-500 text-white hover:bg-gray-600">🔗 Copy</button>}
-                              {dlv?.link && !dlv?.sent && <button onClick={() => saveDlv(dlv.link, true)} className="flex-1 py-1 rounded text-xs font-semibold bg-purple-500 text-white hover:bg-purple-600">Mark Sent</button>}
-                              {dlv?.link && <a href={dlv.link} target="_blank" rel="noopener noreferrer" className="flex-1 py-1 rounded text-xs font-semibold bg-green-500 text-white text-center">↗ Open</a>}
+                              {dlv?.link && <a href={dlv.link} target="_blank" rel="noopener noreferrer" className="flex-1 py-1 rounded text-xs font-semibold bg-gray-500 text-white text-center hover:bg-gray-600">📁 Open Drive folder</a>}
                             </div>
                           </div>
                         </div>
@@ -17243,8 +17350,7 @@ The Eyecon Moments Team
                       <div className="flex gap-1.5">
                       <button title="Send gallery / delivery email to client" onClick={() => {
                         const inqMatch = inquiries.find(i => i.customerName?.toLowerCase() === job.customerName?.toLowerCase());
-                        const savedDlv = getDeliveryLink(job);
-                        setGalleryEmailModal({ jobId: job.id, email: inqMatch?.email || '', driveLink: savedDlv?.link || job.driveFolderUrl || '' });
+                        openGalleryEmail(job, inqMatch?.email || '');
                       }} className="px-3 py-2 rounded text-sm bg-teal-100 text-teal-700 hover:bg-teal-200">
                         📧
                       </button>
@@ -17656,15 +17762,36 @@ The Eyecon Moments Team
 
         {galleryEmailModal && (() => {
           const gemJob = editingJobs.find(j => j.id === galleryEmailModal.jobId);
-          const driveLink = galleryEmailModal.driveLink || '';
+          const { kind, link, code, loading, error } = galleryEmailModal;
+          const isVideo = kind === 'video';
           const AMENDMENTS_URL = 'https://docs.google.com/forms/d/e/1FAIpQLScRohZan4TEjemmFqGvjSYYjkIkTlHTi4m0Gn0nNnFFdmqcvw/viewform?pli=1';
-          const emailBody = `Hello,\n\nThank you again for using Eyecon Moments to capture your big day.\n\nYour gallery is now ready — tap the link below to view and download your files:\n\n${driveLink}\n\nWe would advise you to download the files to maintain quality. Sometimes, large files won't play on Google Drive if they were recently uploaded; you must download the files.\n\nPlease let us know what you think of our work. Amendments can be made if you so wish — write them out clearly with timestamps using the form below. This should be completed no later than 30 days after this email, after which the files will be automatically deleted from our hard drive.\n\n${AMENDMENTS_URL}\n\nAs part of our quality assurance we usually send files online prior to burning them onto a stick. Once we get the thumbs up from yourselves we will post your completed memory stick to you.\n\nKind regards,\nEyecon Moments`;
+          const emailBody = [
+            'Hello,',
+            'Thank you again for using Eyecon Moments to capture your big day.',
+            `Your ${isVideo ? 'video is' : 'photos are'} now ready. Tap the link below to open your private gallery, where you can ${isVideo ? 'watch and download your video' : 'view and download your photos'}:`,
+            link || (loading ? '(getting the gallery link…)' : '(no link yet)'),
+            ...(code ? [`Your code: ${code}`] : []),
+            isVideo
+              ? 'We would advise you to download the video to watch it in full quality. If it was uploaded recently it may not play in the gallery straight away, but you can still download it.'
+              : 'We would advise you to download the photos to keep them in full quality.',
+            `Please let us know what you think of our work. Amendments can be made if you so wish. Write them out clearly${isVideo ? ' with timestamps' : ', with the photo names,'} using the form below. This should be completed no later than 30 days after this email, after which the files will be automatically deleted from our hard drive.`,
+            AMENDMENTS_URL,
+            'As part of our quality assurance we usually send files online prior to burning them onto a stick. Once we get the thumbs up from yourselves we will post your completed memory stick to you.',
+            'Kind regards,\nEyecon Moments',
+          ].join('\n\n');
           return (
             <div className="fixed inset-0 bg-black bg-opacity-60 flex items-center justify-center p-4 z-50">
               <div className={`${darkMode ? 'bg-gray-800' : 'bg-white'} rounded-xl p-6 max-w-lg w-full shadow-2xl max-h-[90vh] overflow-y-auto`}>
                 <h2 className={`text-lg font-bold mb-1 ${darkMode ? 'text-white' : 'text-gray-900'}`}>📧 Send Gallery Email</h2>
                 {gemJob && <p className={`text-xs mb-4 ${darkMode ? 'text-gray-400' : 'text-gray-500'}`}>{gemJob.customerName} · {gemJob.jobName}</p>}
                 <div className="space-y-3">
+                  <div role="group" aria-label="Which email" className="flex gap-2">
+                    {[['photos', '📷 Photos email'], ['video', '🎬 Video email']].map(([k, label]) => (
+                      <button key={k} aria-pressed={kind === k} onClick={() => setGalleryEmailModal(p => ({ ...p, kind: k }))}
+                        className={`flex-1 py-2 rounded-lg text-sm font-semibold ${kind === k ? 'text-white' : darkMode ? 'bg-gray-700 text-gray-300' : 'bg-gray-100 text-gray-700'}`}
+                        style={kind === k ? {background:'var(--gold-dark)'} : undefined}>{label}</button>
+                    ))}
+                  </div>
                   <div>
                     <label className={`block text-xs font-semibold mb-1 ${darkMode ? 'text-gray-300' : 'text-gray-600'}`}>Client email</label>
                     <input type="email" value={galleryEmailModal.email}
@@ -17674,32 +17801,33 @@ The Eyecon Moments Team
                     {!galleryEmailModal.email && <p className="text-xs text-amber-500 mt-1">⚠ No email found in CRM — please enter manually</p>}
                   </div>
                   <div>
-                    <label className={`block text-xs font-semibold mb-1 ${darkMode ? 'text-gray-300' : 'text-gray-600'}`}>Google Drive link</label>
-                    <input type="url" value={galleryEmailModal.driveLink}
-                      onChange={e => setGalleryEmailModal(p => ({ ...p, driveLink: e.target.value }))}
-                      placeholder="https://drive.google.com/..."
+                    <label className={`block text-xs font-semibold mb-1 ${darkMode ? 'text-gray-300' : 'text-gray-600'}`}>Customer gallery link{code ? ` · code ${code}` : ''}</label>
+                    <input type="url" value={link} disabled={loading}
+                      onChange={e => setGalleryEmailModal(p => ({ ...p, link: e.target.value }))}
+                      placeholder={loading ? 'Getting the gallery link…' : 'Customer gallery link'}
                       className={`w-full px-3 py-2 rounded-lg border text-sm ${darkMode ? 'bg-gray-700 border-gray-600 text-white' : 'bg-white border-gray-300'}`} />
+                    {error && <p role="alert" className="text-xs text-red-500 mt-1">{error}</p>}
                   </div>
                   <div>
                     <label className={`block text-xs font-semibold mb-1 ${darkMode ? 'text-gray-300' : 'text-gray-600'}`}>Email preview</label>
-                    <pre className={`text-xs p-3 rounded-lg whitespace-pre-wrap font-sans leading-relaxed border ${darkMode ? 'bg-gray-700 border-gray-600 text-gray-300' : 'bg-gray-50 border-gray-200 text-gray-700'}`}>{emailBody}</pre>
+                    <pre className={`text-xs p-3 rounded-lg whitespace-pre-wrap break-words font-sans leading-relaxed border ${darkMode ? 'bg-gray-700 border-gray-600 text-gray-300' : 'bg-gray-50 border-gray-200 text-gray-700'}`}>{emailBody}</pre>
                   </div>
                 </div>
                 <div className="flex gap-3 mt-5">
                   <button onClick={() => setGalleryEmailModal(null)} className={`flex-1 py-2.5 rounded-lg text-sm font-medium ${darkMode ? 'bg-gray-700 text-gray-300' : 'bg-gray-100 text-gray-700'}`}>Cancel</button>
                   <button
-                    disabled={!galleryEmailModal.email || !galleryEmailModal.driveLink}
+                    disabled={!galleryEmailModal.email || !link}
                     onClick={() => {
-                      const subject = encodeURIComponent('Your Files Are Ready — Eyecon Moments');
+                      const subject = encodeURIComponent(isVideo ? 'Your Video Is Ready | Eyecon Moments' : 'Your Photos Are Ready | Eyecon Moments');
                       const body = encodeURIComponent(emailBody);
                       openMail(`mailto:${encodeURIComponent(galleryEmailModal.email)}?subject=${subject}&body=${body}`);
-                      logActivity('Gallery email sent', gemJob?.jobName || '', galleryEmailModal.email);
+                      logActivity('Gallery email sent', gemJob?.jobName || '', `${isVideo ? 'Video' : 'Photos'} · ${galleryEmailModal.email}`);
                       const _gSentAt = new Date().toISOString();
-                      db.from('jobs').update({ gallery_sent_at: _gSentAt }).eq('id', galleryEmailModal.jobId);
+                      db.from('jobs').update({ gallery_sent_at: _gSentAt }).eq('id', galleryEmailModal.jobId).then(() => {}); // only runs once .then is called
                       setEditingJobs(prev => prev.map(j => j.id === galleryEmailModal.jobId ? { ...j, gallerySentAt: new Date(_gSentAt) } : j));
                       setGalleryEmailModal(null);
                     }}
-                    className={`flex-1 py-2.5 rounded-lg text-sm font-semibold text-white transition-opacity ${(!galleryEmailModal.email || !galleryEmailModal.driveLink) ? 'opacity-40 cursor-not-allowed' : ''}`}
+                    className={`flex-1 py-2.5 rounded-lg text-sm font-semibold text-white transition-opacity ${(!galleryEmailModal.email || !link) ? 'opacity-40 cursor-not-allowed' : ''}`}
                     style={{background:'var(--gold)'}}>
                     Open in Gmail ✉
                   </button>

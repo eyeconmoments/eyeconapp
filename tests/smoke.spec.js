@@ -25,6 +25,10 @@ const FETCH_MOCK_SCRIPT = `
     if (url.includes('supabase.co')) {
       const method = (init && init.method) || 'GET';
       if (method !== 'GET') (window.__dbWrites = window.__dbWrites || []).push({ method, url, body: init.body ? JSON.parse(init.body) : null });
+      if (url.includes('/jobs') && url.includes('select=wage_entries')) {
+        const saved = (window.__dbWrites || []).filter(w => w.body && w.body.wage_entries).pop();
+        return Promise.resolve(new Response(JSON.stringify({ wage_entries: saved ? saved.body.wage_entries : window.__JOBS[0].wage_entries }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+      }
       const body = url.includes('/employees') ? JSON.stringify(EMPLOYEES)
         : url.includes('/inquiries') && method === 'GET' ? JSON.stringify(window.__INQUIRIES || [])
         : url.includes('/jobs') && method === 'GET' ? JSON.stringify(window.__JOBS || []) : '[]';
@@ -39,6 +43,9 @@ const FETCH_MOCK_SCRIPT = `
       const action = m ? m[1] : '';
       const body = mockByAction[action] || QC_DATA_RESP;
       return Promise.resolve(new Response(body, { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    }
+    if (url.includes('client-gallery') && window.__GALLERY) {
+      return Promise.resolve(new Response(JSON.stringify(window.__GALLERY), { status: 200, headers: { 'Content-Type': 'application/json' } }));
     }
     if (url.includes('.netlify/functions/')) {
       return Promise.resolve(new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } }));
@@ -344,4 +351,59 @@ test('staff see the exact stated times', async ({ page }) => {
   ] } });
   await expect(row(page, 'Arrive')).toContainText('17:35');
   await expect(row(page, 'Couple Shoot')).toContainText('17:35');
+});
+
+// ── Client gallery ───────────────────────────────────────────────────────────
+
+const DRIVE = 'https://drive.google.com/drive/folders/abcdefghij12345';
+const GALLERY = { url: `https://eyeconapp.netlify.app/gallery/50-${'a'.repeat(32)}`, code: '2901', names: 'Zain & Aaliyah', files: 12, saveNames: true };
+
+test('job card separates the customer link from the Drive folder, and emails only the customer link', async ({ page }) => {
+  const errors = collectErrors(page);
+  const entry = { type: 'delivery_link', url: DRIVE };
+  await page.addInitScript(g => { window.__GALLERY = g; }, GALLERY);
+  await openWithJob(page, 1, { ...TODAY_JOB, job_name: 'Zain & Aaliyah - Single Videographer', shoot_date: '2027-01-29', wage_entries: [entry], itinerary: null });
+  await page.getByRole('button', { name: 'Jobs', exact: true }).click();
+  await page.getByRole('button', { name: /List View/ }).click();
+  await expect(page.getByText('Google Drive folder (staff only)').first()).toBeVisible();
+  await page.getByRole('button', { name: 'Get customer link and code' }).click();
+  await expect(page.getByText(GALLERY.url)).toBeVisible();
+  await expect(page.getByLabel('Names shown on the gallery')).toHaveValue('Zain & Aaliyah');
+  const saved = await page.evaluate(() => window.__dbWrites.filter(w => w.body?.wage_entries).pop().body.wage_entries);
+  expect(saved.find(e => e.type === 'delivery_link')).toMatchObject({ url: DRIVE, galleryNames: 'Zain & Aaliyah' });
+
+  await page.getByTitle('Send gallery / delivery email to client').click();
+  const email = page.locator('pre');
+  for (const [button, words] of [['Video email', 'Your video is now ready'], ['Photos email', 'Your photos are now ready']]) {
+    await page.getByRole('button', { name: button }).click();
+    await expect(email).toContainText(words);
+    await expect(email).toContainText(GALLERY.url);
+    await expect(email).toContainText('Your code: 2901');
+    await expect(email).not.toContainText('drive.google');
+  }
+  expect(errors, `Page errors:\n${errors.join('\n')}`).toHaveLength(0);
+});
+
+test('customer gallery needs the code, then shows photos full screen', async ({ page }) => {
+  const errors = collectErrors(page);
+  const photo = n => ({ id: `p${n}`, name: `Photo ${n}.jpg`, kind: 'photo', size: 9e6, w: 1500, h: 1000, secs: 0, thumb: '' });
+  await page.route('**/.netlify/functions/client-gallery', r => (r.request().postDataJSON().code === '2901'
+    ? r.fulfill({ json: { names: 'Zain & Aaliyah', date: '2027-01-29', sections: [{ title: 'Nikaah', files: [photo(1), photo(2)] }] } })
+    : r.fulfill({ status: 401, json: { error: 'wrong_code' } })));
+  await page.route(/googleusercontent|drive\.google/, r => r.abort());
+  await page.goto(`/gallery.html?t=50-${'a'.repeat(32)}`);
+  const code = page.getByLabel('Four-digit code');
+  await code.fill('1111');
+  await expect(page.getByText('That code isn’t right')).toBeVisible();
+  await code.fill('2901');
+  await expect(page.getByRole('heading', { name: 'Zain & Aaliyah' })).toBeVisible();
+  await page.getByRole('button', { name: 'View Photo 1' }).click();
+  const viewer = page.getByRole('dialog');
+  await expect(viewer).toHaveAttribute('aria-label', 'Photo 1');
+  await page.keyboard.press('ArrowRight');
+  await expect(viewer).toHaveAttribute('aria-label', 'Photo 2');
+  await page.goBack();
+  await expect(viewer).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: 'Zain & Aaliyah' })).toBeVisible();
+  expect(errors, `Page errors:\n${errors.join('\n')}`).toHaveLength(0);
 });
