@@ -105,7 +105,7 @@ function effects(b,next,t){const one=(c,d)=>{if(!c.fx||d<-.14||d>.3)return;
   if(c.fx==='bars'&&d>=-.05&&d<.17){seed=1+Math.floor((d+1)*24)*7919;for(let i=0;i<13;i++){const y=R()*H,z=14+R()*110,x=R()*700-200;g.globalAlpha=.85;g.fillStyle=[RED,WHITE,INK,'#20c8ff'][i%4];g.fillRect(x,y,260+R()*800,z)}g.globalAlpha=1}
   if(c.fx==='ring'){if(d<0)return;const p=d/.3;g.lineWidth=230*(1-p);g.strokeStyle=c.bg==='red'?WHITE:RED;g.beginPath();g.arc(540,1000,60+out(p)*1350,0,7);g.stroke()}};
  one(b,t-b.s);if(next)one(next,t-next.s)}
-const O=document.createElement('canvas');O.width=W;O.height=H;const o2=O.getContext('2d');
+const O=document.createElement('canvas');O.width=W;O.height=H;const o2=O.getContext('2d'),M=document.createElement('canvas');M.width=W;M.height=H;const m2=M.getContext('2d');
 // layer: 'all' or one of bg, clip, back, spk, front, text, fx (each on its own transparent frame)
 function draw(t,layer){g0.setTransform(1,0,0,1,0,0);g0.clearRect(0,0,W,H);let i=B.length-1;while(i&&B[i].s>t+1e-6)i--;const b=B[i],next=B[i+1],on=k=>layer==='all'||layer===k;
  let sx=0,sy=0;for(const h of b.hits||[]){const d=t-h;if(d>=0&&d<.4){sx=Math.sin(d*90)*16*Math.exp(-d*11);sy=Math.cos(d*75)*20*Math.exp(-d*11)}}
@@ -115,9 +115,9 @@ function draw(t,layer){g0.setTransform(1,0,0,1,0,0);g0.clearRect(0,0,W,H);let i=
   if(on('clip')&&film)at(540,960,1.03+.14*(1-out((t-b.s)/.28))+(t-b.s)*.03+punch*.08,0,()=>g.drawImage(film,-540,-960));
   if(on('back'))ghost(b,t);for(const l of['back','spk','front'])if(on(l)&&b.pic)PIC[b.pic](t,b.s,l,b.keys);if(on('text'))caption(b,t);
   // the finished layer is moved as one piece, averaged over the shutter time so fast moves blur
-  g=g0;const moving=(b.move&&t-b.s<IN)||(next&&next.move&&t>next.s-OUT),n=moving?14:1;if(n>1)g.globalCompositeOperation='lighter';
-  for(let q=0;q<n;q++){const u=Math.max(b.s,t+(n>1?(q/(n-1)-.5)*.6/FPS:0)),[x,y,r,z]=pose(b,next,u),Z=z*bump(b,u);g.save();g.globalAlpha=1/n;if(n>1&&layer==='all'){g.globalCompositeOperation='source-over';g.globalAlpha=1/(q+1)}g.translate(540+x+sx,1000+y+sy);g.rotate(r);g.scale(Z,Z);g.drawImage(O,-540,-1000);g.restore()}
-  g.globalCompositeOperation='source-over'}
+  g=m2;g.setTransform(1,0,0,1,0,0);g.clearRect(0,0,W,H);const moving=(b.move&&t-b.s<IN)||(next&&next.move&&t>next.s-OUT),n=moving?14:1;if(n>1)g.globalCompositeOperation='lighter';
+  for(let q=0;q<n;q++){const u=Math.max(b.s,t+(n>1?(q/(n-1)-.5)*.6/FPS:0)),[x,y,r,z]=pose(b,next,u),Z=z*bump(b,u);g.save();g.globalAlpha=1/n;g.translate(540+x+sx,1000+y+sy);g.rotate(r);g.scale(Z,Z);g.drawImage(O,-540,-1000);g.restore()}
+  g.globalCompositeOperation='source-over';g=g0;g.drawImage(M,0,0)}
  if(on('fx'))effects(b,next,t)}
 const ready=Promise.all([document.fonts.load('300 50px D'),document.fonts.load('800 50px D')]).then(()=>{
  cards=[card(kara,.95,RED,'Kara'),card(kangha,.95,'#c9c5bd','Kangha'),card(kirpan,.34,'#1b1b1f','Kirpan')];
