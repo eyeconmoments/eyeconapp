@@ -230,6 +230,7 @@ def locate_auto(img, origin, words, ocr_reader=None) -> AutoButton | None:
         if aw.left >= ox + img.width // 4:
             return AutoButton(auto_box, None, "OCR 'Auto' word position (Reset not visible)")
 
+
     # Last resort: scan the right half of the image for pill pairs, confirm "Auto" via OCR.
     # Lumetri Color panel is always on the right side of the Premiere window.
     if ocr_reader:
