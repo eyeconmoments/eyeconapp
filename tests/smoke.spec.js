@@ -383,6 +383,8 @@ test('job card separates the customer link from the Drive folder, and emails onl
     await expect(email).toContainText('within the first 30 days');
     await expect(email).toContainText('at least 2 months');
     await expect(email).not.toContainText('drive.google');
+    if (button === 'Video email') await expect(email).toContainText('docs.google.com/forms');
+    else await expect(email).not.toContainText(/amendment|docs\.google/i);
   }
   expect(errors, `Page errors:\n${errors.join('\n')}`).toHaveLength(0);
 });
