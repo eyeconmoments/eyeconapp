@@ -1,0 +1,2 @@
+/gallery-api  https://eyeconapp.netlify.app/.netlify/functions/client-gallery  200
+/gallery/*    /gallery.html  200

@@ -1788,6 +1788,8 @@ function EyeconMoments() {
 
   const [manualJob, setManualJob] = useState({ jobName:'', customerName:'', shootDate:'', deadline:'', jobType:'photo-video', hasPhotos:true, hasVideo:true, notes:'', shootHours:8, numVideographers:1, numPhotographers:1, videoEditHours:20, photoEditHours:10, customPrice:'' });
   const [uploadedImage, setUploadedImage] = useState(null);
+  const [rtsoOpen, setRtsoOpen] = useState(false);
+  const [rtsoAddressJobId, setRtsoAddressJobId] = useState(null); // job card whose postal address is showing
   const [activityLog, setActivityLog] = useState(() => { try { return JSON.parse(localStorage.getItem('eyecon_activity_log') || '[]'); } catch { return []; } });
   const [setoffLegs, setSetoffLegs] = useState(() => { try { return JSON.parse(localStorage.getItem('eyecon_setoff_legs') || '{}'); } catch { return {}; } });
   const [officeAddress, setOfficeAddress] = useState(() => localStorage.getItem('eyecon_office_address') || '');
@@ -2271,6 +2273,7 @@ function EyeconMoments() {
       })
       .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'jobs' }, ({ new: row }) => {
         setEditingJobs(prev => prev.map(j => j.id === row.id ? rowToJob(row) : j));
+        setArchivedJobsData(prev => prev.map(j => j.id === row.id ? rowToJob(row) : j));
         if (row.archived) {
           setArchivedJobIds(prev => [...new Set([...prev, row.id])]);
         } else {
@@ -2907,6 +2910,19 @@ function EyeconMoments() {
     const loadedIds = new Set(editingJobs.map(j => j.id));
     return [...editingJobs, ...archivedJobsData.filter((j, i, arr) => !loadedIds.has(j.id) && arr.findIndex(x => x.id === j.id) === i)];
   };
+  // Customers ask for their memory stick from their gallery; sentAt is added once it's posted
+  const getStickSent = (job) => (job?.wageEntries || []).filter(e => e.type === 'stick_request' && e.sentAt).sort((a, b) => a.sentAt < b.sentAt ? 1 : -1)[0];
+  const getStickRequest = (job) => (job.wageEntries || []).find(e => e.type === 'stick_request' && !e.sentAt);
+  // Memory sticks waiting to be posted: requested by the customer (even if archived), marked RTSO,
+  // or complete + gallery sent 30+ days ago with no open revisions
+  const getRtsoJobs = () => getAllJobs().filter(job => {
+    if (getStickRequest(job)) return true;
+    if (archivedJobIds.includes(job.id) || job.jobSent) return false;
+    if (job.rtso) return true;
+    if (!isJobFullyComplete(job) || !job.gallerySentAt) return false;
+    if (Math.floor((Date.now() - job.gallerySentAt.getTime()) / 86400000) < 30) return false;
+    return !revisions.some(r => !r.completed && r.title.toLowerCase().includes(job.jobName.toLowerCase()));
+  }).sort((a, b) => (a.shootDate || 0) - (b.shootDate || 0));
   const isJobOnHold = (job) => job.holdUntil && new Date(job.holdUntil) > new Date();
   const isHoldExpired = (job) => job.holdUntil && new Date(job.holdUntil) <= new Date();
   const showNotification = (title, body) => {
@@ -3408,20 +3424,41 @@ function EyeconMoments() {
   };
 
   const markJobSent = async (jobId) => {
-    const job = editingJobs.find(j => j.id === jobId);
+    const job = getAllJobs().find(j => j.id === jobId);
     if (!job) return;
-    const wageEntries = withFinishDate(job, { jobSent: true });
+    // Every posted stick keeps its date, whether or not the customer asked for it
+    const sent = { type: 'stick_request', ...getStickRequest(job), sentAt: new Date().toISOString(), sentBy: currentUser?.name || 'Unknown' };
+    const posted = [...(job.wageEntries || []).filter(e => e !== getStickRequest(job)), sent];
+    const wageEntries = withFinishDate(job, { jobSent: true, wageEntries: posted });
     await db.from('jobs').update({ job_sent: true, archived: true, wage_entries: wageEntries }).eq('id', jobId);
     setEditingJobs(prev => prev.map(j => j.id === jobId ? { ...j, jobSent: true, archived: true, wageEntries } : j));
     setArchivedJobIds(prev => [...new Set([...prev, jobId])]);
-    setArchivedJobsData(prev => [...prev, { ...job, jobSent: true, archived: true, wageEntries }]);
+    setArchivedJobsData(prev => [...prev.filter(j => j.id !== jobId), { ...job, jobSent: true, archived: true, wageEntries }]);
     logActivity('Memory stick sent', job.jobName, '');
     window.__toast(`"${job.jobName}" marked as sent and archived.`, 'success', 5000);
+  };
+
+  // Unticks a memory stick that was marked as sent by mistake
+  const undoStickSent = async (jobId) => {
+    const job = getAllJobs().find(j => j.id === jobId);
+    const last = getStickSent(job);
+    if (!last) return;
+    const { sentAt, sentBy, ...request } = last;
+    const entries = [...job.wageEntries.filter(e => e !== last), ...(request.at ? [request] : [])];
+    const wageEntries = withFinishDate(job, { jobSent: false, wageEntries: entries });
+    const { error } = await db.from('jobs').update({ job_sent: false, archived: false, rtso: true, wage_entries: wageEntries }).eq('id', jobId);
+    if (error) { window.__toast('That could not be saved. Please try again.', 'error', 5000); return; }
+    const restored = { ...job, jobSent: false, archived: false, rtso: true, wageEntries };
+    setEditingJobs(prev => prev.some(j => j.id === jobId) ? prev.map(j => j.id === jobId ? restored : j) : [...prev, restored]);
+    setArchivedJobIds(prev => prev.filter(id => id !== jobId));
+    setArchivedJobsData(prev => prev.filter(j => j.id !== jobId));
+    logActivity('Memory stick unticked', job.jobName, 'Back on the RTSO list');
   };
 
   const markAsRTSO = async (jobId) => {
     const job = editingJobs.find(j => j.id === jobId);
     if (!job) return;
+    setRtsoAddressJobId(jobId);
     await db.from('jobs').update({ rtso: true }).eq('id', jobId);
     setEditingJobs(prev => prev.map(j => j.id === jobId ? { ...j, rtso: true } : j));
     logActivity('Marked RTSO', job.jobName, 'Film sent and files approved by customer');
@@ -3431,6 +3468,48 @@ function EyeconMoments() {
   const saveClientAddress = async (jobId, address) => {
     await db.from('jobs').update({ client_address: address }).eq('id', jobId);
     setEditingJobs(prev => prev.map(j => j.id === jobId ? { ...j, clientAddress: address } : j));
+  };
+
+  // Home screen RTSO button, for admins and managers only (it shows customers' addresses)
+  const renderRtso = () => {
+    if (currentUser?.role !== 'admin' && currentUser?.role !== 'manager') return null;
+    const waiting = getRtsoJobs();
+    const asked = waiting.filter(getStickRequest);
+    const sent = getAllJobs().filter(getStickSent).filter(j => !getStickRequest(j))
+      .sort((a, b) => getStickSent(a).sentAt < getStickSent(b).sentAt ? 1 : -1).slice(0, 30);
+    const day = d => new Date(d).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+    const soft = darkMode ? 'text-gray-300' : 'text-gray-600';
+    const line = (job, ticked) => (
+      <label key={job.id} className={`rounded-lg p-3 border flex items-start gap-3 cursor-pointer ${darkMode ? 'bg-gray-800 border-gray-700' : 'bg-white border-amber-200'}`}>
+        <input type="checkbox" checked={ticked} onChange={() => ticked ? undoStickSent(job.id) : markJobSent(job.id)} className="mt-0.5 w-5 h-5 flex-shrink-0" aria-label={`${job.jobName}: memory stick sent`} />
+        <span className="min-w-0">
+          <span className={`block font-semibold text-sm ${darkMode ? 'text-white' : 'text-gray-800'}`}>{job.jobName}</span>
+          <span className={`block text-xs ${soft}`}>{ticked ? `Sent ${day(getStickSent(job).sentAt)} by ${getStickSent(job).sentBy}` : getStickRequest(job) ? `Customer requested this on ${day(getStickRequest(job).at)}` : 'Ready to send off'}</span>
+          {!ticked && <span className={`block text-sm mt-1 break-words ${darkMode ? 'text-gray-200' : 'text-gray-800'}`}>📮 {job.clientAddress || 'No postal address yet. Add it in the RTSO list in Jobs.'}</span>}
+        </span>
+      </label>
+    );
+    return (
+      <div className={`rounded-xl border-2 ${asked.length ? (darkMode ? 'bg-amber-900 border-amber-500' : 'bg-amber-50 border-amber-400') : (darkMode ? 'bg-gray-800 border-gray-700' : 'bg-white border-gray-200')}`}>
+        <button className="w-full p-4 text-left flex items-center justify-between gap-3" aria-expanded={rtsoOpen} onClick={() => setRtsoOpen(o => !o)}>
+          <span className="min-w-0">
+            <span className={`block font-bold ${darkMode ? 'text-amber-300' : 'text-amber-800'}`}>📦 RTSO ({waiting.length})</span>
+            <span className={`block text-xs ${soft}`}>
+              {asked.length ? `${asked.map(j => j.jobName).join(', ')} requested a memory stick` : waiting.length ? 'Memory sticks ready to send off' : 'No memory sticks waiting'}
+            </span>
+          </span>
+          <span className={`text-xs flex-shrink-0 ${soft}`}>{rtsoOpen ? '▲ Hide' : '▼ Show'}</span>
+        </button>
+        {rtsoOpen && (
+          <div className="px-4 pb-4 space-y-2">
+            {waiting.length > 0 && <p className={`text-xs ${soft}`}>Tick each one once it's posted. The job is then archived.</p>}
+            {waiting.map(job => line(job, false))}
+            {sent.length > 0 && <p className={`text-xs font-bold pt-2 ${soft}`}>Already sent</p>}
+            {sent.map(job => line(job, true))}
+          </div>
+        )}
+      </div>
+    );
   };
 
   const toggleAiEdited = async (jobId) => {
@@ -8074,6 +8153,8 @@ Notes: ${j.notes || 'none'}`;
             );
           })()}
 
+          {currentView === 'employee-dashboard' && renderRtso()}
+
           {/* Today's Event — Go Live banner (pinned near top) */}
           {currentView === 'employee-dashboard' && (() => {
             const todayMidnight2 = new Date(); todayMidnight2.setHours(0,0,0,0);
@@ -10654,6 +10735,8 @@ Notes: ${j.notes || 'none'}`;
               </div>
             );
           })()}
+
+          {renderRtso()}
 
           {/* B-layout: 2×2 alert bento grid */}
           {(() => {
@@ -16337,16 +16420,7 @@ The Eyecon Moments Team
     const onHoldJobsList = editingJobs.filter(job => !archivedJobIds.includes(job.id) && (isJobOnHold(job) || isHoldExpired(job)))
       .filter(job => !jobSearchQuery || job.jobName.toLowerCase().includes(jobSearchQuery.toLowerCase()) || job.customerName.toLowerCase().includes(jobSearchQuery.toLowerCase()));
 
-    // RTSO: manually marked, or complete + gallery sent 30+ days ago with no open revisions
-    const rtsoJobs = editingJobs.filter(job => {
-      if (archivedJobIds.includes(job.id) || job.jobSent) return false;
-      if (job.rtso) return true;
-      if (!isJobFullyComplete(job)) return false;
-      if (!job.gallerySentAt) return false;
-      const daysSince = Math.floor((Date.now() - job.gallerySentAt.getTime()) / 86400000);
-      if (daysSince < 30) return false;
-      return !revisions.some(r => !r.completed && r.title.toLowerCase().includes(job.jobName.toLowerCase()));
-    });
+    const rtsoJobs = getRtsoJobs();
     const readyToSendJobs = rtsoJobs;
 
     // Pipeline stages for Kanban
@@ -16664,6 +16738,11 @@ The Eyecon Moments Team
                           {job.rtso && <span className="text-xs px-1.5 py-0.5 rounded font-semibold bg-purple-500 text-white">RTSO</span>}
                         </div>
                         <p className={`text-xs ${darkMode ? 'text-gray-400' : 'text-gray-500'}`}>{job.customerName}</p>
+                        {getStickRequest(job) && (
+                          <p className={`text-xs mt-0.5 font-semibold ${darkMode ? 'text-purple-300' : 'text-purple-700'}`}>
+                            Customer requested this on {new Date(getStickRequest(job).at).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })}
+                          </p>
+                        )}
                         {job.gallerySentAt && (
                           <p className={`text-xs mt-0.5 ${darkMode ? 'text-amber-400' : 'text-amber-700'}`}>
                             Gallery sent {Math.floor((Date.now() - job.gallerySentAt.getTime()) / 86400000)} days ago
@@ -17310,6 +17389,9 @@ The Eyecon Moments Team
                     })()}
 
                     <div className="flex flex-col gap-2">
+                      {job.rtso && !job.jobSent && !isArchived && rtsoAddressJobId === job.id && (
+                        <p className={`mb-2 p-3 rounded-lg text-sm break-words ${darkMode ? 'bg-gray-700 text-gray-200' : 'bg-purple-50 text-gray-800'}`}>📮 {job.clientAddress || 'No postal address yet. Add it in the RTSO list at the top of Jobs.'}</p>
+                      )}
                       <div className="flex gap-2">
                       {!isArchived && !job.jobSent && !job.rtso && (currentUser?.role === 'admin' || currentUser?.role === 'manager') && (
                         <button onClick={() => {
@@ -17320,9 +17402,10 @@ The Eyecon Moments Team
                         </button>
                       )}
                       {job.rtso && !job.jobSent && !isArchived && (
-                        <span className="flex-1 px-3 py-2 rounded text-sm font-semibold text-center bg-purple-100 text-purple-700">
+                        <button aria-expanded={rtsoAddressJobId === job.id} onClick={() => setRtsoAddressJobId(id => id === job.id ? null : job.id)}
+                          className="flex-1 px-3 py-2 rounded text-sm font-semibold text-center bg-purple-100 text-purple-700 hover:bg-purple-200">
                           📦 RTSO
-                        </span>
+                        </button>
                       )}
                       {isJobFullyComplete(job) && !isArchived && !job.jobSent && (
                         <button onClick={() => {
@@ -17776,7 +17859,8 @@ The Eyecon Moments Team
               : 'We would advise you to download the photos to keep them in full quality.',
             `Please let us know what you think of our work. Amendments can be made if you so wish. Write them out clearly${isVideo ? ' with timestamps' : ', with the photo names,'} using the form below. This should be completed no later than 30 days after this email, after which the files will be automatically deleted from our hard drive.`,
             AMENDMENTS_URL,
-            'As part of our quality assurance we usually send files online prior to burning them onto a stick. Once we get the thumbs up from yourselves we will post your completed memory stick to you.',
+            'IMPORTANT: YOUR MEMORY STICK\nYou can only ask for your memory stick within the first 30 days after this email. When you are happy with everything, press "Request your memory stick" at the bottom of your gallery and enter your postal address. If we have not heard from you after 30 days, we will assume you are happy to keep your files on your phone or computer, and it will be up to you to download them.',
+            'IMPORTANT: DOWNLOAD YOUR FILES\nYour gallery will not be online forever. We will keep it up for at least 2 months, but we cannot promise how long it will stay after that. Please download everything now and keep your own backup.',
             'Kind regards,\nEyecon Moments',
           ].join('\n\n');
           return (

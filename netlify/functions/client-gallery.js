@@ -3,7 +3,9 @@
 // POST { action:'link', job_id }        staff only (Bearer token from qc-admin login)
 //   → { url, code, names, saveNames, files }   the private link and access code for one job
 // POST { action:'open', token, code }   public
-//   → { names, date, sections } once the link AND the code are right
+//   → { names, date, sections, stickAsked, stickDaysLeft } once the link AND the code are right
+// POST { action:'stick', token, code, address }   public, same checks
+//   → { ok } after marking the job RTSO with the customer's postal address and telling admins
 //
 // Links are never stored: the token is the job id plus an HMAC made with a server-only
 // secret, so it can't be guessed or read from the jobs table. The code is the event
@@ -13,7 +15,8 @@
 // Env: SUPABASE_SERVICE_ROLE_KEY.
 // Optional: GOOGLE_SERVICE_ACCOUNT_JSON (reads Drive through its API; without it, folders shared as
 // "Anyone with the link" are read from their public page), ANTHROPIC_API_KEY (reads the couple's names out of the job name; rules are used without it),
-// GALLERY_BASE_URL (e.g. https://gallery.eyeconmoments.co.uk), GALLERY_LINK_SECRET.
+// GALLERY_BASE_URL (default https://eyeconmoments.co.uk, where the gallery page is published),
+// GALLERY_LINK_SECRET, VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY (memory stick notifications).
 const { createHmac, createSign, timingSafeEqual } = require('crypto');
 
 const SUPABASE_URL = 'https://wgqamqzlfnjcqyprphkw.supabase.co';
@@ -21,6 +24,7 @@ const FOLDER = 'application/vnd.google-apps.folder';
 const MAX_WRONG = 5;
 const LOCK_MINUTES = 15;
 const MAX_FILES = 6000;
+const STICK_DAYS = 30; // how long after the gallery email a memory stick can be requested
 
 const reply = (statusCode, body) => ({
   statusCode,
@@ -130,7 +134,7 @@ function folderId(url) {
 }
 
 async function getJob(id) {
-  const rows = await sb(`jobs?id=eq.${encodeURIComponent(id)}&select=id,job_name,customer_name,shoot_date,wage_entries`);
+  const rows = await sb(`jobs?id=eq.${encodeURIComponent(id)}&select=id,job_name,customer_name,shoot_date,wage_entries,notes,client_address,gallery_sent_at`);
   return rows && rows[0] ? rows[0] : null;
 }
 
@@ -309,7 +313,7 @@ async function staffLink(event, body) {
     }
     return reply(502, { error: 'Google Drive did not answer. Please try again in a minute.' });
   }
-  const base = (process.env.GALLERY_BASE_URL || 'https://eyeconapp.netlify.app').replace(/\/+$/, '');
+  const base = (process.env.GALLERY_BASE_URL || 'https://eyeconmoments.co.uk').replace(/\/+$/, '');
   // Worked out once; the app saves it on the job, where staff can correct it
   const newNames = deliveryEntry(job)?.galleryNames ? '' : await namesByAI(job, body.clientApiKey);
   return reply(200, {
@@ -318,22 +322,75 @@ async function staffLink(event, body) {
   });
 }
 
-async function openGallery(body) {
+// The job behind a private link, only if the code is right too. Otherwise { refused }.
+async function customerJob(body) {
   const jobId = jobIdFromToken(body.token);
-  if (!jobId) return reply(404, { error: 'not_found' });
+  if (!jobId) return { refused: reply(404, { error: 'not_found' }) };
   const job = await getJob(jobId);
   const code = job && codeFor(job);
-  if (!code) return reply(404, { error: 'not_found' });
-  if (!await countTry(jobId)) return reply(429, { error: 'locked', minutes: LOCK_MINUTES });
-  if (String(body.code || '').replace(/\D/g, '') !== code) return reply(401, { error: 'wrong_code' });
+  if (!code) return { refused: reply(404, { error: 'not_found' }) };
+  if (!await countTry(jobId)) return { refused: reply(429, { error: 'locked', minutes: LOCK_MINUTES }) };
+  if (String(body.code || '').replace(/\D/g, '') !== code) return { refused: reply(401, { error: 'wrong_code' }) };
   await clearTries(jobId);
+  return { job };
+}
 
+// Asked for and not posted yet; the app adds sentAt when staff mark it as sent
+const waitingStick = job => (job.wage_entries || []).find(e => e.type === 'stick_request' && !e.sentAt);
+
+// Counts from the latest gallery email; null when none has been sent from the app
+const stickDaysLeft = job => (job.gallery_sent_at
+  ? Math.max(0, Math.ceil(STICK_DAYS - (Date.now() - new Date(job.gallery_sent_at)) / 86400000)) : null);
+
+async function tellAdmins(title, body) {
+  if (!process.env.VAPID_PUBLIC_KEY || !process.env.VAPID_PRIVATE_KEY) return;
+  const webPush = require('web-push');
+  webPush.setVapidDetails('mailto:eyecon.moments@gmail.com', process.env.VAPID_PUBLIC_KEY, process.env.VAPID_PRIVATE_KEY);
+  const admins = await sb('employees?role=in.(admin,manager)&select=id');
+  if (!admins.length) return;
+  const rows = await sb(`push_subscriptions?employee_id=in.(${admins.map(a => a.id).join(',')})&select=subscription`);
+  await Promise.allSettled(rows.map(async r => webPush.sendNotification(
+    typeof r.subscription === 'string' ? JSON.parse(r.subscription) : r.subscription,
+    JSON.stringify({ title, body, icon: '/logo.png' }), { timeout: 5000 },
+  )));
+}
+
+async function requestStick(body) {
+  const { job, refused } = await customerJob(body);
+  if (refused) return refused;
+  if (stickDaysLeft(job) === 0) return reply(410, { error: 'stick_closed' });
+  const address = String(body.address || '').split(/[\r\n]+/).map(l => l.replace(/\s+/g, ' ').trim()).filter(Boolean).join(', ');
+  if (address.length < 10 || address.length > 400) return reply(400, { error: 'address' });
+  if (waitingStick(job) && job.client_address === address) return reply(200, { ok: true });
+
+  const now = new Date();
+  const day = now.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Europe/London' });
+  const replaced = job.client_address && job.client_address !== address ? ` (address before: ${job.client_address})` : '';
+  await sb(`jobs?id=eq.${encodeURIComponent(job.id)}`, {
+    method: 'PATCH', prefer: 'return=minimal',
+    body: {
+      rtso: true,
+      client_address: address,
+      notes: `${job.notes || ''}\n[${day}] Customer requested their memory stick from the gallery, to: ${address}${replaced}`,
+      wage_entries: [...(job.wage_entries || []).filter(e => e !== waitingStick(job)), { type: 'stick_request', at: now.toISOString() }],
+    },
+  });
+  await tellAdmins('📦 Memory stick requested', `${coupleNames(job)} asked for their memory stick (RTSO). The address is on the job.`)
+    .catch(e => console.error('gallery push:', e.message));
+  return reply(200, { ok: true });
+}
+
+async function openGallery(body) {
+  const { job, refused } = await customerJob(body);
+  if (refused) return refused;
   const root = folderId(deliveryEntry(job)?.url);
   const gallery = root ? await readGallery(root) : { sections: [] };
   return reply(200, {
     names: coupleNames(job),
     date: job.shoot_date.slice(0, 10),
     sections: gallery.sections,
+    stickAsked: !!waitingStick(job),
+    stickDaysLeft: stickDaysLeft(job),
   });
 }
 
@@ -345,6 +402,7 @@ exports.handler = async (event) => {
   try {
     if (body.action === 'link') return await staffLink(event, body);
     if (body.action === 'open') return await openGallery(body);
+    if (body.action === 'stick') return await requestStick(body);
     return reply(400, { error: 'Unknown action' });
   } catch (e) {
     console.error('client-gallery:', e);

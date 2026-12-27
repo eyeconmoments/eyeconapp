@@ -25,6 +25,7 @@ function load({ job, ai, folderPage } = {}) {
     const url = new URL(String(input));
     if (url.hostname.endsWith('supabase.co')) {
       const q = url.searchParams;
+      if (url.pathname.endsWith('/jobs') && init.method === 'PATCH') { Object.assign(world.jobs[q.get('id').slice(3)], JSON.parse(init.body)); return json(null); }
       if (url.pathname.endsWith('/jobs')) return json([world.jobs[q.get('id').slice(3)]].filter(Boolean));
       if (url.pathname.endsWith('/qc_sessions')) return json(q.get('token') === 'eq.staff' ? [{ role: 'admin' }] : []);
       if (init.method === 'POST') { world.tries.push(JSON.parse(init.body).username_lc); return json(null); }
@@ -68,6 +69,34 @@ test('gallery link is staff only, and opens only with the right code', async () 
   expect(open.names).toBe('Saf & Farhan');
   expect(open.sections.map(s => [s.title, s.files.map(f => f.id)])).toEqual([['', ['v']], ['Nikaah', ['p']]]);
   expect(open.sections[1].files[0]).toMatchObject({ kind: 'photo', w: 4000, h: 6000 });
+});
+
+test('memory stick request marks the job RTSO with the address, and keeps earlier notes', async () => {
+  delete process.env.VAPID_PUBLIC_KEY;
+  const call = load({ job: { notes: 'Call first', client_address: 'Old house, Leeds LS1 1AA' } });
+  const token = (await call({ action: 'link', job_id: 7 }, 'staff')).url.split('/').pop();
+  const address = 'Saf Khan\n12 High Street\n Blackburn  BB2 1AX\n';
+  expect(await call({ action: 'stick', token, code: '0000', address })).toMatchObject({ status: 401 });
+  expect(await call({ action: 'stick', token, code: '2901', address: 'x' })).toMatchObject({ status: 400, error: 'address' });
+  expect(world.jobs[7].rtso).toBeUndefined();
+  expect(await call({ action: 'stick', token, code: '2901', address })).toMatchObject({ status: 200, ok: true });
+  await call({ action: 'stick', token, code: '2901', address }); // sent twice: recorded once
+  const job = world.jobs[7];
+  expect(job).toMatchObject({ rtso: true, client_address: 'Saf Khan, 12 High Street, Blackburn BB2 1AX' });
+  expect(job.notes).toMatch(/^Call first\n\[.*requested their memory stick.*address before: Old house, Leeds LS1 1AA\)$/);
+  expect(job.wage_entries.map(e => e.type)).toEqual(['delivery_link', 'stick_request']);
+  expect(await call({ action: 'open', token, code: '2901' })).toMatchObject({ status: 200, stickAsked: true });
+});
+
+test('memory stick can be requested for 30 days after the gallery email', async () => {
+  const daysAgo = n => new Date(Date.now() - n * 86400000).toISOString();
+  for (const [sent, left] of [[null, null], [0, 30], [10, 20], [29, 1], [31, 0]]) {
+    const call = load({ job: { gallery_sent_at: sent === null ? null : daysAgo(sent) } });
+    const token = (await call({ action: 'link', job_id: 7 }, 'staff')).url.split('/').pop();
+    expect((await call({ action: 'open', token, code: '2901' })).stickDaysLeft).toBe(left);
+    const asked = await call({ action: 'stick', token, code: '2901', address: '12 High Street, Blackburn BB2 1AX' });
+    expect(asked.status).toBe(left === 0 ? 410 : 200);
+  }
 });
 
 test('five wrong codes lock a gallery, even for the right code', async () => {

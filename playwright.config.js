@@ -14,10 +14,8 @@ export default defineConfig({
       args: ['--no-sandbox', '--disable-dev-shm-usage'],
     },
   },
-  webServer: {
-    command: 'npm run preview',
-    url: 'http://localhost:4173',
-    reuseExistingServer: true,
-    timeout: 30000,
-  },
+  webServer: [
+    { command: 'npm run preview', url: 'http://localhost:4173', reuseExistingServer: true, timeout: 30000 },
+    { command: 'npx vite preview --config vite.gallery.config.js', url: 'http://localhost:4174/gallery.html', reuseExistingServer: true, timeout: 30000 },
+  ],
 });
