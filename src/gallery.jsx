@@ -59,13 +59,27 @@ function Picture({ file, px, className = '', onSize, ...rest }) {
     onError={() => { if (tries < 4) timer.current = setTimeout(() => setTries(t => t + 1), tries * 2500 + Math.random() * 800); }} />;
 }
 
-function Stage({ children }) {
+// The couple's own pictures, blended into each other and blurred. Only drawn once the code is right.
+function Collage({ files }) {
+  const panels = files.slice(0, 3).map((f, n) => [f, files[n + 3]].filter(Boolean));
+  return <div className="collage" aria-hidden="true">{panels.map((pair, n) => <div key={n} style={{ '--n': n }}>{pair.map(f => <Picture key={f.id} file={f} px={900} alt="" />)}</div>)}</div>;
+}
+
+// AI's choice of pictures of the couple, topped up with others from across the day
+function coverFiles({ cover = [], sections }) {
+  const files = sections.flatMap(s => s.files);
+  const chosen = cover.map(id => files.find(f => f.id === id)).filter(Boolean);
+  if (chosen.length >= 3) return chosen.slice(0, 6);
+  const photos = files.filter(f => f.kind === 'photo' && !chosen.includes(f));
+  const rest = photos.length ? photos : files.filter(f => f.kind === 'video' && !chosen.includes(f));
+  const need = Math.min(6 - chosen.length, rest.length);
+  return [...chosen, ...Array.from({ length: need }, (_, i) => rest[Math.floor((i + .5) * rest.length / need)])];
+}
+
+function Stage({ children, cover = [] }) {
   return (
     <header className="stage">
-      <picture>
-        <source media="(max-aspect-ratio: 4/5)" srcSet="/gallery-files/tall.webp" />
-        <img className="art" src="/gallery-files/wide.webp" alt="" />
-      </picture>
+      {cover.length > 0 && <Collage files={cover} />}
       <a className="brand" href={SITE + '/' + FROM_GALLERY} target="_blank" rel="noopener noreferrer">
         <img src="/gallery-files/logo.png" alt="" /> Eyecon Moments
       </a>
@@ -117,14 +131,100 @@ function Lock({ onOpen, firstError }) {
   );
 }
 
+// Zoom for the photo on screen: pinch or double-tap on phones, wheel, double-click or buttons on
+// computers, and drag to look around. Moves the picture directly, so it stays smooth.
+function useZoom(strip, i, isPhoto) {
+  const [zoom, setZoom] = useState(1);
+  const now = useRef({ s: 1, x: 0, y: 0 });
+  const dragged = useRef(false); // the click that ends a drag isn't a tap
+  const tools = useRef({});
+  useEffect(() => {
+    const area = strip.current, el = area.children[i].querySelector('.photo');
+    const reset = () => { now.current = { s: 1, x: 0, y: 0 }; setZoom(1); if (el) el.style.transform = ''; };
+    tools.current = { by: () => {}, toggle: () => {} };
+    if (!isPhoto || !el) return reset;
+
+    const move = (s, x, y, smooth) => {
+      const { clientWidth: w, clientHeight: h } = area, img = el.querySelector('img');
+      const ratio = img.naturalWidth ? img.naturalWidth / img.naturalHeight : w / h;
+      s = Math.min(6, Math.max(1, s));
+      const roomX = Math.max(0, (Math.min(w, h * ratio) * s - w) / 2), roomY = Math.max(0, (Math.min(h, w / ratio) * s - h) / 2);
+      now.current = { s, x: Math.min(roomX, Math.max(-roomX, x)), y: Math.min(roomY, Math.max(-roomY, y)) };
+      el.style.transition = smooth ? 'transform .25s' : 'none';
+      el.style.transform = `translate(${now.current.x}px,${now.current.y}px) scale(${s})`;
+      setZoom(s);
+    };
+    const middle = () => [area.clientWidth / 2, area.clientHeight / 2];
+    // Zooms while keeping the same spot of the picture under the finger or mouse
+    const zoomAt = (s, cx, cy, smooth, from = now.current, fx = cx, fy = cy) => {
+      const [mx, my] = middle();
+      s = Math.min(6, Math.max(1, s));
+      move(s, cx - mx - (fx - mx - from.x) * s / from.s, cy - my - (fy - my - from.y) * s / from.s, smooth);
+    };
+    const toggle = (x, y) => zoomAt(now.current.s > 1 ? 1 : 2.5, x, y, true);
+    tools.current = { by: f => zoomAt(now.current.s * f < 1.1 ? 1 : now.current.s * f, ...middle(), true), toggle };
+
+    let hold = null, tap = null, last = null;
+    const spot = ts => (ts.length > 1
+      ? { x: (ts[0].clientX + ts[1].clientX) / 2, y: (ts[0].clientY + ts[1].clientY) / 2, d: Math.hypot(ts[0].clientX - ts[1].clientX, ts[0].clientY - ts[1].clientY) }
+      : { x: ts[0].clientX, y: ts[0].clientY, d: 0 });
+    const grip = ts => { hold = ts.length && (ts.length > 1 || now.current.s > 1) ? { ...spot(ts), from: now.current } : null; };
+    const touchStart = e => {
+      tap = e.touches.length === 1 ? { ...spot(e.touches), at: Date.now() } : null;
+      if (e.touches.length > 1) { last = null; e.preventDefault(); }
+      grip(e.touches);
+    };
+    const touchMove = e => {
+      if (!hold) return;
+      e.preventDefault();
+      const p = spot(e.touches);
+      zoomAt(hold.d && p.d ? hold.from.s * p.d / hold.d : hold.from.s, p.x, p.y, false, hold.from, hold.x, hold.y);
+    };
+    const touchEnd = e => {
+      if (!e.touches.length && now.current.s < 1.1 && now.current.s > 1) move(1, 0, 0, true);
+      grip(e.touches);
+      const t = e.changedTouches[0];
+      if (!tap || Date.now() - tap.at > 300 || Math.hypot(t.clientX - tap.x, t.clientY - tap.y) > 12) { last = null; return; }
+      if (last && Date.now() - last.at < 300 && Math.hypot(t.clientX - last.x, t.clientY - last.y) < 40) {
+        last = null; e.preventDefault(); tools.current.cancelTap?.(); toggle(t.clientX, t.clientY);
+      } else last = { x: t.clientX, y: t.clientY, at: Date.now() };
+    };
+    const wheel = e => {
+      if (!e.ctrlKey && Math.abs(e.deltaX) > Math.abs(e.deltaY)) return; // sideways still changes photo
+      e.preventDefault();
+      const d = e.deltaY * (e.deltaMode === 1 ? 30 : 1) * (e.ctrlKey ? 4 : 1);
+      zoomAt(now.current.s * Math.exp(-Math.max(-250, Math.min(250, d)) * .002), e.clientX, e.clientY, false);
+    };
+    let mouse = null;
+    const down = e => { dragged.current = false; if (e.button === 0 && now.current.s > 1) { mouse = { x: e.clientX, y: e.clientY, from: now.current }; e.preventDefault(); } };
+    const drag = e => {
+      if (!mouse) return;
+      const dx = e.clientX - mouse.x, dy = e.clientY - mouse.y;
+      if (Math.hypot(dx, dy) > 4) dragged.current = true;
+      move(mouse.from.s, mouse.from.x + dx, mouse.from.y + dy, false);
+    };
+    const up = () => { mouse = null; };
+    const resized = () => move(1, 0, 0, false);
+    const on = [[area, 'touchstart', touchStart], [area, 'touchmove', touchMove], [area, 'touchend', touchEnd], [area, 'touchcancel', touchEnd], [area, 'wheel', wheel],
+      [area, 'mousedown', down], [window, 'mousemove', drag], [window, 'mouseup', up], [window, 'resize', resized]];
+    on.forEach(([t, name, fn]) => t.addEventListener(name, fn, { passive: false }));
+    return () => { on.forEach(([t, name, fn]) => t.removeEventListener(name, fn)); reset(); };
+  }, [i]);
+  return { zoom, now, dragged, tools };
+}
+
 // Full-screen viewer that behaves like a phone's photo app: swipe between photos (native
-// scroll snapping), pinch to zoom, tap to hide the buttons, pull down or press Back to close.
+// scroll snapping), zoom (above), tap to hide the buttons, pull down or press Back to close.
 function Viewer({ files, start, onClose }) {
   const [i, setI] = useState(start);
   const [bare, setBare] = useState(false);
   const box = useRef(), strip = useRef(), touch = useRef(null), at = useRef(start);
   const file = files[i];
-  const zoomed = () => (window.visualViewport?.scale || 1) > 1.05;
+  const { zoom, now, dragged, tools } = useZoom(strip, i, file.kind === 'photo');
+  const zoomed = () => now.current.s > 1 || (window.visualViewport?.scale || 1) > 1.05;
+  const tapTimer = useRef();
+  tools.current.cancelTap = () => clearTimeout(tapTimer.current);
+  useEffect(() => () => clearTimeout(tapTimer.current), []);
   const jump = (n, behavior) => strip.current.scrollTo({ left: n * strip.current.clientWidth, behavior });
   const go = step => {
     const n = Math.min(files.length - 1, Math.max(0, at.current + step));
@@ -163,9 +263,11 @@ function Viewer({ files, start, onClose }) {
       onKeyDown={e => {
         if (e.key === 'ArrowRight') { e.preventDefault(); go(1); }
         if (e.key === 'ArrowLeft') { e.preventDefault(); go(-1); }
+        if (e.key === '+' || e.key === '=') tools.current.by(1.6);
+        if (e.key === '-') tools.current.by(1 / 1.6);
         if (e.key === 'Escape') close();
       }}>
-      <div className="strip" ref={strip} tabIndex={-1}
+      <div className={`strip ${file.kind === 'photo' ? 'photos' : ''} ${zoom > 1 ? 'zoomed' : ''}`} ref={strip} tabIndex={-1}
         onScroll={e => {
           const n = Math.round(e.currentTarget.scrollLeft / e.currentTarget.clientWidth);
           if (n !== at.current && files[n]) { at.current = n; setI(n); }
@@ -177,16 +279,28 @@ function Viewer({ files, start, onClose }) {
           if (dy > 90 && dy > Math.abs(dx) * 1.8) close();
         }}>
         {files.map((f, n) => (
-          <div className="slide" key={f.id} aria-hidden={n !== i} onClick={() => f.kind === 'photo' && setBare(b => !b)}>
+          <div className="slide" key={f.id} aria-hidden={n !== i} 
+            onClick={() => {
+              if (f.kind !== 'photo' || dragged.current) return;
+              clearTimeout(tapTimer.current); // wait a moment: it may be a double tap
+              tapTimer.current = setTimeout(() => setBare(b => !b), 280);
+            }}
+            onDoubleClick={e => { clearTimeout(tapTimer.current); if (!dragged.current) tools.current.toggle(e.clientX, e.clientY); }}>
             {Math.abs(n - i) <= 2 && (f.kind === 'video' && n === i
               // No pop-ups: the player's own "open" button would lead out to Google Drive
               ? <iframe src={`https://drive.google.com/file/d/${encodeURIComponent(f.id)}/preview`} title={plainName(f.name)} allow="autoplay; fullscreen" allowFullScreen sandbox="allow-scripts allow-same-origin allow-presentation" />
-              : <><Picture file={f} px={700} alt="" aria-hidden="true" />{f.kind === 'photo' && Math.abs(n - i) <= 1 && <Picture file={f} px={2400} alt={plainName(f.name)} />}</>)}
+              : <div className="photo"><Picture file={f} px={700} alt="" aria-hidden="true" draggable={false} />
+                {f.kind === 'photo' && Math.abs(n - i) <= 1 && <Picture file={f} px={2400} alt={plainName(f.name)} draggable={false} />}
+                {n === i && zoom > 1.4 && <Picture file={f} px={4800} alt="" aria-hidden="true" draggable={false} />}</div>)}
           </div>
         ))}
       </div>
       <div className="top">
         <span>{plainName(file.name)}</span>
+        {file.kind === 'photo' && <>
+          {zoom > 1 && <button className="icon" onClick={() => tools.current.by(1 / 1.6)} aria-label="Zoom out"><Icon d="M5 12h14" /></button>}
+          <button className="icon" onClick={() => tools.current.by(1.6)} disabled={zoom >= 6} aria-label="Zoom in"><Icon d="M12 5v14M5 12h14" /></button>
+        </>}
         <a className="icon" href={downloadUrl(file)} download aria-label="Download"><Icon d={DOWN} /></a>
         <button className="icon" onClick={close} aria-label="Close"><Icon d="M6 6l12 12M18 6 6 18" /></button>
       </div>
@@ -312,6 +426,7 @@ function Gallery({ data, code }) {
   const [current, setCurrent] = useState('part-0');
   const all = useDownloadAll();
   const sections = useMemo(() => data.sections.map(s => ({ ...s, title: s.title || (data.sections.length > 1 ? 'Highlights' : 'Your gallery') })), [data]);
+  const cover = useMemo(() => coverFiles(data), [data]);
   const viewable = useMemo(() => sections.flatMap(s => [...s.files.filter(f => f.kind === 'video'), ...s.files.filter(f => f.kind === 'photo')]), [sections]);
   useEffect(() => { document.title = `${data.names} | Eyecon Moments`; }, []);
   useEffect(() => {
@@ -322,7 +437,7 @@ function Gallery({ data, code }) {
   return (
     <>
       <div inert={viewing !== null ? '' : undefined}>
-      <Stage>
+      <Stage cover={cover}>
         <div className="welcome">
           <h1 className="names">{data.names}</h1>
           <p className="when">{longDate(data.date)}</p>

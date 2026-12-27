@@ -5045,7 +5045,7 @@ function EyeconMoments() {
   // date (DDMM). The server makes the link, so only signed-in admins and managers can get one.
   const isDriveFolderLink = (url) => /^https:\/\/drive\.google\.com\/.*(folders\/|open\?)/.test(url || '');
 
-  const fetchCustomerGallery = async (jobId, isRetry = false) => {
+  const fetchCustomerGallery = async (jobId, action = 'link', isRetry = false) => {
     let token = isRetry ? '' : qcToken;
     if (!token && currentUser?.pin != null) {
       const login = await fetch('/.netlify/functions/qc-admin?action=login', {
@@ -5061,11 +5061,11 @@ function EyeconMoments() {
     const res = await fetch('/.netlify/functions/client-gallery', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-      body: JSON.stringify({ action: 'link', job_id: jobId, ...(anthropicKey ? { clientApiKey: anthropicKey } : {}) }),
+      body: JSON.stringify({ action, job_id: jobId, ...(anthropicKey ? { clientApiKey: anthropicKey } : {}) }),
     });
-    if (res.status === 401 && !isRetry) return fetchCustomerGallery(jobId, true);
+    if (res.status === 401 && !isRetry) return fetchCustomerGallery(jobId, action, true);
     const data = await res.json().catch(() => ({}));
-    if (!res.ok || !data.url) throw new Error(data.error || 'Could not get the gallery link. Please try again.');
+    if (!res.ok || !(data.url || data.cover)) throw new Error(data.error || 'Could not get the gallery link. Please try again.');
     return data;
   };
 
@@ -5084,6 +5084,12 @@ function EyeconMoments() {
       // The customer's page reads the names from the job, so what AI worked out is kept there
       if (gallery.saveNames) await saveDeliveryEntry(job.id, { galleryNames: gallery.names });
       put(gallery);
+      // AI picks the couple's best pictures for the page's background; nobody has to wait for it
+      if (gallery.needsCover) {
+        fetchCustomerGallery(job.id, 'cover')
+          .then(({ cover }) => cover?.length && saveDeliveryEntry(job.id, { galleryCover: cover }))
+          .catch(e => console.error('Gallery background:', e.message));
+      }
       return gallery;
     } catch (e) {
       put({ error: e.message });
