@@ -125,7 +125,8 @@ def _norm(s: str) -> str:
     return "".join(ch for ch in s.lower() if ch.isalnum())
 
 
-BELOW_LABELS = ("intensity", "color", "colour", "white", "temperature")
+BELOW_LABELS = ("intensity", "color", "colour", "white", "temperature",
+                 "tone", "saturation", "vibrance", "output", "hdr", "exposure")
 
 
 def locate_auto(img, origin, words, ocr_reader=None) -> AutoButton | None:

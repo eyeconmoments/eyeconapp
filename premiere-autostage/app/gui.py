@@ -114,13 +114,53 @@ class App:
         self.progress_text = tk.StringVar(value="")
         ttk.Label(prog, textvariable=self.progress_text, font=("Segoe UI", 10, "bold")).pack(anchor="w", pady=(2, 0))
 
+        # -- tools (placed above log so they're always visible) ---------------
+        tools = ttk.Frame(root, padding=(8, 2, 8, 2))
+        tools.pack(fill="x")
+        self.btn_install = ttk.Button(tools, text="Install Premiere panel", command=self.install_panel)
+        self.btn_diag = ttk.Button(tools, text="Run diagnostics", command=self.run_diag)
+        self.btn_warp = ttk.Button(tools, text="Watch Warp status (3 min)", command=self.run_warp)
+        self.btn_calibrate = ttk.Button(tools, text="Calibrate Auto button", command=self.calibrate_auto)
+        self.btn_debug = ttk.Button(tools, text="Save debug report", command=self.save_debug_report)
+        self.btn_dup = ttk.Button(tools, text="Find duplicate Lumetri", command=self.find_duplicate_lumetri)
+        for b in (self.btn_install, self.btn_diag, self.btn_warp, self.btn_calibrate, self.btn_debug, self.btn_dup):
+            b.pack(side="left", padx=(0, 6))
+        ttk.Button(tools, text="Open report folder", command=self.open_folder).pack(side="right")
+        ttk.Button(tools, text="Check for updates", command=lambda: self.check_updates(quiet=False)).pack(side="right", padx=(0, 6))
+        ttk.Button(tools, text="Copy log", command=self.copy_log).pack(side="right", padx=6)
+        ttk.Button(tools, text="Install on this PC + shortcuts", command=self.install_here).pack(side="right")
+
+        # -- log -----------------------------------------------------------
         self.text = scrolledtext.ScrolledText(root, wrap="none", font=("Consolas", 9))
-        self.text.pack(fill="both", expand=True, padx=8, pady=8)
+        self.text.pack(fill="both", expand=True, padx=8, pady=(4, 4))
         self.text.configure(state="disabled")
 
+        # -- settings (scrollable so they never overflow) ------------------
+        _sc_outer = ttk.Frame(root)
+        _sc_outer.pack(fill="x", padx=0, pady=0)
+        _sc_canvas = tk.Canvas(_sc_outer, height=185, highlightthickness=0)
+        _sc_scroll = ttk.Scrollbar(_sc_outer, orient="vertical", command=_sc_canvas.yview)
+        _sc_canvas.configure(yscrollcommand=_sc_scroll.set)
+        _sc_scroll.pack(side="right", fill="y")
+        _sc_canvas.pack(side="left", fill="both", expand=True)
+        _sc_inner = ttk.Frame(_sc_canvas)
+        _sc_canvas.create_window((0, 0), window=_sc_inner, anchor="nw", tags="inner")
+
+        def _sc_on_configure(e):
+            _sc_canvas.configure(scrollregion=_sc_canvas.bbox("all"))
+        def _sc_on_width(e):
+            _sc_canvas.itemconfigure("inner", width=e.width)
+        _sc_inner.bind("<Configure>", _sc_on_configure)
+        _sc_canvas.bind("<Configure>", _sc_on_width)
+
+        def _sc_on_wheel(e):
+            _sc_canvas.yview_scroll(int(-1 * (e.delta / 120)), "units")
+        _sc_canvas.bind("<MouseWheel>", _sc_on_wheel)
+        _sc_inner.bind("<MouseWheel>", _sc_on_wheel)
+
         # -- skip settings -----------------------------------------------
-        skip_frame = ttk.LabelFrame(root, text="Skip (don't colour)", padding=8)
-        skip_frame.pack(fill="x", padx=8, pady=(0, 4))
+        skip_frame = ttk.LabelFrame(_sc_inner, text="Skip (don't colour)", padding=8)
+        skip_frame.pack(fill="x", padx=8, pady=(4, 2))
         ttk.Label(skip_frame, text="Filename keywords:").grid(row=0, column=0, sticky="w")
         self.skip_kw_var = tk.StringVar()
         ttk.Entry(skip_frame, textvariable=self.skip_kw_var, width=60).grid(
@@ -138,8 +178,8 @@ class App:
         self._load_skip_settings()
 
         # -- email notifications ------------------------------------------
-        email_frame = ttk.LabelFrame(root, text="Email summary (optional)", padding=8)
-        email_frame.pack(fill="x", padx=8, pady=(0, 4))
+        email_frame = ttk.LabelFrame(_sc_inner, text="Email summary (optional)", padding=8)
+        email_frame.pack(fill="x", padx=8, pady=(2, 2))
         ttk.Label(email_frame, text="Send summary to:").grid(row=0, column=0, sticky="w")
         self.notify_email_var = tk.StringVar()
         ttk.Entry(email_frame, textvariable=self.notify_email_var, width=40).grid(
@@ -162,8 +202,8 @@ class App:
         self._load_email_settings()
 
         # -- live status push ----------------------------------------------
-        status_frame = ttk.LabelFrame(root, text="Live status (optional — sends run progress to the Eyecon app)", padding=8)
-        status_frame.pack(fill="x", padx=8, pady=(0, 4))
+        status_frame = ttk.LabelFrame(_sc_inner, text="Live status (optional — sends run progress to the Eyecon app)", padding=8)
+        status_frame.pack(fill="x", padx=8, pady=(2, 4))
         ttk.Label(status_frame, text="Status URL:").grid(row=0, column=0, sticky="w")
         self.status_push_url_var = tk.StringVar()
         ttk.Entry(status_frame, textvariable=self.status_push_url_var, width=60).grid(
@@ -180,22 +220,6 @@ class App:
                   foreground="#888").grid(row=1, column=2, sticky="w", pady=(4, 0))
         status_frame.columnconfigure(1, weight=1)
         self._load_status_push_settings()
-
-        # -- tools ---------------------------------------------------------
-        tools = ttk.Frame(root, padding=(8, 0, 8, 8))
-        tools.pack(fill="x")
-        self.btn_install = ttk.Button(tools, text="Install Premiere panel", command=self.install_panel)
-        self.btn_diag = ttk.Button(tools, text="Run diagnostics", command=self.run_diag)
-        self.btn_warp = ttk.Button(tools, text="Watch Warp status (3 min)", command=self.run_warp)
-        self.btn_calibrate = ttk.Button(tools, text="Calibrate Auto button", command=self.calibrate_auto)
-        self.btn_debug = ttk.Button(tools, text="Save debug report", command=self.save_debug_report)
-        self.btn_dup = ttk.Button(tools, text="Find duplicate Lumetri", command=self.find_duplicate_lumetri)
-        for b in (self.btn_install, self.btn_diag, self.btn_warp, self.btn_calibrate, self.btn_debug, self.btn_dup):
-            b.pack(side="left", padx=(0, 6))
-        ttk.Button(tools, text="Open report folder", command=self.open_folder).pack(side="right")
-        ttk.Button(tools, text="Check for updates", command=lambda: self.check_updates(quiet=False)).pack(side="right", padx=(0, 6))
-        ttk.Button(tools, text="Copy log", command=self.copy_log).pack(side="right", padx=6)
-        ttk.Button(tools, text="Install on this PC + shortcuts", command=self.install_here).pack(side="right")
 
         self.busy_buttons = (self.btn_start, self.btn_refresh, self.btn_install, self.btn_diag, self.btn_warp,
                              self.btn_check, self.btn_sweep, self.btn_colour, self.btn_calibrate, self.btn_dup)
