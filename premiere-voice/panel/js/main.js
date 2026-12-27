@@ -83,10 +83,11 @@
 
   // ---- talking to Premiere
   function premiere(name, args, wait) {
+    var busy = name === 'talkSound' ? ' while saving the sound' : name === 'talkPart' ? ' while reading the timeline' : '';
     var list = ['"' + name + '"'].concat(args.map(function (a) { return JSON.stringify(a); }));
     return new Promise(function (resolve, reject) {
       // It answers nothing while one of its own windows is waiting for a click, which would hold up everything after.
-      var timer = setTimeout(function () { reject(new Error('Premiere is not answering. Close any window it has open, then try again.')); }, wait || 20000);
+      var timer = setTimeout(function () { reject(new Error('Premiere is not answering' + busy + '. Close any window it has open, then try again.')); }, wait || 20000);
       window.__adobe_cep__.evalScript('VE.run(' + list.join(',') + ')', function (raw) {
         clearTimeout(timer);
         var text = String(raw);
@@ -429,7 +430,7 @@
 
   /* After pauses are cut in videos whose cameras were switched before, two shots of one camera can meet. */
   function changeAgain(whole) {
-    return premiere('talkPart', [whole], MINUTES).then(function (text) {
+    return premiere('talkPart', [whole], 5 * MINUTES).then(function (text) {
       var part = JSON.parse(text), again = part.blocks.filter(function (b, i) { return part.switched[i]; });
       if (!again.length) { return ''; }
       status('Lining the cameras up again…');
@@ -753,7 +754,7 @@
     if (!nodeRequire) { throw new Error('This panel was not installed properly. Run the installer again.'); }
     if (what === 'check' && !talk.lines($('script').value).length) { throw new Error('Paste your script in the box first.'); }
     status('Listening to the video…');
-    return premiere('talkPart', [whole], MINUTES).then(function (text) {
+    return premiere('talkPart', [whole], 5 * MINUTES).then(function (text) {
       var part = JSON.parse(text);
       if (what !== 'check' && (part.to - part.from) / TICKS > 1800) { throw new Error('That is more than half an hour to cut at once. Mark a shorter part and choose In to Out.'); }
       if (part.to - part.from > 600 * TICKS) { status('Listening to the videos… Premiere can be busy for a few minutes.'); }
