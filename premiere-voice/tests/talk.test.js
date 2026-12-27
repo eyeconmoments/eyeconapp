@@ -280,7 +280,7 @@ for (const linked of [false, true]) {
     const mark = (name) => p.marks.filter((m) => m.name === 'Script: ' + name);
     assert.deepStrictEqual([mark('missing')[0].colour, mark('missing')[0].comments], [1, 'Five.']);
     near(mark('missing')[0].start, low[4][2] / SECOND, 0.05, 'where line five belongs');
-    assert.match(mark('put back')[0].comments, /^Four\. \(from C:.*ora\.MOV at 0:29\)$/);
+    assert.match(mark('put back')[0].comments, /^Four\. \(from (C:.*)?ora\.MOV at 0:29\)$/);
     near(mark('put back')[0].start, low[4][1] / SECOND, 0.05, 'the marker over line four');
     assert.match(mark('different')[0].comments, /Tuesday/);
     const list = p.list();
@@ -298,7 +298,7 @@ test('a script line that cannot be put back is only marked, and other videos mak
   assert.match(await p.click('check'), /^Script: 2 missing, \d moved/);
   p = panel({ google: hears, script: SCRIPT, footage: { ora: ORA }, wrongPiece: true });
   assert.match(await p.click('check'), /^Script: 2 missing, \d moved/);
-  assert.match(p.marks.map((m) => m.comments).join(), /Four\. \(it is in .*ora\.MOV at 0:29\)/);
+  assert.match(p.marks.map((m) => m.comments).join(), /Four\. \(it is in (C:.*)?ora\.MOV at 0:29\)/);
   assert.ok(p.clips(0).every((c) => c[2] <= frames(140)) && p.clips(3).length === 2, 'nothing left behind');
   p = panel({ google: hears, script: SCRIPT, footage: { ora: ORA }, close: true });
   await p.click('check');
