@@ -209,22 +209,26 @@ def locate_auto(img, origin, words, ocr_reader=None) -> AutoButton | None:
                     found.confirmed_text.append(f"<ocr error {e}>")
         return found
 
-    # Last resort: scan the whole image for pill pairs and confirm one is "Auto" via OCR.
+    # Last resort: scan the right half of the image for pill pairs, confirm "Auto" via OCR.
+    # Lumetri Color panel is always on the right side of the Premiere window.
     if ocr_reader:
-        all_pills = find_pills(img, 10)
+        right_half = img.crop((img.width // 2, 0, img.width, img.height))
+        all_pills = find_pills(right_half, 10)
+        # Shift pill coordinates back to full-image space
+        all_pills = [p.shift(img.width // 2, 0) for p in all_pills]
         pair = _pair(all_pills)
         if pair:
             auto_box, reset_box = (p.shift(ox, oy) for p in pair)
-            # Confirm the left button reads "Auto"
+            # Confirm the left button reads "Auto" — only accept with positive OCR confirmation
             try:
                 from PIL import ImageOps
-                crop = img.crop((pair[0].left + 2, pair[0].top + 2,
-                                 pair[0].right - 1, pair[0].bottom - 1))
+                lp = pair[0]
+                crop = img.crop((lp.left + 2, lp.top + 2, lp.right - 1, lp.bottom - 1))
                 crop = ImageOps.invert(ImageOps.autocontrast(crop.convert("L"))).convert("RGB")
                 txt_words = ocr_reader(crop, (0, 0), 4.0)
                 txt = " ".join(w.text for w in txt_words).lower()
-                if "auto" in txt or not txt:  # accept if confirmed or unreadable
-                    return AutoButton(auto_box, reset_box, "blind pill scan")
+                if "auto" in txt:
+                    return AutoButton(auto_box, reset_box, "blind pill scan (right half)")
             except Exception:
                 pass
     return None
