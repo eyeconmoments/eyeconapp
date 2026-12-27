@@ -543,6 +543,36 @@ VE.shape = function (seq) {
 };
 
 /* The sequence the cutting began on, so nothing happens to another one opened meanwhile. */
+/* Which pictures are switched off, in order, to put them back after an undo. */
+VE.states = function (seq) {
+    var out = [];
+    for (var t = 0; t < seq.videoTracks.numTracks; t++) {
+        for (var i = 0, clips = seq.videoTracks[t].clips; i < clips.numItems; i++) { out.push(!!clips[i].disabled); }
+    }
+    return out;
+};
+VE.setStates = function (seq, states) {
+    for (var t = 0, n = 0; t < seq.videoTracks.numTracks; t++) {
+        for (var i = 0, clips = seq.videoTracks[t].clips; i < clips.numItems; i++, n++) {
+            if (!!clips[i].disabled !== states[n]) { clips[i].disabled = states[n]; }
+        }
+    }
+};
+
+/* The clip that ends where this one starts, or null. */
+VE.clipBefore = function (track, clip) {
+    for (var i = 0; i < track.clips.numItems; i++) { if (VE.ticks(track.clips[i].end) === VE.ticks(clip.start)) { return track.clips[i]; } }
+    return null;
+};
+
+/* Whether something was taken out just before this clip, or it is other footage: it doesn't carry on from the one before. */
+VE.isJump = function (seq, track, clip) {
+    var last = VE.clipBefore(track, clip);
+    if (!last) { return false; }
+    var on = VE.ticks(last.inPoint) + VE.ticks(last.end) - VE.ticks(last.start);
+    return VE.nodeId(last) !== VE.nodeId(clip) || Math.abs(on - VE.ticks(clip.inPoint)) > VE.frame(seq) / 2;
+};
+
 VE.talkSequence = function () {
     var seq = VE.seq();
     if (!VE.talkJob || seq.sequenceID !== VE.talkJob.id) { throw new Error('You opened another sequence while I was cutting.'); }
@@ -618,17 +648,32 @@ VE.place = function (item, track, from, length, at) {
 VE.commands = {
     /* What the panel needs to know before it cuts. Times in ticks. */
     talkPart: function (whole) {
-        var seq = VE.seq(), part = VE.part(seq, whole), found = VE.stretch(seq, part.from, part.to), cuts = [], shots = [], blocks = [], videos = [], all = VE.blocks(seq);
+        var seq = VE.seq(), part = VE.part(seq, whole), found = VE.stretch(seq, part.from, part.to), cuts = [], jumps = [], changes = [], switched = [], shots = [], blocks = [], videos = [], all = VE.blocks(seq);
         for (var i = 0; i < found.clips.length; i++) {
             var c = found.clips[i], start = VE.ticks(c.clip.start);
-            if (!c.video && found.talk[c.index] && start > part.from) { cuts.push(start); }
+            if (!c.video && found.talk[c.index] && start > part.from) {
+                cuts.push(start);
+                if (VE.isJump(seq, seq.audioTracks[c.index], c.clip)) { jumps.push(start); }
+            }
             if (c.video) { shots.push(start, VE.ticks(c.clip.end)); }
         }
         for (var b = 0; b < all.length; b++) {
             var from = Math.max(all[b][0], part.from), to = Math.min(all[b][1], part.to);
-            if (to > from) { blocks.push('[' + from + ',' + to + ']'); videos.push('[' + all[b] + ']'); }
+            if (to <= from) { continue; }
+            blocks.push('[' + from + ',' + to + ']');
+            videos.push('[' + all[b] + ']');
+            // Where it changes from one camera to the other already.
+            var high = VE.attempt(function () { return VE.secondCamera(seq, from, to); }, null), was = null, any = false;
+            for (i = 0; high !== null && i < seq.videoTracks[high].clips.numItems; i++) {
+                var top = seq.videoTracks[high].clips[i], begins = VE.ticks(top.start), off = !!top.disabled;
+                if (begins >= to || VE.ticks(top.end) <= from) { continue; }
+                if (was !== null && was !== off) { changes.push(begins); }
+                was = off;
+                any = any || off;
+            }
+            switched.push(any);
         }
-        return '{"from":' + part.from + ',"to":' + part.to + ',"frame":' + VE.frame(seq) + ',"cuts":[' + cuts.join(',') + '],"shots":[' + shots.join(',') + '],"blocks":[' + blocks.join(',') +
+        return '{"from":' + part.from + ',"to":' + part.to + ',"frame":' + VE.frame(seq) + ',"cuts":[' + cuts.join(',') + '],"jumps":[' + jumps.join(',') + '],"changes":[' + changes.join(',') + '],"switched":[' + switched.join(',') + '],"shots":[' + shots.join(',') + '],"blocks":[' + blocks.join(',') +
             '],"videos":[' + videos.join(',') + '],"end":' + Number(seq.end) + ',"premiere":' + VE.quote(VE.attempt(function () { return String(app.path); }, '')) + '}';
     },
 
@@ -662,7 +707,7 @@ VE.commands = {
         copy.name = name;
         if (VE.seq().sequenceID !== seq.sequenceID) { app.project.openSequence(seq.sequenceID); }
         VE.commands.deselect();
-        VE.talkJob = { id: seq.sequenceID, copy: name, part: part, whole: whole, blocks: VE.blocks(seq), end: Number(seq.end), from: VE.undoIndex(), shape: VE.shape(seq), fades: VE.countFades(seq) };
+        VE.talkJob = { id: seq.sequenceID, copy: name, part: part, whole: whole, blocks: VE.blocks(seq), end: Number(seq.end), from: VE.undoIndex(), shape: VE.shape(seq), states: VE.states(seq), fades: VE.countFades(seq) };
         return name;
     },
 
@@ -694,6 +739,9 @@ VE.commands = {
                     var low = VE.clipAt(seq.videoTracks[i], from);
                     under = under || (low !== null && VE.ticks(low.end) >= VE.ticks(c.end));
                 }
+                // If the shot goes on beside it, it isn't left over: the cameras are lined up again afterwards.
+                var track = seq.videoTracks[beside[n].index], after = VE.clipAt(track, VE.ticks(c.end));
+                if ((after && VE.ticks(after.start) === VE.ticks(c.end)) || VE.clipBefore(track, c)) { continue; }
                 if (under) { c.remove(false, false); }
             }
         }
@@ -756,31 +804,42 @@ VE.commands = {
     },
 
     /*
-     * In each video, the first shot shows the upper camera, the next the lower one, and so on. Only the upper one's
-     * picture is cut. Returns how many shots there are.
+     * Shows the upper and the lower camera in turn, changing at each of these times. The upper one is only switched off
+     * where the lower one shows, never removed, so this can be done again after more cuts. skip: where the videos start
+     * that are to be left alone. Returns the number of shots.
      */
-    talkCameras: function (times) {
-        var seq = VE.talkSequence(), job = VE.talkJob, shots = 0;
-        for (var b = 0; b < job.blocks.length; b++) {
-            var from = Math.max(job.blocks[b][0], job.part.from), to = Math.min(job.blocks[b][1], job.part.to);
-            var high = to > from ? VE.secondCamera(seq, from, to) : null;
+    talkCameras: function (times, skip) {
+        var seq = VE.talkSequence(), part = VE.part(seq, VE.talkJob.whole), blocks = VE.blocks(seq), shots = 0, leave = {}, i, c;
+        for (i = 0; i < skip.length; i++) { leave['_' + skip[i]] = true; }
+        for (var b = 0; b < blocks.length; b++) {
+            var from = Math.max(blocks[b][0], part.from), to = Math.min(blocks[b][1], part.to);
+            if (to <= from || leave['_' + from]) { continue; }
+            var high = VE.secondCamera(seq, from, to);
             if (high === null) { continue; }
-            var track = seq.videoTracks[high], edges = [from], i;
+            var track = seq.videoTracks[high], edges = [from], top = true;
             for (i = 0; i < times.length; i++) { if (times[i] > from && times[i] < to) { edges.push(times[i]); } }
             edges.push(to);
             for (i = edges.length - 1; i >= 0; i--) {
                 VE.movePlayhead(seq, edges[i]);
                 VE.cutTrack(seq, true, high, edges[i]);
             }
-            for (var n = 1; n + 1 < edges.length; n += 2) {
-                for (var c = track.clips.numItems - 1; c >= 0; c--) {
-                    if (VE.ticks(track.clips[c].start) >= edges[n] && VE.ticks(track.clips[c].end) <= edges[n + 1]) { track.clips[c].remove(false, false); }
-                }
+            if (from > blocks[b][0]) {   // go on from the shot before this part
+                var first = VE.clipAt(track, from), last = VE.clipAt(track, from - 1);
+                top = !!last && !last.disabled;
+                if (first && VE.isJump(seq, track, first)) { top = !top; }
+            }
+            for (c = track.clips.numItems - 1; c >= 0; c--) {
+                var clip = track.clips[c], middle = (VE.ticks(clip.start) + VE.ticks(clip.end)) / 2;
+                if (middle <= from || middle >= to) { continue; }
+                for (i = 0; edges[i + 1] <= middle; i++) { /* find its shot */ }
+                var off = (i % 2 === 0) !== top;
+                if (!!clip.disabled !== off) { clip.disabled = off; }
+                if (!!track.clips[c].disabled !== off) { throw new Error('Premiere did not switch the camera.'); }
             }
             shots += edges.length - 1;
         }
-        if (!shots) { throw new Error('Put your second camera on the track above the first, all the way along, then try again.'); }
-        VE.movePlayhead(seq, job.part.from);
+        if (!shots) { throw new Error('The second camera has to be on the track above the first, all the way along. If it has gaps because the cameras were switched before, use the copy called "(before cuts)".'); }
+        VE.movePlayhead(seq, part.from);
         return String(shots);
     },
 
@@ -953,6 +1012,7 @@ VE.commands = {
         if (job.after && VE.shape(seq) !== job.after) { throw new Error('You have changed the video since. ' + copy); }
         for (var i = VE.undoIndex() - job.from; i > 0 && VE.shape(seq) !== job.shape; i--) { qe.project.undo(); }
         if (VE.shape(seq) !== job.shape) { throw new Error('Premiere could not undo all of it. ' + copy); }
+        VE.setStates(seq, job.states);
         if (!job.whole) { seq.setOutPoint(job.part.to / 254016000000); }
         VE.talkJob = null;
         VE.lastEdit = null;
