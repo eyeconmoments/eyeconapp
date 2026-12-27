@@ -380,7 +380,7 @@ test('job card separates the customer link from the Drive folder, and emails onl
     await expect(email).toContainText(words);
     await expect(email).toContainText(GALLERY.url);
     await expect(email).toContainText('Your code: 2901');
-    await expect(email).toContainText('within the first 30 days');
+    await expect(email).toContainText('backed up your files yourself');
     await expect(email).toContainText('at least 2 months');
     await expect(email).not.toContainText('drive.google');
     if (button === 'Video email') await expect(email).toContainText('docs.google.com/forms');

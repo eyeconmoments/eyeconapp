@@ -17868,7 +17868,7 @@ The Eyecon Moments Team
               'Please let us know what you think of our work. Amendments can be made if you so wish. Write them out clearly with timestamps using the form below. This should be completed no later than 30 days after this email, after which the files will be automatically deleted from our hard drive.',
               AMENDMENTS_URL,
             ] : ['Please let us know what you think of our work.']),
-            'IMPORTANT: YOUR MEMORY STICK\nYou can only ask for your memory stick within the first 30 days after this email. When you are happy with everything, press "Request your memory stick" at the bottom of your gallery and enter your postal address. If we have not heard from you after 30 days, we will assume you are happy to keep your files on your phone or computer, and it will be up to you to download them.',
+            'IMPORTANT: YOUR MEMORY STICK\nIf you would like a memory stick, you must ask for it within 30 days of this email. Press "Request your memory stick" at the bottom of your gallery and enter your postal address. If you do not ask within the first 30 days, we will take it that you do not need one and that you have saved and backed up your files yourself.',
             'IMPORTANT: DOWNLOAD YOUR FILES\nYour gallery will not be online forever. We will keep it up for at least 2 months, but we cannot promise how long it will stay after that. Please download everything now and keep your own backup.',
             'Kind regards,\nEyecon Moments',
           ].join('\n\n');
