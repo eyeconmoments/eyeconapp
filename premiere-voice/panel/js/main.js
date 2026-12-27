@@ -1,4 +1,4 @@
-/*
+﻿/*
  * Voice Editor panel. A small Windows helper (listener/listen.ps1) does the listening: Google's Gemini
  * hears each phrase, or engines on this PC without a key or internet. Whole sentences are sent
  * to Gemini to be understood (planner.js). This file runs the resulting edits.
@@ -271,7 +271,7 @@
       return askGemini(said, timeline, picture);
     }).then(function (plan) {
       if (!plan.forYou) { status('Listening.'); return; }
-      var heard = '“' + (said.text || plan.heard) + '”: ';
+      var heard = 'â€œ' + (said.text || plan.heard) + 'â€: ';
       if (plan.question) {
         remember('They said: ' + (said.text || plan.heard) + '\nYou asked: ' + plan.question);
         status(heard + plan.question);
@@ -309,7 +309,7 @@
     });
     now.catch(function () { /* reported below */ });
     thinking = thinking.then(function () {
-      status('Working that out…');
+      status('Working that outâ€¦');
       return now;
     }).then(function (n) { return workOut(said, n.at, n.picture, 2); }).catch(function (e) {
       status(e.message, true);
@@ -331,7 +331,7 @@
     }).then(function (message) {
       return c.keys ? press(c.keys).then(function () { return ''; }) : message;
     }).then(function (message) {
-      status('“' + hit.phrase + '”' + (message ? ': ' + message : ''));
+      status('â€œ' + hit.phrase + 'â€' + (message ? ': ' + message : ''));
     });
   }
 
@@ -416,11 +416,11 @@
     return carryOut(whole, function () {
       return left.reduce(function (before, some, i) {
         return before.then(function () {
-          status('Cutting pause ' + (i * 4 + 1) + ' of ' + ranges.length + '…');
+          status('Cutting pause ' + (i * 4 + 1) + ' of ' + ranges.length + 'â€¦');
           return premiere('talkCut', [some], 2 * MINUTES);
         });
       }, Promise.resolve()).then(function () {
-        status('Closing the gaps…');
+        status('Closing the gapsâ€¦');
         return premiere('talkClose', [ranges], 10 * MINUTES);
       }).then(function () { return changeAgain(whole); }).then(function () { return 'Cut ' + ranges.length + (ranges.length === 1 ? ' pause' : ' pauses') + ', ' + Math.round(seconds * 10) / 10 + ' seconds in all.'; });
     });
@@ -433,7 +433,7 @@
     return premiere('talkPart', [whole], 5 * MINUTES).then(function (text) {
       var part = JSON.parse(text), again = part.blocks.filter(function (b, i) { return part.switched[i]; });
       if (!again.length) { return ''; }
-      status('Lining the cameras up again…');
+      status('Lining the cameras up againâ€¦');
       var others = part.blocks.filter(function (b, i) { return !part.switched[i]; }).map(function (b) { return b[0]; });
       return premiere('talkCameras', [shotsIn(part, again, part.changes), others], 10 * MINUTES);
     });
@@ -441,13 +441,13 @@
 
   function switchCameras(part, sound, whole) {
     var list = talk.phrases(sound, part.cuts.concat(part.blocks.map(function (b) { return b[0]; })).map(function (c) { return (c - part.from) / TICKS; }));
-    status('Working out the sentences…');
+    status('Working out the sentencesâ€¦');
     return newSentences(sound, list).then(function (found) {
       var starts = list.filter(function (p, i) { return i && found.isNew[i]; }).map(function (p) { return part.from + Math.round(p[0] * TICKS / part.frame) * part.frame; });
       var times = shotsIn(part, part.blocks, starts);
       if (!times.length) { return 'There is only one sentence there and no cuts, so there is nowhere to switch.' + found.note; }
       return carryOut(whole, function () {
-        status('Switching cameras…');
+        status('Switching camerasâ€¦');
         return premiere('talkCameras', [times, []], 10 * MINUTES).then(function (shots) { return 'Switched cameras: ' + shots + ' shots.' + found.note; });
       });
     });
@@ -509,7 +509,7 @@
           });
         }
         if (!parts.length) { return null; }
-        status(doing + (groups.length > 1 ? ' (' + (n + 1) + ' of ' + groups.length + ')' : '') + '…');
+        status(doing + (groups.length > 1 ? ' (' + (n + 1) + ' of ' + groups.length + ')' : '') + 'â€¦');
         return hear().then(function () { return parts.length ? hear() : null; }).then(function () {   // once more for any it left out
           if (parts.length > (batch[1] - batch[0]) / 5) { throw new Error('Google left out some of what was said. Please try again.'); }
           parts.forEach(function (p) { words[p.number - 1] = ''; });
@@ -524,7 +524,7 @@
       return talk.rounds(video).reduce(function (before, batch) {
         return before.then(function (said) {
           if (!words.slice(batch[0], batch[1]).some(Boolean)) { return said.concat(talk.readScript(null, batch, words, script.length)); }
-          status('Comparing it with your script…');
+          status('Comparing it with your scriptâ€¦');
           return askPatiently(models, function (model) { return talk.scriptRequest(model, script, words, video, batch); }, function (answer) {
             return talk.readScript(answer, batch, words, script.length);
           }).then(function (more) { return said.concat(more); });
@@ -560,7 +560,7 @@
         var left = missing.filter(function (l) { return !found[l] && (!near || used.some(function (f) { return near(l, f); })); });
         if (!left.length) { return null; }
         var doing = 'Looking for what is missing in ' + nodeRequire('path').basename(path);
-        status(doing + '…');
+        status(doing + 'â€¦');
         return footageSound(path).then(function (s) {
           if (!s) { return null; }
           sound = s;
@@ -656,7 +656,7 @@
       }).then(function (f) { found = f; }, function () { /* they are only marked, then */ }) : null;
     }).then(function () {
       if (!result.moved.length && !Object.keys(found).length) { return ''; }
-      return carryOut(whole, function () { status('Putting it in order…'); return fetchAll().then(arrange); }).catch(function (e) {
+      return carryOut(whole, function () { status('Putting it in orderâ€¦'); return fetchAll().then(arrange); }).catch(function (e) {
         found = {};
         result.stuck = true;
         return e.message + ' So I only marked what I found.';
@@ -753,11 +753,11 @@
     var whole = $('where').value === 'whole';
     if (!nodeRequire) { throw new Error('This panel was not installed properly. Run the installer again.'); }
     if (what === 'check' && !talk.lines($('script').value).length) { throw new Error('Paste your script in the box first.'); }
-    status('Listening to the video…');
+    status('Listening to the videoâ€¦');
     return premiere('talkPart', [whole], 5 * MINUTES).then(function (text) {
       var part = JSON.parse(text);
       if (what !== 'check' && (part.to - part.from) / TICKS > 1800) { throw new Error('That is more than half an hour to cut at once. Mark a shorter part and choose In to Out.'); }
-      if (part.to - part.from > 600 * TICKS) { status('Listening to the videos… Premiere can be busy for a few minutes.'); }
+      if (part.to - part.from > 600 * TICKS) { status('Listening to the videosâ€¦ Premiere can be busy for a few minutes.'); }
       return talkSound(part, whole).then(function (sound) {
         if (what === 'check') { return checkScript(part, sound, whole); }
         return what === 'pauses' ? cutPauses(part, sound, grade || Number($('grade').value), whole) : switchCameras(part, sound, whole);
@@ -765,12 +765,35 @@
     });
   }
 
+  // ---- last-done timestamps for pauses and cameras
+  var LAST_DONE_ACTIONS = ['pauses', 'cameras'];
+  function lastDoneKey(id) { return 'lastDone_' + id; }
+  function ageText(ms) {
+    var mins = Math.round(ms / 60000);
+    if (mins < 1) { return 'just now'; }
+    if (mins < 60) { return mins + (mins === 1 ? ' min ago' : ' mins ago'); }
+    var hrs = Math.floor(mins / 60), rem = mins % 60;
+    return hrs + (hrs === 1 ? ' hr' : ' hrs') + (rem ? ' ' + rem + ' min' : '') + ' ago';
+  }
+  function showLastDone(id) {
+    var el = $(id + '-last');
+    if (!el) { return; }
+    var saved = localStorage.getItem(lastDoneKey(id));
+    el.textContent = saved ? 'Last done: ' + ageText(Date.now() - Number(saved)) : '';
+  }
+  function recordLastDone(id) {
+    localStorage.setItem(lastDoneKey(id), String(Date.now()));
+    showLastDone(id);
+  }
+  LAST_DONE_ACTIONS.forEach(showLastDone);
+
   ['pauses', 'cameras', 'check', 'untalk'].forEach(function (id) {
     $(id).addEventListener('click', function () {
       var tools = ['pauses', 'cameras', 'check', 'untalk'].map($);
       tools.forEach(function (b) { b.disabled = true; });
       inTurn(function () { return id === 'untalk' ? premiere('talkUndo', [], 5 * MINUTES) : doTalk(id); }).then(function (text) {
         remember('They pressed a button. ' + text);
+        if (LAST_DONE_ACTIONS.indexOf(id) >= 0) { recordLastDone(id); }
         status(text);
       }, function (e) { status(e.message, true); }).then(function () { tools.forEach(function (b) { b.disabled = false; }); });
     });
@@ -787,7 +810,7 @@
     var hit = commands.resolve(text, amount());
     if (!hit) { return; }
     inTurn(function () { return act(hit, startedAt); }).then(function () { remember('They used the command "' + hit.phrase + '"'); }).catch(function (e) {
-      status('“' + hit.phrase + '”: ' + e.message, true);
+      status('â€œ' + hit.phrase + 'â€: ' + e.message, true);
     });
   }
 
@@ -845,7 +868,7 @@
     });
     $('mic').textContent = 'Stop listening';
     $('mic').setAttribute('aria-pressed', 'true');
-    status('Starting…');
+    status('Startingâ€¦');
   }
 
   function off() {
@@ -870,3 +893,4 @@
   });
   window.addEventListener('unload', function () { if (helper) { helper.stdin.end(); } });
 }());
+

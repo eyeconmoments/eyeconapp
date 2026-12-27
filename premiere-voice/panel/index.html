@@ -1,4 +1,4 @@
-<!DOCTYPE html>
+﻿<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
@@ -21,7 +21,9 @@
       <select id="grade"><option value="1">1: right up to the words</option><option value="2">2: a short breath</option><option value="3">3: a longer breath</option></select>
     </label>
     <button id="pauses" class="tool" type="button">Cut the pauses</button>
+    <span id="pauses-last" class="last-done"></span>
     <button id="cameras" class="tool" type="button">Switch camera every sentence</button>
+    <span id="cameras-last" class="last-done"></span>
     <textarea id="script" rows="5" placeholder="Paste your script here, or several one after another" aria-label="Your script"></textarea>
     <button id="check" class="tool" type="button">Check against the script</button>
     <button id="untalk" class="tool" type="button">Undo the last one</button>
@@ -51,3 +53,4 @@
   <script src="js/main.js"></script>
 </body>
 </html>
+
