@@ -1,0 +1,23 @@
+local LrDialogs = import 'LrDialogs'
+LrDialogs.message('Things you can say', table.concat({
+    'Just talk to it: "make this warmer and bring back the sky", "a bit less", "make them all black and white", "select the ones with four stars". It sees the picture, remembers what you said, and asks if it is not sure',
+    '"Edit these pictures": it looks at each selected picture and edits it by itself. "Stop editing" stops it',
+    'These are quicker, because they need no thinking:',
+    '"Exposure" (or temperature, tint, contrast, highlights, shadows, whites, blacks, texture, clarity, dehaze, vibrance, saturation, sharpening)',
+    '"Plus, plus" or "minus" ("drop" is the same as "minus", and "up" and "down" work too): moves that slider one step for each word. "Plus five times" or "minus three times" does up to ten at once. It stays on that slider when you change picture',
+    'To begin with, "plus" and "minus" move exposure, and "up" and "down" move temperature. Say the name of a slider to use all four words on just that one, and "temperature and exposure" to go back. The floating button shows which it is',
+    '"Reset that": puts that slider back',
+    '"Next, next, next" and "previous": change picture',
+    '"Five" or "five star" (one to five): rates the picture and goes to the next one. "No stars" clears it and stays',
+    '"Same again" or "same as previous": gives this picture the look of the last picture you were on',
+    '"Select all", "select none", "select first three", "select next ten" or "select previous ten" (one to ten, fifteen, twenty, thirty, fifty)',
+    '"Batch edit": gives every selected picture the look of the last picture you were on',
+    '"Copy to selected": gives the other selected pictures the look of this one',
+    '"Pick", "reject", "remove flag", "red label" (or yellow, green, blue, purple), "no label"',
+    '"Zoom in", "zoom out", "grid view", "full picture", "compare", "before and after", "go to library", "go to develop"',
+    '"Quick edit": in the Library, sliders and "auto" now change every selected picture. "Go to develop" ends it',
+    '"Straighten": levels the picture and stays on the colour page',
+    '"Open crop", "close crop", "auto tone", "auto white balance", "reset picture", "undo", "redo"',
+    '"Cull these pictures": Gemini flags the best as picks and the bad ones as rejects. It does the selected pictures, or all of them if only one is selected. Nothing is deleted. "Stop culling" stops it',
+    '"Stop listening", or click the floating button. Click it again to start',
+}, '\n\n'), 'info')

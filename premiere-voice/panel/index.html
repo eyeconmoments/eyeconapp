@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Voice Editor</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <button id="mic" type="button" aria-pressed="false">Start listening</button>
+  <div id="level" aria-hidden="true"><div id="bar"></div></div>
+  <div id="status" role="status">Click Start listening, then click your timeline.</div>
+
+  <button id="say" type="button">Say a whole sentence</button>
+  <p class="hint">Or just ask: "Move this video up so I can put something at the bottom." "Premiere, split here, then cut out the last two seconds."</p>
+
+  <label class="row">Gemini key
+    <input id="key" type="password" autocomplete="off" placeholder="Paste it here">
+  </label>
+  <p class="hint">With a key, Google hears what you say while Premiere is in front, which is far more accurate. Anything that isn't a set phrase also sends your clip names and the frame on screen. Without a key or internet, this PC does its best with the set phrases.</p>
+  <label class="row">Move up by
+    <span><input id="amount" type="number" min="5" max="60" step="5"> %</span>
+  </label>
+  <label class="row">Set phrases need "Premiere" first too
+    <input id="wake" type="checkbox">
+  </label>
+
+  <div id="list"></div>
+
+  <script src="js/commands.js"></script>
+  <script src="js/planner.js"></script>
+  <script src="js/main.js"></script>
+</body>
+</html>

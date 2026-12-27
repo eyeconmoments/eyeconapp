@@ -1,6 +1,7 @@
 import React from 'react'
 import ReactDOM from 'react-dom/client'
 import { createClient } from '@supabase/supabase-js'
+import { parseItineraryText, toScheduleItems } from './itineraryText.js'
 import './index.css'
 
 // Google API scripts are loaded via <script> tags in index.html.
@@ -163,12 +164,144 @@ const rowToInquiry = (r) => ({
   contactPhoto: r.contact_photo || null,
   quotedAmount: r.quoted_amount ? Number(r.quoted_amount) : null,
   quoteSnapshot: r.quote_snapshot || null,
+  quotedDate: r.quoted_date ? new Date(r.quoted_date) : null,
 });
 
+const DAY_MS = 24 * 60 * 60 * 1000;
+// Local calendar date as YYYY-MM-DD, `offsetDays` from today
+const localISODate = (offsetDays = 0) => {
+  const d = new Date();
+  d.setDate(d.getDate() + offsetDays);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
+const isPastISODate = (iso) => !!iso && iso < localISODate();
+
+// Enquiries are always for upcoming events, so a past date means the year was guessed wrong:
+// move it to the next time that day comes round.
+const nextOccurrenceISO = (iso) => {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(iso || '') || !isPastISODate(iso)) return iso || '';
+  const year = new Date().getFullYear();
+  const thisYear = `${year}${iso.slice(4)}`;
+  return isPastISODate(thisYear) ? `${year + 1}${iso.slice(4)}` : thisYear;
+};
+
+// Has a lead's event been and gone? A quote sent after the event date means the
+// date itself is wrong (usually the year), so that lead still counts as live.
+const inquiryDatePassed = (i) => {
+  if (!i.eventDate) return false;
+  const today = new Date(); today.setHours(0, 0, 0, 0);
+  if (new Date(i.eventDate) >= today) return false;
+  return !(i.quotedDate && new Date(i.quotedDate) - new Date(i.eventDate) >= DAY_MS);
+};
+
+// Newest activity first: a freshly sent quote counts as much as a new enquiry
+const inquiryLastActivity = (i) => Math.max(+new Date(i.submittedDate) || 0, +new Date(i.quotedDate || 0) || 0);
+const byLatestActivity = (a, b) => inquiryLastActivity(b) - inquiryLastActivity(a);
+
+const confirmPastQuoteDates = (dates) => {
+  const past = (dates || []).map(d => d.date).filter(isPastISODate);
+  if (past.length === 0) return true;
+  const list = past.map(d => new Date(d + 'T12:00:00').toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' })).join(', ');
+  return window.confirm(`⚠️ The event date has already passed: ${list}.\n\nIs the year right? Press Cancel to fix the date, or OK to send anyway.`);
+};
+
+// Finds the lead a quote belongs to. Falls back to the same name plus the same phone
+// or event date, so a typo in the email doesn't create a second lead.
+const findInquiryForQuote = (inquiries, quote) => {
+  const norm = v => (v || '').trim().toLowerCase();
+  const digits = v => (v || '').replace(/\D/g, '').slice(-10);
+  const email = norm(quote.clientEmail), name = norm(quote.clientName), phone = digits(quote.clientPhone);
+  const date = quote.dates?.[0]?.date;
+  return inquiries.find(i => email && norm(i.email) === email)
+    || inquiries.find(i => name && norm(i.customerName) === name && (
+      (phone.length >= 7 && digits(i.phone) === phone) ||
+      (date && i.eventDate && i.eventDate.toISOString().split('T')[0] === date)
+    ));
+};
+
 // Duration helper — supports legacy `duration` (slots × 15 min) and new `durationMins` (actual minutes)
-const getItemMins = (item) => item.durationMins !== undefined ? item.durationMins : (item.duration || 2) * 15;
+const getItemMins = (item) => item.durationMins ?? (item.duration || 2) * 15;
+
+const timeToMins = (t) => { if (!t) return 0; const [h, m] = t.split(':').map(Number); return h * 60 + (m || 0); };
+const minsToTime = (mins) => `${String(Math.floor(mins / 60) % 24).padStart(2, '0')}:${String(mins % 60).padStart(2, '0')}`;
+
+// Works out when each itinerary item starts. Every view must use this, so they all show the same times.
+// An item with a `time` starts exactly then, whatever comes before it. The rest follow on from the item before.
+// Neighbouring items sharing a groupId run side by side, and the longest one decides when the next item starts.
+const buildSchedule = (scheduleItems, startTime) => {
+  const items = scheduleItems || [];
+  const timed = [];
+  let cum = timeToMins(startTime || '10:00');
+  let i = 0;
+  while (i < items.length) {
+    const groupId = items[i].groupId;
+    let j = i + 1;
+    if (groupId) while (j < items.length && items[j].groupId === groupId) j++;
+    const group = items.slice(i, j);
+    const pinned = group.find(it => it.time)?.time;
+    let start = pinned ? timeToMins(pinned) : cum;
+    if (pinned) while (start < cum - 12 * 60) start += 24 * 60; // after midnight
+    group.forEach((item, k) => timed.push({ ...item, _origIdx: i + k, computedTime: minsToTime(start), computedMins: start }));
+    cum = start + Math.max(...group.map(getItemMins));
+    i = j;
+  }
+  return { timed, endMins: cum };
+};
+
+// Same schedule without pinned times: each item lasts until the next one starts.
+// For readers that only add up durations (the QC app) and for templates, which start at any time.
+const unpinSchedule = (scheduleItems, startTime) => {
+  if (!scheduleItems?.some(it => it.time)) return scheduleItems;
+  const { timed, endMins } = buildSchedule(scheduleItems, startTime);
+  return scheduleItems.map(({ time, ...it }, i) => {
+    const sameBlock = (o) => it.groupId && o.groupId === it.groupId;
+    const next = timed.slice(i + 1).find(o => !sameBlock(o));
+    return { ...it, duration: undefined, durationMins: Math.max(0, (next ? next.computedMins : endMins) - timed[i].computedMins) };
+  });
+};
+
+// Minutes the schedule runs past the finish time (0 if it fits). A finish before the start means after midnight.
+const getOverrunMins = (itinerary) => {
+  const start = timeToMins(itinerary.startTime || '10:00');
+  let finish = timeToMins(itinerary.endTime || '22:00');
+  if (finish <= start) finish += 24 * 60;
+  return Math.max(0, buildSchedule(itinerary.scheduleItems, itinerary.startTime).endMins - finish);
+};
 
 const { useState, useEffect } = React;
+
+// Brings a declined or archived lead back. If its event date has passed, asks for the right one first.
+const ReinstateInquiry = ({ inquiry, darkMode, onReinstate }) => {
+  const savedDate = inquiry.eventDate ? inquiry.eventDate.toISOString().split('T')[0] : '';
+  const needsDate = isPastISODate(savedDate);
+  const [open, setOpen] = useState(false);
+  const [date, setDate] = useState(nextOccurrenceISO(savedDate));
+  const [saving, setSaving] = useState(false);
+  const submit = async () => {
+    setSaving(true);
+    await onReinstate(inquiry, date);
+    setSaving(false);
+  };
+  if (!open) return (
+    <button disabled={saving} onClick={() => needsDate ? setOpen(true) : submit()}
+      className="text-xs px-3 py-1.5 bg-green-600 text-white rounded-lg font-semibold hover:bg-green-700 disabled:opacity-50">↩️ Reinstate</button>
+  );
+  return (
+    <div className={`w-full rounded-lg p-3 space-y-2 ${darkMode ? 'bg-gray-700' : 'bg-gray-100'}`}>
+      <label className={`block text-xs ${darkMode ? 'text-gray-300' : 'text-gray-700'}`}>
+        The saved event date has passed. What should it be?
+        <input type="date" value={date} min={localISODate()} onChange={e => setDate(e.target.value)}
+          className={`mt-1 w-full px-3 py-2 border rounded-lg text-sm ${darkMode ? 'bg-gray-800 border-gray-600 text-white' : 'bg-white border-gray-300'}`} />
+      </label>
+      <div className="flex gap-2">
+        <button disabled={saving || !date || isPastISODate(date)} onClick={submit}
+          className="text-xs px-3 py-1.5 bg-green-600 text-white rounded-lg font-semibold hover:bg-green-700 disabled:opacity-50">{saving ? 'Saving…' : '↩️ Reinstate'}</button>
+        <button onClick={() => setOpen(false)}
+          className={`text-xs px-3 py-1.5 rounded-lg ${darkMode ? 'bg-gray-600 text-gray-200' : 'bg-gray-200 text-gray-700'}`}>Cancel</button>
+      </div>
+    </div>
+  );
+};
 
 // Icons
 const Clock = () => <span>⏰</span>;
@@ -525,7 +658,7 @@ function ClientPortalView({ token, readOnly }) {
           const src = j.itinerary || {};
           // Pre-fill venue from itinerary if set, otherwise pull first line of job notes
           const venueDefault = ('venue' in src && src.venue) ? src.venue : ((j.notes || '').split(/[.\n]/)[0].trim());
-          setItin({ startTime: src.startTime || '10:00', endTime: src.endTime || '22:00', venue: venueDefault, scheduleItems: src.scheduleItems || [], notes: src.notes || '', nextOfKin: src.nextOfKin || { name:'', phone:'' }, clientChangelog: src.clientChangelog || [], inspirationLinks: src.inspirationLinks || [], inspirationImages: src.inspirationImages || [] });
+          setItin({ ...src, startTime: src.startTime || '10:00', endTime: src.endTime || '22:00', venue: venueDefault, scheduleItems: src.scheduleItems || [], notes: src.notes || '', nextOfKin: src.nextOfKin || { name:'', phone:'' }, clientChangelog: src.clientChangelog || [], inspirationLinks: src.inspirationLinks || [], inspirationImages: src.inspirationImages || [] });
           // mark loaded on next tick so initial set doesn't trigger auto-save
           setTimeout(() => { loadedRef.current = true; }, 50);
         }
@@ -540,7 +673,7 @@ function ClientPortalView({ token, readOnly }) {
       .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'jobs', filter: `id=eq.${jobId}` }, ({ new: row }) => {
         if (savingRef.current) return; // ignore echo of our own save
         const src = row.itinerary || {};
-        setItin({ startTime: src.startTime || '10:00', endTime: src.endTime || '22:00', venue: src.venue || '', scheduleItems: src.scheduleItems || [], notes: src.notes || '', nextOfKin: src.nextOfKin || { name:'', phone:'' }, clientChangelog: src.clientChangelog || [], inspirationLinks: src.inspirationLinks || [], inspirationImages: src.inspirationImages || [] });
+        setItin({ ...src, startTime: src.startTime || '10:00', endTime: src.endTime || '22:00', venue: src.venue || '', scheduleItems: src.scheduleItems || [], notes: src.notes || '', nextOfKin: src.nextOfKin || { name:'', phone:'' }, clientChangelog: src.clientChangelog || [], inspirationLinks: src.inspirationLinks || [], inspirationImages: src.inspirationImages || [] });
       })
       .subscribe();
     return () => db.removeChannel(ch);
@@ -554,7 +687,7 @@ function ClientPortalView({ token, readOnly }) {
     debounceRef.current = setTimeout(async () => {
       savingRef.current = true;
       await db.from('jobs').update({
-        itinerary: { clientDraft: true, clientLastEdit: new Date().toISOString(), ...itin }
+        itinerary: { ...itin, clientDraft: true, clientLastEdit: new Date().toISOString() }
       }).eq('client_token', token);
       savingRef.current = false;
       setSaveStatus('saved');
@@ -585,7 +718,7 @@ function ClientPortalView({ token, readOnly }) {
       if (from !== null && to !== null && from !== to) {
         setItin(p => {
           const a = [...p.scheduleItems];
-          const [it] = a.splice(from, 1);
+          const [{ time, ...it }] = a.splice(from, 1); // moved, so it no longer keeps its old time
           a.splice(to, 0, it);
           return { ...p, scheduleItems: a };
         });
@@ -620,30 +753,7 @@ function ClientPortalView({ token, readOnly }) {
 
   // ── Read-only shared view (family & friends link) ─────────────────────────
   if (readOnly && itin) {
-    const roTimes = (() => {
-      const times = []; let cur = itin.startTime || '10:00';
-      const items = itin.scheduleItems || [];
-      let i = 0;
-      while (i < items.length) {
-        const it = items[i];
-        if (it.groupId) {
-          let j = i; const grp = [];
-          while (j < items.length && items[j].groupId === it.groupId) { grp.push(items[j]); j++; }
-          const maxMins = Math.max(...grp.map(g => getItemMins(g)));
-          grp.forEach(() => times.push(cur));
-          const [h, m] = cur.split(':').map(Number);
-          cur = `${String(Math.floor((h*60+m+maxMins)/60)).padStart(2,'0')}:${String((h*60+m+maxMins)%60).padStart(2,'0')}`;
-          i = j;
-        } else {
-          times.push(cur);
-          const [h, m] = cur.split(':').map(Number);
-          const tot = h * 60 + m + getItemMins(it);
-          cur = `${String(Math.floor(tot/60)).padStart(2,'0')}:${String(tot%60).padStart(2,'0')}`;
-          i++;
-        }
-      }
-      return times;
-    })();
+    const roTimes = buildSchedule(itin.scheduleItems, itin.startTime).timed.map(it => it.computedTime);
     const toggleExpand = (idx) => setExpandedItems(prev => ({ ...prev, [idx]: !prev[idx] }));
     return (
       <div style={{minHeight:'100vh',background:navy,fontFamily:'system-ui,-apple-system,sans-serif'}}>
@@ -727,17 +837,8 @@ function ClientPortalView({ token, readOnly }) {
       { label: 'Celebrations', items: ['Cake & Rings','Couple Shots','Stage Shots','First Dance','Speeches','Rukhsati','Reception'] },
       { label: 'Other', items: ['Family Photos','Group Photos','Food','Fireworks','Send-Off','End'] },
     ];
-    const addMins2 = (t, m) => {
-      const [h, mn] = t.split(':').map(Number);
-      const tot = h * 60 + mn + m;
-      return `${String(Math.floor(tot / 60)).padStart(2, '0')}:${String(tot % 60).padStart(2, '0')}`;
-    };
     const itemDurMins = (item) => getItemMins(item);
-    const itemTimes = (() => {
-      const times = []; let cur = itin.startTime || '10:00';
-      (itin.scheduleItems || []).forEach(it => { times.push(cur); cur = addMins2(cur, itemDurMins(it)); });
-      return times;
-    })();
+    const itemTimes = buildSchedule(itin.scheduleItems, itin.startTime).timed.map(it => it.computedTime);
     const addItem = (name) => {
       setItin(p => ({ ...p, scheduleItems: [...p.scheduleItems, { id: Date.now() + Math.random(), name, color: '#C1A76A', duration: 2 }] }));
     };
@@ -747,12 +848,12 @@ function ClientPortalView({ token, readOnly }) {
     });
     const doDrop = (from, to) => {
       if (from === null || to === null || from === to) return;
-      setItin(p => { const a = [...p.scheduleItems]; const [it] = a.splice(from, 1); a.splice(to, 0, it); return { ...p, scheduleItems: a }; });
+      setItin(p => { const a = [...p.scheduleItems]; const [{ time, ...it }] = a.splice(from, 1); a.splice(to, 0, it); return { ...p, scheduleItems: a }; });
     };
     const saveItin = async () => {
       savingRef.current = true;
       setSaveStatus('saving');
-      await db.from('jobs').update({ itinerary: { clientDraft: true, clientLastEdit: new Date().toISOString(), ...itin } }).eq('client_token', token);
+      await db.from('jobs').update({ itinerary: { ...itin, clientDraft: true, clientLastEdit: new Date().toISOString() } }).eq('client_token', token);
       savingRef.current = false;
       setSaveStatus('saved');
       setItinSaved(true);
@@ -807,22 +908,7 @@ function ClientPortalView({ token, readOnly }) {
           </div>
         )}
         {itin.scheduleItems.length > 0 && (() => {
-          const addM2 = (t, m) => { const [h,mn] = t.split(':').map(Number); const tot = h*60+mn+m; return `${String(Math.floor(tot/60)).padStart(2,'0')}:${String(tot%60).padStart(2,'0')}`; };
-          const times2 = []; let cur2 = itin.startTime || '10:00';
-          const _si2 = itin.scheduleItems; let _ii2 = 0;
-          while (_ii2 < _si2.length) {
-            const _it2 = _si2[_ii2];
-            if (_it2.groupId) {
-              let _jj2 = _ii2; const _grp2 = [];
-              while (_jj2 < _si2.length && _si2[_jj2].groupId === _it2.groupId) { _grp2.push(_si2[_jj2]); _jj2++; }
-              const _mxM2 = Math.max(..._grp2.map(g => getItemMins(g)));
-              _grp2.forEach(() => times2.push(cur2));
-              cur2 = addM2(cur2, _mxM2);
-              _ii2 = _jj2;
-            } else {
-              times2.push(cur2); cur2 = addM2(cur2, getItemMins(_it2)); _ii2++;
-            }
-          }
+          const times2 = buildSchedule(itin.scheduleItems, itin.startTime).timed.map(it => it.computedTime);
           return (
             <div style={card}>
               <span style={label}>Your schedule ({itin.scheduleItems.length} moments)</span>
@@ -895,8 +981,7 @@ function ClientPortalView({ token, readOnly }) {
         {/* Wizard for adding moments */}
         {wizardStep !== null && (() => {
           const insertIdx = wizardInsertIdx !== null ? wizardInsertIdx : itin.scheduleItems.length;
-          let wizTime = itin.startTime || '10:00';
-          for (let i = 0; i < insertIdx; i++) wizTime = addMins2(wizTime, itemDurMins(itin.scheduleItems[i]));
+          const wizTime = minsToTime(buildSchedule(itin.scheduleItems.slice(0, insertIdx), itin.startTime).endMins);
           const confirmAdd = (dur) => {
             const newItem = {id:Date.now()+Math.random(), name:wizardMoment, color:gold, duration:dur, clientAdded:true};
             const logEntry = {timestamp:new Date().toISOString(), type:'added', itemName:wizardMoment};
@@ -1134,7 +1219,7 @@ function ClientPortalView({ token, readOnly }) {
             shareToken = crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2);
             const newItin = { ...itin, shareToken };
             await db.from('jobs').update({
-              itinerary: { clientDraft: true, clientLastEdit: new Date().toISOString(), ...newItin }
+              itinerary: { ...newItin, clientDraft: true, clientLastEdit: new Date().toISOString() }
             }).eq('client_token', token);
             setItin(p => ({ ...p, shareToken }));
           }
@@ -1330,8 +1415,6 @@ function EyeconMoments() {
   const [clientLinkModal, setClientLinkModal] = useState(null); // jobId for bottom-sheet modal
   const [renamingJobId, setRenamingJobId] = useState(null);
   const [renameValue, setRenameValue] = useState('');
-  const [itineraryShareModal, setItineraryShareModal] = useState(null); // jobId being shared
-  const [itineraryShareWith, setItineraryShareWith] = useState([]); // selected employee IDs
   const [adminAssignedOpen, setAdminAssignedOpen] = useState(false);
   const [otherJobsOpen, setOtherJobsOpen] = useState(false);
   const [selectedCalendarEvents, setSelectedCalendarEvents] = useState([]);
@@ -1348,7 +1431,7 @@ function EyeconMoments() {
   const [expandedAvailableJobs, setExpandedAvailableJobs] = useState({});
   const [stageFileModal, setStageFileModal] = useState(null); // { jobId, stageId, stageName, isPhoto }
   const [backupModal, setBackupModal] = useState(null); // { jobId } or { standalone: true }
-  // Where the QC app is running. Same value the "Open editor" card stores, so
+  // Where the QC app is running. Set in the Settings panel, so
   // there is one setting rather than two that can disagree.
   const qcBase = () => (localStorage.getItem('eyecon_editor_url') || '').trim().replace(/\/+$/, '');
 
@@ -1413,10 +1496,13 @@ function EyeconMoments() {
         headers: { 'Content-Type': 'application/json' },
         credentials: 'omit',
         signal: ctrl.signal,
-        // The whole object, as stored. The QC app walks scheduleItems from
-        // startTime the same way this app does, so it must not be handed a
-        // half-interpreted version of what it already knows how to read.
-        body: JSON.stringify({ itinerary: job.itinerary }),
+        // The QC app walks scheduleItems from startTime by adding up durations
+        // and doesn't know about pinned times, so gaps are turned into duration.
+        body: JSON.stringify({ itinerary: {
+          ...job.itinerary,
+          startTime: buildSchedule(job.itinerary.scheduleItems, job.itinerary.startTime).timed[0]?.computedTime || job.itinerary.startTime,
+          scheduleItems: unpinSchedule(job.itinerary.scheduleItems, job.itinerary.startTime),
+        } }),
       });
       return res.ok;
     } catch {
@@ -1427,7 +1513,7 @@ function EyeconMoments() {
   };
   const [backupForm, setBackupForm] = useState({ drive: '', path: '', backedUpBy: '', notes: '', fileCheck: null, jobName: '', importedJob: null });
   const [importEditModal, setImportEditModal] = useState(null); // { jobId, jobName, customerName, shootDate, deadline, jobType, hasPhotos, hasVideo, notes }
-  const [itinScanModal, setItinScanModal] = useState(null); // { jobId, image, scanning, result }
+  const [itinScanModal, setItinScanModal] = useState(null); // { jobId, mode, image, text, scanning, error, reading, answers }
   const [stageFileForm, setStageFileForm] = useState({ hardware: '', drive: '', path: '', notes: '', filename: '' });
   const [assignedJobsCollapsed, setAssignedJobsCollapsed] = useState(false);
   const [addPhotoModal, setAddPhotoModal] = useState(null); // jobId to add photo editing to
@@ -1695,10 +1781,15 @@ function EyeconMoments() {
   const toggleJobSection = (key) => setExpandedJobSections(p => ({...p, [key]: !p[key]}));
   const [jobSectionInputs, setJobSectionInputs] = useState({});
   const setJobInput = (key, val) => setJobSectionInputs(p => ({...p, [key]: val}));
-  const [galleryEmailModal, setGalleryEmailModal] = useState(null); // { jobId, email, driveLink }
+  const [galleryEmailModal, setGalleryEmailModal] = useState(null); // { jobId, email, kind: 'photos'|'video', link, code, loading, error }
+  const [customerGalleries, setCustomerGalleries] = useState({}); // jobId → { url, code, names, files, loading, error }
+  const [creatingLinkIds, setCreatingLinkIds] = useState([]);
+  const creatingLinkRef = React.useRef(new Set());
 
   const [manualJob, setManualJob] = useState({ jobName:'', customerName:'', shootDate:'', deadline:'', jobType:'photo-video', hasPhotos:true, hasVideo:true, notes:'', shootHours:8, numVideographers:1, numPhotographers:1, videoEditHours:20, photoEditHours:10, customPrice:'' });
   const [uploadedImage, setUploadedImage] = useState(null);
+  const [rtsoOpen, setRtsoOpen] = useState(false);
+  const [rtsoAddressJobId, setRtsoAddressJobId] = useState(null); // job card whose postal address is showing
   const [activityLog, setActivityLog] = useState(() => { try { return JSON.parse(localStorage.getItem('eyecon_activity_log') || '[]'); } catch { return []; } });
   const [setoffLegs, setSetoffLegs] = useState(() => { try { return JSON.parse(localStorage.getItem('eyecon_setoff_legs') || '{}'); } catch { return {}; } });
   const [officeAddress, setOfficeAddress] = useState(() => localStorage.getItem('eyecon_office_address') || '');
@@ -1721,7 +1812,9 @@ function EyeconMoments() {
   const [qcLoading, setQcLoading] = useState(false);
   const [qcClipEdits, setQcClipEdits] = useState({});
   const [qcToken, setQcToken] = useState(() => { try { return sessionStorage.getItem('eyecon_qc_token') || ''; } catch(_) { return ''; } });
+  const [staffToken, setStaffToken] = useState(() => { try { return sessionStorage.getItem('eyecon_staff_token') || ''; } catch(_) { return ''; } });
   const [qcPendingPairs, setQcPendingPairs] = useState([]);
+  const [qcError, setQcError] = useState('');
   const [showRecentPaid, setShowRecentPaid] = useState(false);
   const [paymentSearch, setPaymentSearch] = useState('');
   const [showImportedJobs, setShowImportedJobs] = useState(false);
@@ -1957,23 +2050,6 @@ function EyeconMoments() {
     } catch(e) {}
   };
 
-  // Share an itinerary with selected staff — stores sharedWith inside job.itinerary JSON
-  const saveItineraryShare = async (jobId, employeeIds) => {
-    const job = editingJobs.find(j => j.id === jobId);
-    if (!job) return;
-    // Normalise IDs to numbers for consistent comparison
-    const normIds = employeeIds.map(id => typeof id === 'string' ? parseInt(id, 10) : id);
-    const updatedItinerary = { ...(job.itinerary || {}), sharedWith: normIds };
-    try {
-      const { error } = await db.from('jobs').update({ itinerary: updatedItinerary }).eq('id', jobId);
-      if (error) { alert('Failed to save sharing settings: ' + error.message); return; }
-      setEditingJobs(prev => prev.map(j => j.id === jobId ? { ...j, itinerary: updatedItinerary } : j));
-      alert('✅ Shared successfully! Staff will see the itinerary when they refresh.');
-    } catch(e) { alert('Failed to save sharing settings: ' + e.message); }
-    setItineraryShareModal(null);
-    setItineraryShareWith([]);
-  };
-
   // ── Inject shared threads into recipient's loose threads ──────────────────────
   useEffect(() => {
     if (!currentUser || sharedItems.length === 0) return;
@@ -2131,6 +2207,18 @@ function EyeconMoments() {
               setCurrentUser(resolvedUser);
               setCurrentView(resolvedUser.role === 'admin' || resolvedUser.role === 'manager' ? 'dashboard' : resolvedUser.role === 'student' ? 'student-dashboard' : 'employee-dashboard');
               setShowClockInPrompt(true);
+              // Issue QC token for admins/managers on auto-login (fire-and-forget)
+              if ((resolvedUser.role === 'admin' || resolvedUser.role === 'manager') && saved.pin != null) {
+                fetch('/.netlify/functions/qc-admin?action=login', {
+                  method: 'POST', headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ username: resolvedUser.username || '', pin: String(saved.pin) }),
+                }).then(r => r.json()).then(d => {
+                  if (d.token) {
+                    setQcToken(d.token);
+                    try { sessionStorage.setItem('eyecon_qc_token', d.token); } catch(_) {}
+                  }
+                }).catch(() => {});
+              }
               if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
                 Notification.requestPermission().then(perm => { if (perm === 'granted') setTimeout(() => subscribeToPush(resolvedUser.id), 1000); }).catch(() => {});
               } else if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
@@ -2186,6 +2274,7 @@ function EyeconMoments() {
       })
       .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'jobs' }, ({ new: row }) => {
         setEditingJobs(prev => prev.map(j => j.id === row.id ? rowToJob(row) : j));
+        setArchivedJobsData(prev => prev.map(j => j.id === row.id ? rowToJob(row) : j));
         if (row.archived) {
           setArchivedJobIds(prev => [...new Set([...prev, row.id])]);
         } else {
@@ -2243,17 +2332,18 @@ function EyeconMoments() {
     if (!studentRegEmail.trim() || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(studentRegEmail.trim())) { setStudentRegError('Please enter a valid email address.'); return; }
     if (!/^\d{4}$/.test(studentRegPin)) { setStudentRegError('PIN must be exactly 4 digits.'); return; }
     if (studentRegPin !== studentRegPinConfirm) { setStudentRegError('PINs do not match.'); return; }
-    const username = studentRegName.trim().split(' ')[0] + '_' + Date.now().toString().slice(-4);
-    const newEmp = {
-      name: studentRegName.trim(), username, password: '', pin: studentRegPin,
-      role: 'student', hourly_rate: 0, phone: '', emergency_contact: '',
-      emergency_phone: '', address: '', can_be_assigned: false,
-      email: studentRegEmail.trim().toLowerCase()
-    };
-    const { data, error } = await db.from('employees').insert([newEmp]).select();
-    if (error) { setStudentRegError('Could not create account: ' + error.message); return; }
-    if (data?.[0]) {
-      const student = rowToEmployee(data[0]);
+    let student;
+    try {
+      const res = await fetch('/.netlify/functions/staff-login?action=add-student', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: studentRegName.trim(), email: studentRegEmail.trim().toLowerCase(), pin: studentRegPin }),
+      });
+      const json = await res.json();
+      if (!res.ok) { setStudentRegError(json?.error || 'Could not create account.'); return; }
+      student = json.employee;
+    } catch (e) { setStudentRegError('Network error — please try again.'); return; }
+    if (student) {
       setEmployees(prev => [...prev, student]);
       setCurrentUser(student);
       try { sessionStorage.setItem('eyecon_saved_user', String(student.id)); } catch(_) {}
@@ -2269,7 +2359,18 @@ function EyeconMoments() {
       setLoginUsername(''); setLoginPin('');
       return;
     }
-    const employee = employees.find(e =>
+
+    // Determine whether this looks like a student name login (for the server call)
+    const isStudentName = employees.some(e =>
+      e.role === 'student' &&
+      e.name.toLowerCase() === loginUsername.trim().toLowerCase()
+    );
+    const loginAction = isStudentName ? 'login-by-name' : 'login';
+    const loginField = isStudentName ? 'name' : 'username';
+
+    // Run server-side and client-side checks in parallel.
+    // Client-side is kept as a fallback so a server issue can't lock anyone out.
+    const clientEmployee = employees.find(e =>
       e.username.toLowerCase() === loginUsername.toLowerCase() &&
       e.pin === loginPin
     ) || employees.find(e =>
@@ -2277,12 +2378,50 @@ function EyeconMoments() {
       e.name.toLowerCase() === loginUsername.trim().toLowerCase() &&
       e.pin === loginPin
     );
+
+    let serverResult = null;
+    try {
+      const res = await fetch(`/.netlify/functions/staff-login?action=${loginAction}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ [loginField]: loginUsername.trim(), pin: loginPin }),
+      });
+      const json = await res.json();
+      if (res.ok && json.employee) serverResult = json;
+    } catch (_) { /* server unavailable — fall back to client-side */ }
+
+    let employee, sessionToken = null;
+    if (serverResult) {
+      // Server verified the PIN — use it and store session token
+      employee = serverResult.employee;
+      sessionToken = serverResult.sessionToken;
+    } else if (clientEmployee) {
+      // Server failed but client check passed — fall back gracefully
+      employee = clientEmployee;
+    } else {
+      alert('Invalid credentials');
+      return;
+    }
+
     if (employee) {
       const isSam = employee.username?.toLowerCase() === 'sam';
       let resolvedUser = isSam ? { ...employee, role: 'admin' } : employee;
       if (isSam && employee.role !== 'admin') {
-        await db.from('employees').update({ role: 'admin' }).eq('id', employee.id);
+        // Only attempt DB update if we have server verification (service role key)
+        if (sessionToken) {
+          fetch('/.netlify/functions/staff-login?action=update-role', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${sessionToken}` },
+            body: JSON.stringify({ employeeId: employee.id, role: 'admin' }),
+          }).catch(() => {});
+        } else {
+          await db.from('employees').update({ role: 'admin' }).eq('id', employee.id);
+        }
         setEmployees(prev => prev.map(e => e.id === employee.id ? { ...e, role: 'admin' } : e));
+      }
+      if (sessionToken) {
+        setStaffToken(sessionToken);
+        try { sessionStorage.setItem('eyecon_staff_token', sessionToken); } catch(_) {}
       }
       setCurrentUser(resolvedUser);
       if (resolvedUser.role === 'student') {
@@ -2328,8 +2467,10 @@ function EyeconMoments() {
         const unread = (resolvedUser.feedback || []).filter(f => !f.acknowledgedAt);
         if (unread.length > 0) setShowFeedbackPopup(true);
       }
-      // Issue a QC session token while we still have the PIN (admin/manager only)
-      if (resolvedUser.role === 'admin' || resolvedUser.role === 'manager') {
+      // Issue a QC session token at login time for admin/manager (fire-and-forget).
+      // The server verifies the same username+PIN against the employees table.
+      if (resolvedUser.role === 'admin' || resolvedUser.role === 'manager' ||
+          resolvedUser.username?.toLowerCase() === 'sam') {
         fetch('/.netlify/functions/qc-admin?action=login', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -2413,6 +2554,19 @@ function EyeconMoments() {
   const getEmployeeName = (employeeId) => employees.find(e => e.id === employeeId)?.name || 'Unassigned';
   const getJobName = (jobId) => editingJobs.find(j => j.id === jobId)?.jobName || 'Unknown Job';
   const getEntryLabel = (entry) => entry.jobId ? getJobName(entry.jobId) : (entry.description || 'General Work');
+
+  // Itineraries every member of staff can see: not finished yet with a schedule. Soonest first.
+  // isLive does not exempt a job from the date check — if the day has passed it drops off automatically.
+  const getStaffItineraryJobs = () => editingJobs.filter(j => {
+    if (archivedJobIds.includes(j.id) || !j.itinerary) return false;
+    if (!j.shootDate || !(j.itinerary.scheduleItems?.length > 0 || j.itinerary.slots)) return false;
+    const start = timeToMins(j.itinerary.startTime || '10:00');
+    let finish = timeToMins(j.itinerary.endTime || '23:59');
+    if (finish <= start) finish += 24 * 60; // finishes after midnight
+    const end = new Date(j.shootDate);
+    end.setHours(0, finish, 0, 0);
+    return end >= new Date();
+  }).sort((a, b) => new Date(a.shootDate) - new Date(b.shootDate));
 
   const getUserAssignedJobs = (userId) => {
     return editingJobs.filter(job => {
@@ -2807,6 +2961,19 @@ function EyeconMoments() {
     const loadedIds = new Set(editingJobs.map(j => j.id));
     return [...editingJobs, ...archivedJobsData.filter((j, i, arr) => !loadedIds.has(j.id) && arr.findIndex(x => x.id === j.id) === i)];
   };
+  // Customers ask for their memory stick from their gallery; sentAt is added once it's posted
+  const getStickSent = (job) => (job?.wageEntries || []).filter(e => e.type === 'stick_request' && e.sentAt).sort((a, b) => a.sentAt < b.sentAt ? 1 : -1)[0];
+  const getStickRequest = (job) => (job.wageEntries || []).find(e => e.type === 'stick_request' && !e.sentAt);
+  // Memory sticks waiting to be posted: requested by the customer (even if archived), marked RTSO,
+  // or complete + gallery sent 30+ days ago with no open revisions
+  const getRtsoJobs = () => getAllJobs().filter(job => {
+    if (getStickRequest(job)) return true;
+    if (archivedJobIds.includes(job.id) || job.jobSent) return false;
+    if (job.rtso) return true;
+    if (!isJobFullyComplete(job) || !job.gallerySentAt) return false;
+    if (Math.floor((Date.now() - job.gallerySentAt.getTime()) / 86400000) < 30) return false;
+    return !revisions.some(r => !r.completed && r.title.toLowerCase().includes(job.jobName.toLowerCase()));
+  }).sort((a, b) => (a.shootDate || 0) - (b.shootDate || 0));
   const isJobOnHold = (job) => job.holdUntil && new Date(job.holdUntil) > new Date();
   const isHoldExpired = (job) => job.holdUntil && new Date(job.holdUntil) <= new Date();
   const showNotification = (title, body) => {
@@ -3308,20 +3475,41 @@ function EyeconMoments() {
   };
 
   const markJobSent = async (jobId) => {
-    const job = editingJobs.find(j => j.id === jobId);
+    const job = getAllJobs().find(j => j.id === jobId);
     if (!job) return;
-    const wageEntries = withFinishDate(job, { jobSent: true });
+    // Every posted stick keeps its date, whether or not the customer asked for it
+    const sent = { type: 'stick_request', ...getStickRequest(job), sentAt: new Date().toISOString(), sentBy: currentUser?.name || 'Unknown' };
+    const posted = [...(job.wageEntries || []).filter(e => e !== getStickRequest(job)), sent];
+    const wageEntries = withFinishDate(job, { jobSent: true, wageEntries: posted });
     await db.from('jobs').update({ job_sent: true, archived: true, wage_entries: wageEntries }).eq('id', jobId);
     setEditingJobs(prev => prev.map(j => j.id === jobId ? { ...j, jobSent: true, archived: true, wageEntries } : j));
     setArchivedJobIds(prev => [...new Set([...prev, jobId])]);
-    setArchivedJobsData(prev => [...prev, { ...job, jobSent: true, archived: true, wageEntries }]);
+    setArchivedJobsData(prev => [...prev.filter(j => j.id !== jobId), { ...job, jobSent: true, archived: true, wageEntries }]);
     logActivity('Memory stick sent', job.jobName, '');
     window.__toast(`"${job.jobName}" marked as sent and archived.`, 'success', 5000);
+  };
+
+  // Unticks a memory stick that was marked as sent by mistake
+  const undoStickSent = async (jobId) => {
+    const job = getAllJobs().find(j => j.id === jobId);
+    const last = getStickSent(job);
+    if (!last) return;
+    const { sentAt, sentBy, ...request } = last;
+    const entries = [...job.wageEntries.filter(e => e !== last), ...(request.at ? [request] : [])];
+    const wageEntries = withFinishDate(job, { jobSent: false, wageEntries: entries });
+    const { error } = await db.from('jobs').update({ job_sent: false, archived: false, rtso: true, wage_entries: wageEntries }).eq('id', jobId);
+    if (error) { window.__toast('That could not be saved. Please try again.', 'error', 5000); return; }
+    const restored = { ...job, jobSent: false, archived: false, rtso: true, wageEntries };
+    setEditingJobs(prev => prev.some(j => j.id === jobId) ? prev.map(j => j.id === jobId ? restored : j) : [...prev, restored]);
+    setArchivedJobIds(prev => prev.filter(id => id !== jobId));
+    setArchivedJobsData(prev => prev.filter(j => j.id !== jobId));
+    logActivity('Memory stick unticked', job.jobName, 'Back on the RTSO list');
   };
 
   const markAsRTSO = async (jobId) => {
     const job = editingJobs.find(j => j.id === jobId);
     if (!job) return;
+    setRtsoAddressJobId(jobId);
     await db.from('jobs').update({ rtso: true }).eq('id', jobId);
     setEditingJobs(prev => prev.map(j => j.id === jobId ? { ...j, rtso: true } : j));
     logActivity('Marked RTSO', job.jobName, 'Film sent and files approved by customer');
@@ -3331,6 +3519,48 @@ function EyeconMoments() {
   const saveClientAddress = async (jobId, address) => {
     await db.from('jobs').update({ client_address: address }).eq('id', jobId);
     setEditingJobs(prev => prev.map(j => j.id === jobId ? { ...j, clientAddress: address } : j));
+  };
+
+  // Home screen RTSO button, for admins and managers only (it shows customers' addresses)
+  const renderRtso = () => {
+    if (currentUser?.role !== 'admin' && currentUser?.role !== 'manager') return null;
+    const waiting = getRtsoJobs();
+    const asked = waiting.filter(getStickRequest);
+    const sent = getAllJobs().filter(getStickSent).filter(j => !getStickRequest(j))
+      .sort((a, b) => getStickSent(a).sentAt < getStickSent(b).sentAt ? 1 : -1).slice(0, 30);
+    const day = d => new Date(d).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+    const soft = darkMode ? 'text-gray-300' : 'text-gray-600';
+    const line = (job, ticked) => (
+      <label key={job.id} className={`rounded-lg p-3 border flex items-start gap-3 cursor-pointer ${darkMode ? 'bg-gray-800 border-gray-700' : 'bg-white border-amber-200'}`}>
+        <input type="checkbox" checked={ticked} onChange={() => ticked ? undoStickSent(job.id) : markJobSent(job.id)} className="mt-0.5 w-5 h-5 flex-shrink-0" aria-label={`${job.jobName}: memory stick sent`} />
+        <span className="min-w-0">
+          <span className={`block font-semibold text-sm ${darkMode ? 'text-white' : 'text-gray-800'}`}>{job.jobName}</span>
+          <span className={`block text-xs ${soft}`}>{ticked ? `Sent ${day(getStickSent(job).sentAt)} by ${getStickSent(job).sentBy}` : getStickRequest(job) ? `Customer requested this on ${day(getStickRequest(job).at)}` : 'Ready to send off'}</span>
+          {!ticked && <span className={`block text-sm mt-1 break-words ${darkMode ? 'text-gray-200' : 'text-gray-800'}`}>📮 {job.clientAddress || 'No postal address yet. Add it in the RTSO list in Jobs.'}</span>}
+        </span>
+      </label>
+    );
+    return (
+      <div className={`rounded-xl border-2 ${asked.length ? (darkMode ? 'bg-amber-900 border-amber-500' : 'bg-amber-50 border-amber-400') : (darkMode ? 'bg-gray-800 border-gray-700' : 'bg-white border-gray-200')}`}>
+        <button className="w-full p-4 text-left flex items-center justify-between gap-3" aria-expanded={rtsoOpen} onClick={() => setRtsoOpen(o => !o)}>
+          <span className="min-w-0">
+            <span className={`block font-bold ${darkMode ? 'text-amber-300' : 'text-amber-800'}`}>📦 RTSO ({waiting.length})</span>
+            <span className={`block text-xs ${soft}`}>
+              {asked.length ? `${asked.map(j => j.jobName).join(', ')} requested a memory stick` : waiting.length ? 'Memory sticks ready to send off' : 'No memory sticks waiting'}
+            </span>
+          </span>
+          <span className={`text-xs flex-shrink-0 ${soft}`}>{rtsoOpen ? '▲ Hide' : '▼ Show'}</span>
+        </button>
+        {rtsoOpen && (
+          <div className="px-4 pb-4 space-y-2">
+            {waiting.length > 0 && <p className={`text-xs ${soft}`}>Tick each one once it's posted. The job is then archived.</p>}
+            {waiting.map(job => line(job, false))}
+            {sent.length > 0 && <p className={`text-xs font-bold pt-2 ${soft}`}>Already sent</p>}
+            {sent.map(job => line(job, true))}
+          </div>
+        )}
+      </div>
+    );
   };
 
   const toggleAiEdited = async (jobId) => {
@@ -3525,15 +3755,49 @@ function EyeconMoments() {
     if (newStatus === 'contacted') updates.contacted_date = new Date().toISOString();
     if (newStatus === 'quoted') updates.quoted_date = new Date().toISOString();
     await db.from('inquiries').update(updates).eq('id', inquiryId);
-    setInquiries(prev => prev.map(inq => inq.id === inquiryId ? { ...inq, status: newStatus } : inq));
+    setInquiries(prev => prev.map(inq => inq.id === inquiryId ? {
+      ...inq, status: newStatus,
+      ...(updates.contacted_date ? { contactedDate: new Date(updates.contacted_date) } : {}),
+      ...(updates.quoted_date ? { quotedDate: new Date(updates.quoted_date) } : {}),
+    } : inq));
+  };
+
+  // Bring a declined/archived lead back at the stage it had reached, correcting its event date if needed
+  const reinstateInquiry = async (inquiry, newDate) => {
+    const current = inquiries.find(i => i.id === inquiry.id) || inquiry;
+    const oldDate = current.eventDate ? current.eventDate.toISOString().split('T')[0] : '';
+    const wasQuoted = current.quotedDate || current.quotedAmount || current.quoteSnapshot || /\[Quote sent /.test(current.notes || '');
+    const status = current.status !== 'declined' ? current.status : wasQuoted ? 'quoted' : current.contactedDate ? 'contacted' : 'new';
+    const dateChanged = !!newDate && newDate !== oldDate;
+
+    const { original, entries } = parseInquiryLog(current.notes);
+    const logText = `Reinstated as ${status}${dateChanged ? ` — event date ${oldDate ? `changed from ${oldDate} to` : 'set to'} ${newDate}` : ''}`;
+    const newEntry = `${new Date().toISOString()}|${currentUser?.name || 'Unknown'}|${logText}`;
+    const updates = { status, notes: original + LOG_SEP + [newEntry, ...entries.map(e => `${e.ts}|${e.by}|${e.text}`)].join('\n') };
+
+    let snapshot = current.quoteSnapshot;
+    if (dateChanged) {
+      updates.event_date = newDate;
+      // Move the saved quote's days along too, so a requote doesn't bring the old date back
+      if (snapshot?.dates && oldDate) {
+        const shift = new Date(newDate) - new Date(oldDate);
+        snapshot = { ...snapshot, dates: snapshot.dates.map(d => isPastISODate(d.date)
+          ? { ...d, date: new Date(+new Date(d.date) + shift).toISOString().split('T')[0] } : d) };
+        updates.quote_snapshot = snapshot;
+      }
+    }
+    const { error } = await db.from('inquiries').update(updates).eq('id', current.id);
+    if (error) { alert('Could not reinstate: ' + error.message); return; }
+    if (dateChanged) localStorage.removeItem(`quote_snap_${current.id}`);
+    setInquiries(prev => prev.map(i => i.id === current.id ? {
+      ...i, status, notes: updates.notes, quoteSnapshot: snapshot,
+      eventDate: dateChanged ? new Date(newDate) : i.eventDate,
+    } : i));
   };
 
   // Auto-mark quoted inquiries as declined when their event date has passed
   useEffect(() => {
-    const today = new Date(); today.setHours(0, 0, 0, 0);
-    const passed = inquiries.filter(i =>
-      i.status === 'quoted' && i.eventDate && new Date(i.eventDate) < today
-    );
+    const passed = inquiries.filter(i => i.status === 'quoted' && inquiryDatePassed(i));
     passed.forEach(i => updateInquiryStatus(i.id, 'declined'));
   }, [inquiries.length]);
 
@@ -3568,24 +3832,42 @@ function EyeconMoments() {
   const addEmployee = async () => {
     const f = newEmployeeForm;
     if (!f.name || !f.username || !f.password || !f.pin) { alert('Name, username, password and PIN are required.'); return; }
-    const newEmp = {
-      name: f.name, username: f.username, password: f.password, pin: f.pin,
-      role: f.role, hourly_rate: parseFloat(f.hourlyRate) || 15,
-      phone: f.phone, emergency_contact: f.emergencyContact,
-      emergency_phone: f.emergencyPhone, address: f.address,
-      can_be_assigned: f.canBeAssigned
-    };
-    const { data, error } = await db.from('employees').insert([newEmp]).select();
-    if (error) { alert('Error adding employee: ' + error.message); return; }
-    if (data) setEmployees(prev => [...prev, rowToEmployee(data[0])]);
+    if (!staffToken) { alert('Session expired — please log out and back in.'); return; }
+    try {
+      const res = await fetch('/.netlify/functions/staff-login?action=add-employee', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${staffToken}` },
+        body: JSON.stringify({
+          name: f.name, username: f.username, password: f.password, pin: f.pin,
+          role: f.role, hourlyRate: parseFloat(f.hourlyRate) || 15,
+          phone: f.phone, emergencyContact: f.emergencyContact,
+          emergencyPhone: f.emergencyPhone, address: f.address,
+          canBeAssigned: f.canBeAssigned,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) { alert('Error adding employee: ' + (json?.error || res.status)); return; }
+      if (json.employee) setEmployees(prev => [...prev, json.employee]);
+    } catch (e) { alert('Network error adding employee: ' + e.message); return; }
     setShowAddEmployeeModal(false);
     setNewEmployeeForm({ name: '', username: '', password: '', pin: '', role: 'employee', hourlyRate: 15, phone: '', emergencyContact: '', emergencyPhone: '', address: '', canBeAssigned: true });
   };
 
   const deleteEmployee = async (employeeId) => {
     if (!window.confirm('Are you sure you want to delete this employee? This cannot be undone.')) return;
-    const { error } = await db.from('employees').delete().eq('id', employeeId);
-    if (error) { alert('Error deleting employee: ' + error.message); return; }
+    if (staffToken) {
+      try {
+        const res = await fetch('/.netlify/functions/staff-login?action=delete-employee', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${staffToken}` },
+          body: JSON.stringify({ employeeId }),
+        });
+        if (!res.ok) { const j = await res.json(); alert('Error deleting employee: ' + (j?.error || res.status)); return; }
+      } catch (e) { alert('Network error: ' + e.message); return; }
+    } else {
+      const { error } = await db.from('employees').delete().eq('id', employeeId);
+      if (error) { alert('Error deleting employee: ' + error.message); return; }
+    }
     setEmployees(prev => prev.filter(e => e.id !== employeeId));
   };
 
@@ -3636,7 +3918,7 @@ function EyeconMoments() {
               role: 'user',
               content: [
                 { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: base64Data } },
-                { type: 'text', text: 'This is a screenshot of an enquiry message (Instagram DM, WhatsApp, email, etc.). Extract the customer details. Reply ONLY with JSON: { "customerName": "", "phone": "", "email": "", "eventDate": "YYYY-MM-DD or empty", "eventType": "wedding/mehndi/engagement/party/other", "notes": "full message text" }. If a field is not visible, use an empty string.' }
+                { type: 'text', text: 'This is a screenshot of an enquiry message (Instagram DM, WhatsApp, email, etc.). Extract the customer details. Reply ONLY with JSON: { "customerName": "", "phone": "", "email": "", "eventDate": "YYYY-MM-DD or empty", "eventType": "wedding/mehndi/engagement/party/other", "notes": "full message text" }. If a field is not visible, use an empty string. The event is always in the future: today is ' + localISODate() + ', so if no year is shown, use the next time that day and month comes round.' }
               ]
             }],
           }),
@@ -3656,7 +3938,7 @@ function EyeconMoments() {
           email: data.email || (emailMatch ? emailMatch[0] : ''),
         };
         setCrmAIExtracted(parsed);
-        setCrmAIEditForm({ name: parsed.name, phone: parsed.phone, email: parsed.email, eventDate: data.eventDate || '', eventType: data.eventType || 'wedding', notes: notesText });
+        setCrmAIEditForm({ name: parsed.name, phone: parsed.phone, email: parsed.email, eventDate: nextOccurrenceISO(data.eventDate), eventType: data.eventType || 'wedding', notes: notesText });
       } catch (err) { alert('Could not extract details — ' + (err.message || 'try a clearer screenshot, or enter manually.')); setCrmAIImage(null); }
       setIsExtractingCRM(false);
     };
@@ -3684,7 +3966,7 @@ function EyeconMoments() {
               role: 'user',
               content: [
                 { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: base64Data } },
-                { type: 'text', text: 'This is a screenshot of an enquiry message (Instagram DM, WhatsApp, email, etc.). Extract the customer details. Reply ONLY with JSON: { "customerName": "", "phone": "", "email": "", "eventDate": "YYYY-MM-DD or empty", "eventType": "wedding/mehndi/engagement/party/other" }. If a field is not visible, use an empty string. For eventDate, use the current year (' + new Date().getFullYear() + ') if only a day/month is shown.' }
+                { type: 'text', text: 'This is a screenshot of an enquiry message (Instagram DM, WhatsApp, email, etc.). Extract the customer details. Reply ONLY with JSON: { "customerName": "", "phone": "", "email": "", "eventDate": "YYYY-MM-DD or empty", "eventType": "wedding/mehndi/engagement/party/other" }. If a field is not visible, use an empty string. The event is always in the future: today is ' + localISODate() + ', so if no year is shown, use the next time that day and month comes round.' }
               ]
             }],
           }),
@@ -3701,7 +3983,7 @@ function EyeconMoments() {
           clientPhone: data.phone || prev.clientPhone,
           clientEmail: data.email || prev.clientEmail,
           eventType: data.eventType || prev.eventType,
-          dates: data.eventDate ? prev.dates.map((d, i) => i === 0 ? { ...d, date: data.eventDate } : d) : prev.dates,
+          dates: data.eventDate ? prev.dates.map((d, i) => i === 0 ? { ...d, date: nextOccurrenceISO(data.eventDate) } : d) : prev.dates,
         }));
         alert('✅ Details filled from screenshot — please review and adjust.');
       } catch (err) {
@@ -4031,17 +4313,21 @@ function EyeconMoments() {
   const updateEmployeeDetails = async (employeeId, field, value) => {
     const fieldMap = { hourlyRate: 'hourly_rate', emergencyContact: 'emergency_contact', emergencyPhone: 'emergency_phone', canBeAssigned: 'can_be_assigned' };
     const dbField = fieldMap[field] || field;
-    await db.from('employees').update({ [dbField]: value }).eq('id', employeeId);
+    if (field === 'hourlyRate' && staffToken) {
+      await fetch('/.netlify/functions/staff-login?action=update-pay-rate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${staffToken}` },
+        body: JSON.stringify({ employeeId, hourlyRate: value }),
+      });
+    } else {
+      await db.from('employees').update({ [dbField]: value }).eq('id', employeeId);
+    }
     setEmployees(prev => prev.map(emp => emp.id === employeeId ? { ...emp, [field]: value } : emp));
   };
 
   const isArchivedInquiry = (i) => {
     if (i.status === 'declined') return true;
-    if (i.status !== 'booked' && i.eventDate) {
-      const today = new Date(); today.setHours(0, 0, 0, 0);
-      return new Date(i.eventDate) < today;
-    }
-    return false;
+    return i.status !== 'booked' && inquiryDatePassed(i);
   };
   const getFilteredInquiries = () => {
     const active = inquiries.filter(i => !isArchivedInquiry(i));
@@ -4790,6 +5076,146 @@ function EyeconMoments() {
     }
   };
 
+  // The delivery link lives in wage_entries as type:'delivery_link' so every device sees it.
+  // folderUrl is kept even if the link is changed, so a job never gets a second Drive folder.
+  const getDeliveryLink = (job) => {
+    const entry = (job.wageEntries || []).find(e => e.type === 'delivery_link');
+    let local = null;
+    try { local = JSON.parse(localStorage.getItem(`eyecon_delivery_${job.id}`) || 'null'); } catch {}
+    return { link: entry ? entry.url : (local?.link || ''), folderUrl: entry?.folderUrl || '', sent: !!local?.sent };
+  };
+
+  const readWageEntries = async (jobId) => {
+    const { data, error } = await db.from('jobs').select('wage_entries').eq('id', jobId).single();
+    if (error) throw new Error(error.message);
+    return data?.wage_entries || [];
+  };
+
+  const saveDeliveryEntry = async (jobId, changes) => {
+    const current = await readWageEntries(jobId);
+    const old = current.find(e => e.type === 'delivery_link');
+    const wageEntries = [...current.filter(e => e.type !== 'delivery_link'), { ...old, type: 'delivery_link', ...changes }];
+    const { error } = await db.from('jobs').update({ wage_entries: wageEntries }).eq('id', jobId);
+    if (error) throw new Error(error.message);
+    const apply = prev => prev.map(j => j.id === jobId ? { ...j, wageEntries } : j);
+    setEditingJobs(apply);
+    setArchivedJobsData(apply);
+  };
+
+  // Every gallery email opened or ticked as sent: [{ kind: 'photos' | 'video' | 'gallery', at }].
+  // 'gallery' is one sent before the photos and video emails were recorded separately, on a job with both.
+  const getGallerySends = (job) => {
+    const saved = (job.wageEntries || []).find(e => e.type === 'delivery_link')?.sends;
+    const kind = job.hasPhotos === job.hasVideo ? 'gallery' : job.hasPhotos ? 'photos' : 'video';
+    return saved || (job.gallerySentAt ? [{ kind, at: job.gallerySentAt.toISOString() }] : []);
+  };
+  const lastGallerySend = (job, kind) => getGallerySends(job).filter(e => e.kind === kind).map(e => e.at).sort().pop() || null;
+  const sentWhen = (at) => new Date(at).toLocaleString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+
+  // The latest one also starts the customer's 30 days to ask for a memory stick
+  const saveGallerySends = async (job, change) => {
+    try {
+      const entry = (await readWageEntries(job.id)).find(e => e.type === 'delivery_link');
+      const sends = change(entry?.sends || getGallerySends(job));
+      await saveDeliveryEntry(job.id, { url: entry?.url || getDeliveryLink(job).link, sends });
+      const latest = sends.map(e => e.at).sort().pop() || null;
+      const { error } = await db.from('jobs').update({ gallery_sent_at: latest }).eq('id', job.id);
+      if (error) throw new Error(error.message);
+      const apply = prev => prev.map(j => j.id === job.id ? { ...j, gallerySentAt: latest ? new Date(latest) : null } : j);
+      setEditingJobs(apply);
+      setArchivedJobsData(apply);
+    } catch (e) { alert('Could not save whether the gallery email was sent: ' + e.message); }
+  };
+  const markGallerySent = (job, kind) => saveGallerySends(job, sends => [...sends, { kind, at: new Date().toISOString() }]);
+  const undoGallerySent = (job, kind) => saveGallerySends(job, sends => {
+    const last = sends.filter(e => e.kind === kind).map(e => e.at).sort().pop();
+    return sends.filter(e => !(e.kind === kind && e.at === last));
+  });
+
+  const createDeliveryLinkOnce = async (job) => {
+    if (creatingLinkRef.current.has(job.id)) return null;
+    creatingLinkRef.current.add(job.id);
+    setCreatingLinkIds([...creatingLinkRef.current]);
+    try {
+      // Check the database first: another device may have made the link already
+      const entry = (await readWageEntries(job.id)).find(e => e.type === 'delivery_link');
+      const url = entry?.url || entry?.folderUrl || await createClientDeliveryFolder(job.jobName);
+      await saveDeliveryEntry(job.id, { url, folderUrl: entry ? (entry.folderUrl || '') : url });
+      return url;
+    } finally {
+      creatingLinkRef.current.delete(job.id);
+      setCreatingLinkIds([...creatingLinkRef.current]);
+    }
+  };
+
+  // The customer's side of a delivery: a private page on our own site, opened with the event
+  // date (DDMM). The server makes the link, so only signed-in admins and managers can get one.
+  const isDriveFolderLink = (url) => /^https:\/\/drive\.google\.com\/.*(folders\/|open\?)/.test(url || '');
+
+  const fetchCustomerGallery = async (jobId, action = 'link', isRetry = false) => {
+    let token = isRetry ? '' : qcToken;
+    if (!token && currentUser?.pin != null) {
+      const login = await fetch('/.netlify/functions/qc-admin?action=login', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: currentUser.username || '', pin: String(currentUser.pin) }),
+      }).then(r => r.json()).catch(() => ({}));
+      token = login.token || '';
+      if (token) {
+        setQcToken(token);
+        try { sessionStorage.setItem('eyecon_qc_token', token); } catch(_) {}
+      }
+    }
+    const res = await fetch('/.netlify/functions/client-gallery', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ action, job_id: jobId, ...(anthropicKey ? { clientApiKey: anthropicKey } : {}) }),
+    });
+    if (res.status === 401 && !isRetry) return fetchCustomerGallery(jobId, action, true);
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !(data.url || data.cover)) throw new Error(data.error || 'Could not get the gallery link. Please try again.');
+    return data;
+  };
+
+  const loadCustomerGallery = async (job) => {
+    const put = (g) => setCustomerGalleries(prev => ({ ...prev, [job.id]: g }));
+    put({ loading: true });
+    try {
+      // Older links were only saved on one device: put the link on the job first
+      const entry = (await readWageEntries(job.id)).find(e => e.type === 'delivery_link');
+      if (!entry?.url) {
+        const url = getDeliveryLink(job).link || job.driveFolderUrl;
+        if (!url) throw new Error('Add the Google Drive folder first.');
+        await saveDeliveryEntry(job.id, { url });
+      }
+      const gallery = await fetchCustomerGallery(job.id);
+      // The customer's page reads the names from the job, so what AI worked out is kept there
+      if (gallery.saveNames) await saveDeliveryEntry(job.id, { galleryNames: gallery.names });
+      put(gallery);
+      // AI picks the couple's best pictures for the page's background; nobody has to wait for it
+      if (gallery.needsCover) {
+        fetchCustomerGallery(job.id, 'cover')
+          .then(({ cover }) => cover?.length && saveDeliveryEntry(job.id, { galleryCover: cover }))
+          .catch(e => console.error('Gallery background:', e.message));
+      }
+      return gallery;
+    } catch (e) {
+      put({ error: e.message });
+      throw e;
+    }
+  };
+
+  // Fills in the customer's gallery link and code; never falls back to the Drive link
+  const openGalleryEmail = async (job, email) => {
+    const fill = (changes) => setGalleryEmailModal(p => (p && p.jobId === job.id ? { ...p, ...changes } : p));
+    setGalleryEmailModal({ jobId: job.id, email, kind: job.hasPhotos && !job.hasVideo ? 'photos' : 'video', link: '', code: '', loading: true, error: '' });
+    const saved = getDeliveryLink(job).link;
+    if (saved && !isDriveFolderLink(saved)) { fill({ link: saved, loading: false }); return; } // e.g. WeTransfer
+    try {
+      const gallery = await loadCustomerGallery(job);
+      fill({ link: gallery.url, code: gallery.code, loading: false });
+    } catch (e) { fill({ loading: false, error: e.message }); }
+  };
+
   const sendSMS = async (to, message) => {
     try {
       const res = await fetch('/.netlify/functions/send-sms', {
@@ -5246,6 +5672,12 @@ function EyeconMoments() {
     return cleanup;
   }, [currentView, currentUser]);
 
+  // Must be before any early returns (dbLoading, portal) to keep hook count consistent across renders
+  useEffect(() => {
+    if (currentView !== 'qc' || qcSubView !== 'jobs' || !qcToken) return;
+    const id = setInterval(loadQcData, 15000);
+    return () => clearInterval(id);
+  }, [currentView, qcSubView, qcToken]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const _shareToken = React.useMemo(() => { const m = window.location.pathname.match(/^\/client\/share\/([a-z0-9-]+)$/i); return m ? m[1] : null; }, []);
   const _portalToken = React.useMemo(() => { const m = window.location.pathname.match(/^\/client\/([a-z0-9-]+)$/i); return m ? m[1] : null; }, []);
@@ -5613,7 +6045,7 @@ APP OVERVIEW: Single-page app (HTML file) with Supabase backend. Two roles: admi
 
 ADMIN VIEWS:
 • Dashboard – overview: who's clocked in (Who's In Today), upcoming shoots, overdue jobs, alerts, completion bars
-• Upcoming – upcoming shoot cards with day countdown. Each card has: itinerary builder (drag-and-drop schedule items), 👥 Share button (share itinerary with staff), ▲ Minimise (for jobs >7 days), 🗃️ Archive. Itinerary has start/end time, Next of Kin, schedule items with times and durations.
+• Upcoming – upcoming shoot cards with day countdown. Each card has: itinerary builder (drag-and-drop schedule items), ▲ Minimise (for jobs >7 days), 🗃️ Archive. Itinerary has start/end time, Next of Kin, schedule items with times and durations.
 • Clock (Timeclock) – clock in/out for staff, Today/This Week/This Month shift tabs, ✅ stage completion rows, ⚙️ manual override, 🗑️ delete entry, manual clock-in panel
 • Jobs – Kanban pipeline of all jobs across 4 stages: Cutting/Syncing, Music/Nesting, Colouring, Highlights/Trailer. Add/edit/archive jobs.
 • CRM – client inquiry pipeline: New → Quoted → Booked → Completed. Follow-up dates, notes, quote history.
@@ -5625,7 +6057,7 @@ ADMIN VIEWS:
 
 EMPLOYEE VIEWS:
 • My Jobs (employee-dashboard) – assigned jobs in pipeline view, mark stages complete (triggers file location prompt), clock in/out per job, Available Jobs dropdown to request assignment
-• My Itineraries – appears below Note to Self on My Jobs tab. Shows itineraries shared by admin. Collapsible cards with colour-coded schedule rows. 💾 Save button parks a local snapshot.
+• My Itineraries – appears below Note to Self on My Jobs tab. Shows every upcoming itinerary to all staff automatically. Collapsible cards with colour-coded schedule rows. 💾 Save button parks a local snapshot.
 • Files – view file locations for jobs you're assigned to
 • Availability – calendar view, request days off, team availability
 • Note to Self – personal note, auto-saves, can share with team
@@ -5633,7 +6065,7 @@ EMPLOYEE VIEWS:
 KEY WORKFLOWS:
 Clocking in: Employee → My Jobs tab → find job → click Clock In button on the job card
 Marking stage complete: Employee → My Jobs → find stage → click Mark Complete → select file drive/folder → confirm
-Sharing an itinerary: Admin → Upcoming → find job card → click 👥 Share button (top-right of coloured header) → tick staff names → Save & Share → ✅ confirmation appears. Employee must press 🔄 Refresh to see it.
+Sharing an itinerary: nothing to do. All staff automatically see every upcoming itinerary under My Itineraries.
 Creating a quote: Admin → Quote tab → fill client name/email, event type, dates, select services → Download PDF / Park Quote / Send & Save to CRM
 Adding a job: Admin → Jobs tab → Add Job button → fill details
 Archiving a job: Admin → Upcoming → job card header → 🗃️ Archive
@@ -5645,7 +6077,7 @@ Editing/overriding a shift: Admin → Clock tab → ⚙️ on any shift row → 
 
 ITINERARY ITEMS: Default items include Start, Bride Arrival, Groom Arrival, Nikah/Ceremony, Food, Stage Shots, Cake & Rings, First Dance, Rukhsati, Bride Entrance, End, and more. Admin can add custom items. Each has a duration (in 30-min blocks) and optional notes.
 
-SHARING: Itinerary sharing uses the 👥 Share button, NOT job assignment. Employees must be ticked in the share modal and the admin must click Save & Share to persist it. After sharing, employee presses 🔄.
+SHARING: There is no share step. All staff automatically see every upcoming itinerary that has a schedule. The admin sets Go Live on the day.
 
 ROLES: admin sees all views. employee sees My Jobs, Files, Availability. Sam is treated as admin. Manager role has some admin views.
 
@@ -6576,11 +7008,10 @@ Notes: ${j.notes || 'none'}`;
         const url = `${window.location.origin}/client/${mlJob.clientToken}`;
         const inq = inquiries.find(i => i.customerName === mlJob.customerName || mlJob.jobName?.includes(i.customerName));
         const clientEmail = inq?.email || '';
-        const greeting = (mlJob.customerName || '').replace(/\s+(wedding|walima|nikaah|nikkah|mehndi|mehndi|engagement|event|reception|party|shoot|video|photo|single|dual|shooter|x\d+).*$/i, '').trim() || 'there';
         const emailSubj = encodeURIComponent(`Eyecon Moments — Your Personalised Link`);
-        const emailBod = encodeURIComponent(`Hi ${greeting},\n\nBefore your consultation, we thought it'd be great for you to have a look at this link — it gives us a chance to understand your vision and what you have in mind for the day:\n\n${url}\n\nDon't worry, we'll be in touch soon to arrange a consultation date with you. We can't wait to hear all about it!\n\nWarm regards,\nEyecon Moments\nPhone: 07957 450570\nEmail: eyecon.moments@gmail.com`);
+        const emailBod = encodeURIComponent(`Hello,\n\nBefore your consultation, we thought it'd be great for you to have a look at this link — it gives us a chance to understand your vision and what you have in mind for the day:\n\n${url}\n\nDon't worry, we'll be in touch soon to arrange a consultation date with you. We can't wait to hear all about it!\n\nWarm regards,\nEyecon Moments\nPhone: 07957 450570\nEmail: eyecon.moments@gmail.com`);
         const consultSubj = encodeURIComponent(CONSULT_SUBJECT);
-        const consultBod = encodeURIComponent(`Hi ${greeting},\n\nWe'd love to book in your consultation with Eyecon Moments! We just need to find a time that works best for you.\n\nWhen do you think would suit you? Feel free to suggest a few dates and times and we'll do our best to accommodate you.\n\nLooking forward to hearing from you!\n\nWarm regards,\nEyecon Moments\nPhone: 07957 450570\nEmail: eyecon.moments@gmail.com`);
+        const consultBod = encodeURIComponent(`Hello,\n\nWe'd love to book in your consultation with Eyecon Moments! We just need to find a time that works best for you.\n\nWhen do you think would suit you? Feel free to suggest a few dates and times and we'll do our best to accommodate you.\n\nLooking forward to hearing from you!\n\nWarm regards,\nEyecon Moments\nPhone: 07957 450570\nEmail: eyecon.moments@gmail.com`);
         return (
           <div className="fixed inset-0 bg-black bg-opacity-60 z-[9999] flex items-end justify-center" onClick={() => setClientLinkModal(null)}>
             <div className="bg-gray-900 rounded-t-2xl w-full max-w-lg p-5 pb-8" onClick={e => e.stopPropagation()}>
@@ -6663,7 +7094,6 @@ Notes: ${j.notes || 'none'}`;
         if (finalPaymentModal.saved) {
           const grandTotal2 = finalPaymentModal.grandTotal || 0;
           const custEmail = (() => { const inq2 = inquiries.find(i => i.customerName?.toLowerCase() === fpJob?.customerName?.toLowerCase()); return inq2?.email || ''; })();
-          const firstName2 = fpJob?.customerName?.split(' ')[0] || 'there';
           const emailSubject2 = encodeURIComponent(`Payment Received — ${fpJob?.jobName || 'Your Booking'}`);
           return (
             <div className="fixed inset-0 bg-black bg-opacity-70 z-[9999] flex items-end justify-center">
@@ -6681,9 +7111,9 @@ Notes: ${j.notes || 'none'}`;
                       setEditingJobs(prev => prev.map(j => j.id === fpJob.id ? { ...j, clientToken: token } : j));
                     }
                     const trackingUrl = token ? `${window.location.origin}/client/${token}` : '';
-                    const trackingLine = trackingUrl ? `\n\nYou can follow our progress on your photos and video here:\n${trackingUrl}\n` : '';
+                    const trackingLine = trackingUrl ? `\n\nYou can follow our progress on your content.\n${trackingUrl}\n` : '';
                     const soundtrackLine = soundtrackUrl ? `\n\nPlease can you take the time to fill in the soundtrack document. You can also leave the song choices to ourselves if you wish. Please note you have 30 days to complete this — if we don't hear from you, we will continue to edit without your song choices:\n${soundtrackUrl}\n` : '';
-                    const body = `Hello ${firstName2},\n\nThank you so much for your payment of £${grandTotal2.toFixed(2)} — your balance is now fully settled.\n\nWe're now in the process of editing your photos and video and will have everything ready for you as soon as possible.${trackingLine}${soundtrackLine}\nIf you have any questions in the meantime, please don't hesitate to get in touch.\n\nKind regards,\nEyecon Moments\nPhone: 07957 450570\nEmail: eyecon.moments@gmail.com`;
+                    const body = `Hello,\n\nThank you so much for your payment of £${grandTotal2.toFixed(2)} — your balance is now fully settled.\n\nWe will soon begin editing your photos and video and will have everything ready for you as soon as possible.${trackingLine}${soundtrackLine}\nIf you have any questions in the meantime, please don't hesitate to get in touch.\n\nKind regards,\nEyecon Moments\nPhone: 07957 450570\nEmail: eyecon.moments@gmail.com`;
                     window.open(`mailto:${custEmail}?subject=${emailSubject2}&body=${encodeURIComponent(body)}`, '_blank');
                     setFinalPaymentModal(null);
                   }} className="w-full py-3.5 rounded-xl font-bold text-white bg-blue-500 hover:bg-blue-600">
@@ -7836,6 +8266,8 @@ Notes: ${j.notes || 'none'}`;
             );
           })()}
 
+          {currentView === 'employee-dashboard' && renderRtso()}
+
           {/* Today's Event — Go Live banner (pinned near top) */}
           {currentView === 'employee-dashboard' && (() => {
             const todayMidnight2 = new Date(); todayMidnight2.setHours(0,0,0,0);
@@ -7861,28 +8293,7 @@ Notes: ${j.notes || 'none'}`;
                     notes: job.itinerary?.notes || '',
                   };
                   const isLive = liveItineraryJob === job.id;
-                  const toMins2 = (t) => { if (!t) return 0; const [h,m] = t.split(':').map(Number); return h*60+(m||0); };
-                  const schedItems = itin.scheduleItems || [];
-                  let cum2 = toMins2(itin.startTime || '10:00');
-                  const itemsT2 = [];
-                  let si2 = 0;
-                  while (si2 < schedItems.length) {
-                    const it2 = schedItems[si2];
-                    if (it2.groupId) {
-                      const grp2 = [];
-                      let gj2 = si2;
-                      while (gj2 < schedItems.length && schedItems[gj2].groupId === it2.groupId) { grp2.push(schedItems[gj2]); gj2++; }
-                      const maxD2 = Math.max(...grp2.map(g => g.duration || 2));
-                      const ct2 = `${String(Math.floor(cum2/60)%24).padStart(2,'0')}:${String(cum2%60).padStart(2,'0')}`;
-                      grp2.forEach(g => itemsT2.push({ ...g, computedTime: ct2, computedMins: cum2 }));
-                      cum2 += maxD2 * 15; si2 = gj2;
-                    } else {
-                      const im2 = it2.time ? toMins2(it2.time) : cum2;
-                      if (!it2.time) cum2 += (it2.duration || 2) * 15; else cum2 = im2 + (it2.duration || 2) * 15;
-                      itemsT2.push({ ...it2, computedTime: `${String(Math.floor(im2/60)%24).padStart(2,'0')}:${String(im2%60).padStart(2,'0')}`, computedMins: im2 });
-                      si2++;
-                    }
-                  }
+                  const itemsT2 = buildSchedule(itin.scheduleItems, itin.startTime).timed;
                   const now2 = new Date();
                   const nowM2 = now2.getHours() * 60 + now2.getMinutes();
                   let curIdx2 = -1;
@@ -7960,10 +8371,10 @@ Notes: ${j.notes || 'none'}`;
                               const isCur2 = curM2 >= 0 && item2.computedMins === curM2;
                               const isPst2 = !isCur2 && curM2 >= 0 && item2.computedMins < curM2;
                               const isNxt2 = !isCur2 && !isPst2 && item2.computedMins === nxtM2;
-                              const grpDur2 = Math.max(...itemsT2.filter(it => it.computedMins === item2.computedMins).map(it => (it.duration||2))) * 15;
+                              const grpDur2 = Math.max(...itemsT2.filter(it => it.computedMins === item2.computedMins).map(getItemMins));
                               const expKey2 = `top-${job.id}-${idx2}`;
                               const isExp2 = liveExpandedItems.has(expKey2);
-                              const hasDet2 = item2.notes || item2.location || item2.duration;
+                              const hasDet2 = item2.notes || item2.location || getItemMins(item2);
                               return (
                                 <div key={idx2} className={`rounded-xl transition-all ${
                                   isCur2 ? 'p-4 border-2' : isPst2 ? 'p-2 opacity-40' : isNxt2 ? 'p-3 border' : 'p-2.5'
@@ -7982,7 +8393,7 @@ Notes: ${j.notes || 'none'}`;
                                           {isCur2 ? <span className="text-orange-500 font-semibold"> — NOW · {grpDur2}min</span>
                                            : isNxt2 ? <span className="text-blue-500 font-semibold"> — up next</span>
                                            : isPst2 ? ' — done'
-                                           : item2.duration ? ` · ${item2.duration * 15}min` : ''}
+                                           : ` · ${getItemMins(item2)}min`}
                                         </p>
                                       </div>
                                       <div className="flex items-center gap-1.5 flex-shrink-0">
@@ -8135,22 +8546,9 @@ Notes: ${j.notes || 'none'}`;
           );
         })()}
 
-        {/* ── My Itineraries — jobs explicitly shared with this employee ── */}
+        {/* ── My Itineraries — every upcoming itinerary, for all staff ── */}
         {currentView === 'employee-dashboard' && (() => {
-          const myId = String(currentUser.id);
-          // A job's itinerary is hidden once its shoot date + end time has passed
-          const itinHasEnded = (j) => {
-            if (!j.shootDate) return false;
-            const end = new Date(j.shootDate);
-            const [eh, em] = (j.itinerary?.endTime || '23:59').split(':').map(Number);
-            end.setHours(eh, em, 0, 0);
-            return end < new Date();
-          };
-          const sharedJobs = editingJobs.filter(j => {
-            if (archivedJobIds.includes(j.id) || !j.itinerary) return false;
-            if (itinHasEnded(j)) return false;
-            return j.itinerary?.sharedWith?.some(id => String(id) === myId);
-          }).sort((a, b) => new Date(a.shootDate) - new Date(b.shootDate));
+          const staffItinJobs = getStaffItineraryJobs();
 
           // Park/save a snapshot of an itinerary to localStorage
           const parkItin = (job) => {
@@ -8168,40 +8566,6 @@ Notes: ${j.notes || 'none'}`;
             localStorage.setItem('eyecon_parked_itins', JSON.stringify(updated));
           };
 
-          // Compute times cumulatively — duration units are × 15 min (matches admin builder)
-          const toMins = (t) => { if (!t) return 0; const [h,m] = t.split(':').map(Number); return h*60+(m||0); };
-          const computeTimes = (scheduleItems, startTime) => {
-            let cum = toMins(startTime || '10:00');
-            const result = [];
-            let i = 0;
-            while (i < scheduleItems.length) {
-              const item = scheduleItems[i];
-              const gid = item.groupId;
-              if (gid) {
-                // Collect consecutive items sharing this groupId (concurrent — advance time once)
-                const group = [];
-                let j = i;
-                while (j < scheduleItems.length && scheduleItems[j].groupId === gid) { group.push(scheduleItems[j]); j++; }
-                const groupMins = cum;
-                const maxDur = Math.max(...group.map(g => g.duration || 2));
-                const hh = Math.floor(groupMins / 60) % 24;
-                const mm = groupMins % 60;
-                const computedTime = `${String(hh).padStart(2,'0')}:${String(mm).padStart(2,'0')}`;
-                group.forEach(g => result.push({ ...g, computedTime }));
-                cum += maxDur * 15;
-                i = j;
-              } else {
-                const itemMins = item.time ? toMins(item.time) : cum;
-                if (!item.time) cum += (item.duration || 2) * 15;
-                else cum = itemMins + (item.duration || 2) * 15;
-                const hh = Math.floor(itemMins / 60) % 24;
-                const mm = itemMins % 60;
-                result.push({ ...item, computedTime: `${String(hh).padStart(2,'0')}:${String(mm).padStart(2,'0')}` });
-                i++;
-              }
-            }
-            return result;
-          };
 
           // Category colour dot
           const catColour = (label='') => {
@@ -8219,8 +8583,7 @@ Notes: ${j.notes || 'none'}`;
 
           const renderItinCard = (job, itin, keyPrefix='live') => {
             const scheduleItems = itin.scheduleItems || [];
-            const itemsWithTime = computeTimes(scheduleItems, itin.startTime);
-            const isCollapsed = collapsedItineraries.has(keyPrefix + job.jobName);
+            const itemsWithTime = buildSchedule(scheduleItems, itin.startTime).timed;
             const toggleCollapse = () => setCollapsedItineraries(prev => {
               const next = new Set(prev); const k = keyPrefix + job.jobName;
               if (next.has(k)) next.delete(k); else next.add(k); return next;
@@ -8229,6 +8592,8 @@ Notes: ${j.notes || 'none'}`;
             if (shootDate) shootDate.setHours(0,0,0,0);
             const daysUntil = shootDate ? Math.ceil((shootDate - new Date().setHours(0,0,0,0)) / 86400000) : null;
             const isToday = daysUntil === 0, isTomorrow = daysUntil === 1;
+            // Today and tomorrow start open, later ones start closed; the set holds the ones that were toggled
+            const isCollapsed = collapsedItineraries.has(keyPrefix + job.jobName) !== (keyPrefix === 'live' && !isToday && !isTomorrow);
             const borderCol = isToday ? 'border-red-500' : isTomorrow ? 'border-orange-500' : 'border-yellow-600';
             return (
               <div key={keyPrefix + job.jobName} className={`rounded-xl overflow-hidden shadow-lg border-2 ${borderCol}`}>
@@ -8317,7 +8682,7 @@ Notes: ${j.notes || 'none'}`;
                                 <p className={`text-sm font-semibold ${darkMode ? 'text-white' : 'text-gray-800'}`}>{item.label || item.name || 'Item'}</p>
                                 {item.notes && <p className={`text-xs mt-0.5 ${darkMode ? 'text-gray-400' : 'text-gray-500'}`}>{item.notes}</p>}
                               </div>
-                              {item.duration && <span className={`text-xs shrink-0 px-1.5 py-0.5 rounded ${darkMode ? 'bg-gray-700 text-gray-400' : 'bg-gray-100 text-gray-500'}`}>{item.duration * 15}min</span>}
+                              <span className={`text-xs shrink-0 px-1.5 py-0.5 rounded ${darkMode ? 'bg-gray-700 text-gray-400' : 'bg-gray-100 text-gray-500'}`}>{getItemMins(item)}min</span>
                             </div>
                           ))}
                         </div>
@@ -8328,14 +8693,14 @@ Notes: ${j.notes || 'none'}`;
             );
           };
 
-          if (sharedJobs.length === 0 && parkedItineraries.length === 0) return null;
+          if (staffItinJobs.length === 0 && parkedItineraries.length === 0) return null;
           return (
             <div className="px-4 pb-4 space-y-3">
               {/* Section heading */}
               <div className="flex items-center justify-between px-1">
                 <div className="flex items-center gap-2">
                   <h3 className={`font-bold text-sm ${darkMode ? 'text-white' : 'text-gray-800'}`}>📋 My Itineraries</h3>
-                  {sharedJobs.length > 0 && <span className="text-xs px-2 py-0.5 rounded-full font-bold text-white" style={{background:'var(--gold)'}}>{sharedJobs.length}</span>}
+                  {staffItinJobs.length > 0 && <span className="text-xs px-2 py-0.5 rounded-full font-bold text-white" style={{background:'var(--gold)'}}>{staffItinJobs.length}</span>}
                 </div>
                 {parkedItineraries.length > 0 && (
                   <button onClick={() => setShowParkedItins(p => !p)}
@@ -8345,8 +8710,8 @@ Notes: ${j.notes || 'none'}`;
                 )}
               </div>
 
-              {/* Live shared itineraries */}
-              {sharedJobs.map(job => renderItinCard(job, job.itinerary || {}, 'live'))}
+              {/* Upcoming itineraries */}
+              {staffItinJobs.map(job => renderItinCard(job, job.itinerary || {}, 'live'))}
 
               {/* Parked / saved itineraries */}
               {showParkedItins && parkedItineraries.length > 0 && (
@@ -8824,27 +9189,20 @@ Notes: ${j.notes || 'none'}`;
 
   const ensureQcToken = async () => {
     if (qcToken) return qcToken;
-    // Re-authenticate: we need the PIN. Ask user to re-enter.
-    const pin = window.prompt('Enter your admin PIN to open QC Review:');
-    if (!pin) return null;
-    try {
-      const r = await fetch('/.netlify/functions/qc-admin?action=login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username: currentUser?.username || '', pin }),
-      });
-      const data = await r.json();
-      if (data.token) {
-        setQcToken(data.token);
-        try { sessionStorage.setItem('eyecon_qc_token', data.token); } catch(_) {}
-        return data.token;
-      }
-    } catch(_) {}
-    return null;
+    // No token — session may have expired. Sign out and back in to get a new one.
+    throw new Error('QC session expired — please sign out and sign back in to open QC Review');
   };
 
   const loadQcData = async () => {
-    if (!(await ensureQcToken())) return;
+    let token;
+    try {
+      token = await ensureQcToken();
+    } catch(e) {
+      setQcError(e.message || 'Login failed — sign out and back in to open QC Review.');
+      return;
+    }
+    if (!token) return;
+    setQcError('');
     setQcLoading(true);
     try {
       const [jobsData, pcData, pairData] = await Promise.all([
@@ -8855,7 +9213,10 @@ Notes: ${j.notes || 'none'}`;
       if (jobsData.jobs) setQcJobs(jobsData.jobs);
       if (pcData.pcs) setQcPcStatus(pcData.pcs);
       if (pairData.pair_requests) setQcPendingPairs(pairData.pair_requests);
-    } catch(e) { window.__toast && window.__toast(e.message, 'error'); }
+    } catch(e) {
+      setQcError(e.message || 'Failed to load QC data — tap 🔄 to retry');
+      window.__toast && window.__toast(e.message, 'error');
+    }
     setQcLoading(false);
   };
 
@@ -8905,7 +9266,6 @@ Notes: ${j.notes || 'none'}`;
       { key: 'checklist',  label: 'Gear ✓' },
       { key: 'log',        label: 'Log' },
       { key: 'student-logs', label: 'Student Logs' },
-      { key: 'qc',           label: 'QC' },
     ];
     const employeeTabs = [
       { key: 'employee-dashboard', label: 'My Jobs' },
@@ -9665,7 +10025,7 @@ Notes: ${j.notes || 'none'}`;
           // log automatically.
           const qcPost = async (path, body, ms = 15000) => {
             const base = qcBase();
-            if (!base) throw new Error('Set the editor URL on the Open editor card first.');
+            if (!base) throw new Error('Set the editor address in Settings first.');
             const ctrl = new AbortController();
             const timer = setTimeout(() => ctrl.abort(), ms);
             try {
@@ -10292,27 +10652,7 @@ Notes: ${j.notes || 'none'}`;
                 {isToday && todayJob.itinerary?.isLive === true && (() => {
                   const _itin = todayJob.itinerary || {};
                   const _items = _itin.scheduleItems || [];
-                  const _toMins = t => { if (!t) return 0; const [h,m] = t.split(':').map(Number); return h*60+(m||0); };
-                  let _cum = _toMins(_itin.startTime || '10:00');
-                  const _withTime = [];
-                  let _si = 0;
-                  while (_si < _items.length) {
-                    const _it = _items[_si];
-                    if (_it.groupId) {
-                      const _grp = [];
-                      let _gj = _si;
-                      while (_gj < _items.length && _items[_gj].groupId === _it.groupId) { _grp.push({ ..._items[_gj], _origIdx: _gj }); _gj++; }
-                      const _maxD = Math.max(..._grp.map(g => getItemMins(g)));
-                      const _ct = `${String(Math.floor(_cum/60)%24).padStart(2,'0')}:${String(_cum%60).padStart(2,'0')}`;
-                      _grp.forEach(g => _withTime.push({ ...g, computedTime: _ct, computedMins: _cum }));
-                      _cum += _maxD; _si = _gj;
-                    } else {
-                      const _im = _it.time ? _toMins(_it.time) : _cum;
-                      if (!_it.time) _cum += getItemMins(_it); else _cum = _im + getItemMins(_it);
-                      _withTime.push({ ..._it, _origIdx: _si, computedTime: `${String(Math.floor(_im/60)%24).padStart(2,'0')}:${String(_im%60).padStart(2,'0')}`, computedMins: _im });
-                      _si++;
-                    }
-                  }
+                  const _withTime = buildSchedule(_items, _itin.startTime).timed;
                   const _nowMins = new Date().getHours() * 60 + new Date().getMinutes();
                   let _curIdx = -1;
                   for (let i = 0; i < _withTime.length; i++) {
@@ -10509,6 +10849,8 @@ Notes: ${j.notes || 'none'}`;
             );
           })()}
 
+          {renderRtso()}
+
           {/* B-layout: 2×2 alert bento grid */}
           {(() => {
             const today = new Date(); today.setHours(0,0,0,0);
@@ -10551,46 +10893,6 @@ Notes: ${j.notes || 'none'}`;
                     </button>
                   );
                 })}
-                {(() => {
-                  const editorUrl = localStorage.getItem('eyecon_editor_url') || '';
-                  let pressTimer = null;
-                  return (
-                    <button
-                      onPointerDown={() => { pressTimer = setTimeout(() => { pressTimer = null; const url = prompt('Update editor URL:', editorUrl); if (url !== null) localStorage.setItem('eyecon_editor_url', url.trim()); }, 700); }}
-                      onPointerUp={() => { if (pressTimer) { clearTimeout(pressTimer); pressTimer = null; } }}
-                      onPointerLeave={() => { if (pressTimer) { clearTimeout(pressTimer); pressTimer = null; } }}
-                      onClick={() => {
-                        // Tell the QC app who is working. It stamps this on
-                        // every scan and sort it logs, which is what lets the
-                        // backup panel fill itself in later without anyone
-                        // typing a name. Without it those runs are recorded as
-                        // unattributed and match no job.
-                        const handOff = (base) => {
-                          if (!currentUser) return base;
-                          const sep = base.includes('?') ? '&' : '?';
-                          const q = new URLSearchParams({
-                            staff: currentUser.name || '',
-                            staff_id: String(currentUser.id ?? ''),
-                          });
-                          return `${base}${sep}${q.toString()}`;
-                        };
-                        if (editorUrl) {
-                          window.open(handOff(editorUrl), '_blank');
-                        } else {
-                          const url = prompt('Enter the editor URL (e.g. http://localhost:5000):');
-                          if (url && url.trim()) { localStorage.setItem('eyecon_editor_url', url.trim()); window.open(handOff(url.trim()), '_blank'); }
-                        }
-                      }}
-                      className="col-span-2 rounded-xl p-3 text-left transition-all flex items-center justify-between"
-                      style={{background:'rgba(193,167,106,0.08)',border:'1px solid rgba(193,167,106,0.25)'}}>
-                      <div>
-                        <p className="text-xs font-bold uppercase tracking-wider mb-0.5" style={{color:'var(--gold)'}}>Open editor</p>
-                        <p className="text-xs leading-tight" style={{color:'rgba(255,255,255,0.3)'}}>{editorUrl || 'Tap to set editor URL'}</p>
-                      </div>
-                      <span className="text-2xl">✏️</span>
-                    </button>
-                  );
-                })()}
                 <button
                   onClick={() => { setCurrentView('qc'); setQcSubView('jobs'); loadQcData(); }}
                   className="col-span-2 rounded-xl p-3 text-left transition-all flex items-center justify-between"
@@ -10751,15 +11053,14 @@ Notes: ${j.notes || 'none'}`;
               const remaining = total > 0 ? Math.max(0, total - depositPaid) : null;
               const clientInq = inquiries.find(i => i.customerName?.toLowerCase() === j.customerName?.toLowerCase());
               const clientEmail = clientInq?.email || '';
-              const firstName = (j.customerName || '').replace(/\s+(wedding|walima|nikaah|nikkah|mehndi|engagement|event|reception|party|shoot|video|photo|single|dual|shooter|x\d+).*$/i, '').trim().split(' ')[0] || 'there';
               const balanceStr = remaining !== null ? `£${remaining.toFixed(2)}` : 'the outstanding balance';
               const reminderSubj = encodeURIComponent(`Your Outstanding Balance — ${j.jobName}`);
-              const reminderBody = encodeURIComponent(`Hi ${firstName},\n\nThank you so much for having us — it was a pleasure to be part of your day.\n\nWe just wanted to drop you a quick message as ${balanceStr} is now due. Please feel free to transfer at your earliest convenience, and don't hesitate to get in touch if you have any questions.\n\nKind regards,\nEyecon Moments\nPhone: 07957 450570\nEmail: eyecon.moments@gmail.com`);
+              const reminderBody = encodeURIComponent(`Hello,\n\nThank you so much for having us — it was a pleasure to be part of your day.\n\nWe just wanted to drop you a quick message as ${balanceStr} is now due. Please feel free to transfer at your earliest convenience, and don't hesitate to get in touch if you have any questions.\n\nKind regards,\nEyecon Moments\nPhone: 07957 450570\nEmail: eyecon.moments@gmail.com`);
               const receiptSubj = encodeURIComponent(`Payment Receipt — ${j.jobName}`);
               const finalEntry = (j.wageEntries || []).find(e => e.type === 'final_payment');
               const finalAmt = parseFloat(finalEntry?.amount || 0);
               const receiptAmt = finalAmt > 0 ? `£${finalAmt.toFixed(2)}` : (remaining !== null ? `£${(total - depositPaid).toFixed(2)}` : 'the payment');
-              const receiptBody = encodeURIComponent(`Hi ${firstName},\n\nThank you for your payment of ${receiptAmt} for ${j.jobName}.\n\nThis email serves as your receipt. If you have any questions, please don't hesitate to get in touch.\n\nKind regards,\nEyecon Moments\nPhone: 07957 450570\nEmail: eyecon.moments@gmail.com`);
+              const receiptBody = encodeURIComponent(`Hello,\n\nThank you for your payment of ${receiptAmt} for ${j.jobName}.\n\nThis email serves as your receipt. If you have any questions, please don't hesitate to get in touch.\n\nKind regards,\nEyecon Moments\nPhone: 07957 450570\nEmail: eyecon.moments@gmail.com`);
               const shootMid = j.shootDate ? new Date(j.shootDate) : null;
               if (shootMid) shootMid.setHours(0,0,0,0);
               const daysUntil = shootMid ? Math.round((shootMid - today) / (1000*60*60*24)) : null;
@@ -10899,12 +11200,11 @@ Notes: ${j.notes || 'none'}`;
                       const remaining = total > 0 ? Math.max(0, total - depositPaid) : null;
                       const clientInq = inquiries.find(i => i.customerName?.toLowerCase() === j.customerName?.toLowerCase());
                       const clientEmail = clientInq?.email || '';
-                      const firstName = (j.customerName || '').replace(/\s+(wedding|walima|nikaah|nikkah|mehndi|engagement|event|reception|party|shoot|video|photo|single|dual|shooter|x\d+).*$/i, '').trim().split(' ')[0] || 'there';
                       const receiptSubj = encodeURIComponent(`Payment Receipt — ${j.jobName}`);
                       const finalEntry = (j.wageEntries || []).find(e => e.type === 'final_payment');
                       const finalAmt = parseFloat(finalEntry?.amount || 0);
                       const receiptAmt = finalAmt > 0 ? `£${finalAmt.toFixed(2)}` : (remaining !== null ? `£${(total - depositPaid).toFixed(2)}` : 'the payment');
-                      const receiptBody = encodeURIComponent(`Hi ${firstName},\n\nThank you for your payment of ${receiptAmt} for ${j.jobName}.\n\nThis email serves as your receipt. If you have any questions, please don't hesitate to get in touch.\n\nKind regards,\nEyecon Moments\nPhone: 07957 450570\nEmail: eyecon.moments@gmail.com`);
+                      const receiptBody = encodeURIComponent(`Hello,\n\nThank you for your payment of ${receiptAmt} for ${j.jobName}.\n\nThis email serves as your receipt. If you have any questions, please don't hesitate to get in touch.\n\nKind regards,\nEyecon Moments\nPhone: 07957 450570\nEmail: eyecon.moments@gmail.com`);
                       const shootMid = j.shootDate ? new Date(j.shootDate) : null;
                       if (shootMid) shootMid.setHours(0,0,0,0);
                       const daysUntil = shootMid ? Math.round((shootMid - today) / (1000*60*60*24)) : null;
@@ -11010,6 +11310,14 @@ Notes: ${j.notes || 'none'}`;
           {homePanel === 'settings' && (
             <div className="rounded-lg border-l-4 p-4 space-y-2" style={{borderColor:'#a78bfa', background:'rgba(167,139,250,0.07)'}}>
               <p className="font-semibold text-purple-300 mb-3">⚙️ Settings</p>
+              {/* Editor address on this computer, for the backup and ingest tools */}
+              <div className="rounded-lg px-2.5 py-2 flex items-center gap-2" style={{background:'rgba(255,255,255,0.04)',border:'1px solid rgba(255,255,255,0.08)'}}>
+                <span className="text-sm shrink-0">🎬</span>
+                <input type="text" defaultValue={localStorage.getItem('eyecon_editor_url') || ''}
+                  onChange={e => localStorage.setItem('eyecon_editor_url', e.target.value.trim())}
+                  placeholder="Editor address on this PC, e.g. http://localhost:5000"
+                  className={`flex-1 text-xs rounded px-2 py-1 border ${darkMode?'bg-gray-700 border-gray-600 text-white placeholder-gray-500':'bg-white border-gray-200 text-gray-900'}`} />
+              </div>
               {/* Office address */}
               <div className="rounded-lg px-2.5 py-2 flex items-center gap-2" style={{background:'rgba(255,255,255,0.04)',border:'1px solid rgba(255,255,255,0.08)'}}>
                 <span className="text-sm shrink-0">🏢</span>
@@ -11200,7 +11508,6 @@ Notes: ${j.notes || 'none'}`;
                     const daysUntil = Math.round((shoot - today) / (1000*60*60*24));
                     const clientInq = inquiries.find(i => i.customerName?.toLowerCase() === j.customerName?.toLowerCase());
                     const clientEmail = clientInq?.email || '';
-                    const firstName = (j.customerName || '').replace(/\s+(wedding|walima|nikaah|nikkah|mehndi|engagement|event|reception|party|shoot|video|photo|single|dual|shooter|x\d+).*$/i, '').trim().split(' ')[0] || 'there';
                     return (
                       <div key={j.id} className="flex justify-between items-center gap-2">
                         <div className="min-w-0">
@@ -11223,7 +11530,7 @@ Notes: ${j.notes || 'none'}`;
                           setEditingJobs(prev => prev.map(jj => jj.id === j.id ? { ...jj, itinerary: updatedItin } : jj));
                           const portalUrl = `${window.location.origin}/client/${token}`;
                           const subject = encodeURIComponent(`Your Event Outline — Action Needed | Eyecon Moments`);
-                          const body = encodeURIComponent(`Hi ${firstName},\n\nYour shoot is coming up in ${daysUntil} day${daysUntil===1?'':'s'}! Before the big day, we'd love for you to spend a few minutes building out your event outline — it really helps us plan everything perfectly.\n\nPlease tap the link below and fill in as much as you can: timings, key moments you want captured, and anything special we should know:\n\n${portalUrl}\n\nLooking forward to it!\n\nWarm regards,\nEyecon Moments\nPhone: 07957 450570\nEmail: eyecon.moments@gmail.com`);
+                          const body = encodeURIComponent(`Hello,\n\nYour shoot is coming up in ${daysUntil} day${daysUntil===1?'':'s'}! Before the big day, we'd love for you to spend a few minutes building out your event outline — it really helps us plan everything perfectly.\n\nPlease tap the link below and fill in as much as you can: timings, key moments you want captured, and anything special we should know:\n\n${portalUrl}\n\nLooking forward to it!\n\nWarm regards,\nEyecon Moments\nPhone: 07957 450570\nEmail: eyecon.moments@gmail.com`);
                           openMail(`mailto:${clientEmail}?subject=${subject}&body=${body}`);
                         }} className="text-xs px-3 py-1.5 rounded-lg font-bold shrink-0" style={{background:'var(--gold)',color:'#1a2535'}}>
                           📨 Send
@@ -12276,37 +12583,9 @@ Notes: ${j.notes || 'none'}`;
             );
           })()}
 
-          {/* My Itineraries — shows assigned + shared + all today's jobs */}
+          {/* My Itineraries — every upcoming itinerary */}
           {(() => {
-            const assignedIds = new Set(getUserAssignedJobs(currentUser.id).map(j => j.id));
-            const itinHasEnded = (j) => {
-              if (!j.shootDate) return false;
-              const end = new Date(j.shootDate);
-              const [eh, em] = (j.itinerary?.endTime || '23:59').split(':').map(Number);
-              end.setHours(eh, em, 0, 0);
-              return end < new Date();
-            };
-            const todayMidnight = new Date(); todayMidnight.setHours(0,0,0,0);
-            const isToday = (j) => {
-              if (!j.shootDate) return false;
-              const s = new Date(j.shootDate); s.setHours(0,0,0,0);
-              return s.getTime() === todayMidnight.getTime();
-            };
-            const myItineraryJobs = editingJobs.filter(j => {
-              if (archivedJobIds.includes(j.id) || !j.itinerary) return false;
-              if (itinHasEnded(j)) return false;
-              // Admin-set live jobs always visible to all staff
-              if (j.itinerary.isLive === true) return true;
-              const myId = String(currentUser.id);
-              const isAssigned = assignedIds.has(j.id);
-              const isSharedWithMe = j.itinerary?.sharedWith?.some(id => String(id) === myId);
-              const hasSchedule = j.itinerary.scheduleItems?.length > 0 || j.itinerary.slots;
-              // Today's jobs with a schedule visible to ALL staff
-              if (isToday(j) && hasSchedule) return true;
-              if (!isAssigned && !isSharedWithMe) return false;
-              if (isSharedWithMe) return true;
-              return hasSchedule;
-            }).sort((a, b) => new Date(a.shootDate) - new Date(b.shootDate));
+            const myItineraryJobs = getStaffItineraryJobs();
             if (myItineraryJobs.length === 0) return null;
             return (
               <div className="space-y-3">
@@ -12318,39 +12597,10 @@ Notes: ${j.notes || 'none'}`;
                 {myItinerariesOpen && myItineraryJobs.map(job => {
                   const itin = job.itinerary;
                   const scheduleItems = itin.scheduleItems || [];
-                  const isShared = !assignedIds.has(job.id) && itin?.sharedWith?.includes(currentUser.id);
                   const isLive = liveItineraryJob === job.id;
                   const now = new Date();
                   const nowMins = now.getHours() * 60 + now.getMinutes();
-                  const toMins = (t) => { if (!t) return 0; const [h,m] = t.split(':').map(Number); return h*60+(m||0); };
-                  // Build times from start + cumulative durations — duration units are × 15 min
-                  const startMins = toMins(itin.startTime || '10:00');
-                  let cumulativeMins = startMins;
-                  const itemsWithTime = [];
-                  let _si = 0;
-                  while (_si < scheduleItems.length) {
-                    const _item = scheduleItems[_si];
-                    const _gid = _item.groupId;
-                    if (_gid) {
-                      const _group = [];
-                      let _gj = _si;
-                      while (_gj < scheduleItems.length && scheduleItems[_gj].groupId === _gid) { _group.push(scheduleItems[_gj]); _gj++; }
-                      const _gMins = cumulativeMins;
-                      const _maxDur = Math.max(..._group.map(g => getItemMins(g)));
-                      const _hh = Math.floor(_gMins / 60) % 24, _mm = _gMins % 60;
-                      const _ct = `${String(_hh).padStart(2,'0')}:${String(_mm).padStart(2,'0')}`;
-                      _group.forEach(g => itemsWithTime.push({ ...g, computedTime: _ct, computedMins: _gMins }));
-                      cumulativeMins += _maxDur;
-                      _si = _gj;
-                    } else {
-                      const itemTime = _item.time ? toMins(_item.time) : cumulativeMins;
-                      if (!_item.time) cumulativeMins += getItemMins(_item);
-                      else cumulativeMins = itemTime + getItemMins(_item);
-                      const hh = Math.floor(itemTime / 60) % 24, mm = itemTime % 60;
-                      itemsWithTime.push({ ..._item, computedTime: `${String(hh).padStart(2,'0')}:${String(mm).padStart(2,'0')}`, computedMins: itemTime });
-                      _si++;
-                    }
-                  }
+                  const itemsWithTime = buildSchedule(scheduleItems, itin.startTime).timed;
                   // Find current item by time (skip duplicate computedMins from concurrent groups)
                   let currentIdx = -1;
                   for (let i = 0; i < itemsWithTime.length; i++) {
@@ -12369,7 +12619,6 @@ Notes: ${j.notes || 'none'}`;
                           <h3 className={`font-bold ${darkMode ? 'text-white' : ''}`}>📋 {job.jobName}</h3>
                           <div className="flex items-center gap-2 mt-0.5">
                             <p className={`text-xs ${darkMode ? 'text-gray-400' : 'text-gray-500'}`}>{new Date(job.shootDate).toLocaleDateString('en-GB', {weekday:'short',day:'numeric',month:'short'})}</p>
-                            {isShared && <span className="text-xs px-1.5 py-0.5 rounded bg-blue-100 text-blue-700 font-medium">Shared with you</span>}
                           </div>
                         </div>
                         <button onClick={() => setLiveItineraryJob(isLive ? null : job.id)}
@@ -12434,10 +12683,10 @@ Notes: ${j.notes || 'none'}`;
                                   const isCurrent = _curMins >= 0 && item.computedMins === _curMins;
                                   const isPast = !isCurrent && _curMins >= 0 && item.computedMins < _curMins;
                                   const isNext = !isCurrent && !isPast && item.computedMins === _nextMins;
-                                  const groupDurMins = Math.max(...itemsWithTime.filter(it => it.computedMins === item.computedMins).map(it => (it.duration||2))) * 15;
+                                  const groupDurMins = Math.max(...itemsWithTime.filter(it => it.computedMins === item.computedMins).map(getItemMins));
                                   const expandKey = `${job.id}-${idx}`;
                                   const isExpanded = liveExpandedItems.has(expandKey);
-                                  const hasDetails = item.notes || item.location || item.duration;
+                                  const hasDetails = item.notes || item.location || getItemMins(item);
                                   return (
                                     <div key={idx} className={`rounded-xl transition-all ${
                                       isCurrent ? 'p-4 border-2' :
@@ -12459,7 +12708,7 @@ Notes: ${j.notes || 'none'}`;
                                               {isCurrent ? <span className="text-orange-500 font-semibold"> — NOW · {groupDurMins}min</span>
                                                : isNext   ? <span className="text-blue-500 font-semibold"> — up next</span>
                                                : isPast   ? ' — done'
-                                               : item.duration ? ` · ${item.duration * 15}min` : ''}
+                                               : ` · ${getItemMins(item)}min`}
                                             </p>
                                           </div>
                                           <div className="flex items-center gap-1.5 flex-shrink-0">
@@ -12513,7 +12762,7 @@ Notes: ${j.notes || 'none'}`;
                               <div className="w-2 h-2 rounded-full flex-shrink-0" style={{background: item.color || '#888'}}></div>
                               <span className={`text-xs w-12 flex-shrink-0 font-mono ${darkMode ? 'text-gray-400' : 'text-gray-500'}`}>{item.computedTime}</span>
                               <span className={`text-sm ${darkMode ? 'text-gray-200' : 'text-gray-700'}`}>{item.name || item.label || 'Item'}</span>
-                              {item.duration && <span className={`ml-auto text-xs ${darkMode ? 'text-gray-500' : 'text-gray-400'}`}>{item.duration * 15}m</span>}
+                              <span className={`ml-auto text-xs ${darkMode ? 'text-gray-500' : 'text-gray-400'}`}>{getItemMins(item)}m</span>
                             </div>
                           ))}
                         </div>
@@ -13192,7 +13441,10 @@ Notes: ${j.notes || 'none'}`;
           items.forEach(item => scheduleItems.push(item));
         });
       }
+      // Keep everything else stored here (isLive, shareToken, client details): saves write this whole object back
       return {
+        ...job.itinerary,
+        slots: undefined, // converted to scheduleItems above
         startTime: job.itinerary.startTime || '10:00',
         endTime: job.itinerary.endTime || '22:00',
         scheduleItems,
@@ -13204,11 +13456,7 @@ Notes: ${j.notes || 'none'}`;
     };
     
     // Helper to add minutes to time
-    const addMinsToTime = (time, mins) => {
-      const [h, m] = time.split(':').map(Number);
-      const total = h * 60 + m + mins;
-      return `${Math.floor(total / 60).toString().padStart(2, '0')}:${(total % 60).toString().padStart(2, '0')}`;
-    };
+    const addMinsToTime = (time, mins) => minsToTime(timeToMins(time) + mins);
     
     const handleDragStart = (e, item, itemIndex = null) => {
       e.dataTransfer.setData('text/plain', JSON.stringify({ ...item, itemIndex }));
@@ -13229,7 +13477,7 @@ Notes: ${j.notes || 'none'}`;
     const handleDrop = (e, jobId) => {
       e.preventDefault();
       const data = JSON.parse(e.dataTransfer.getData('text/plain'));
-      const item = { id: data.id, name: data.name, color: data.color, duration: data.duration || 2, notes: data.notes || '' };
+      const item = { id: data.id, name: data.name, color: data.color, duration: data.duration || 2, ...(data.durationMins !== undefined ? { durationMins: data.durationMins } : {}), notes: data.notes || '' };
 
       setEditingJobs(jobs => {
         const updated = jobs.map(j => {
@@ -13256,7 +13504,7 @@ Notes: ${j.notes || 'none'}`;
       e.stopPropagation();
       const data = JSON.parse(e.dataTransfer.getData('text/plain'));
       const newGroupId = groupId.startsWith('single-') ? `group-${Date.now()}` : groupId;
-      const item = { id: data.id, name: data.name, color: data.color, duration: data.duration || 2, notes: data.notes || '', groupId: newGroupId };
+      const item = { id: data.id, name: data.name, color: data.color, duration: data.duration || 2, ...(data.durationMins !== undefined ? { durationMins: data.durationMins } : {}), notes: data.notes || '', groupId: newGroupId };
       
       setEditingJobs(jobs => {
         const updated = jobs.map(j => {
@@ -13338,6 +13586,36 @@ Notes: ${j.notes || 'none'}`;
         });
         return updated;
       });
+    };
+
+    const updateItineraryTime = (jobId, field, value) => {
+      const job = editingJobs.find(j => j.id === jobId);
+      if (!job || !value) return;
+      const newItinerary = { ...initItinerary(job), [field]: value };
+      setEditingJobs(jobs => jobs.map(j => j.id === jobId ? { ...j, itinerary: newItinerary } : j));
+      persistItinerary(jobId, newItinerary);
+    };
+
+    const saveScheduleItems = (jobId, change) => {
+      const job = editingJobs.find(j => j.id === jobId);
+      if (!job) return;
+      const itinerary = initItinerary(job);
+      const newItinerary = { ...itinerary, scheduleItems: change(itinerary.scheduleItems, itinerary.startTime) };
+      setEditingJobs(jobs => jobs.map(j => j.id === jobId ? { ...j, itinerary: newItinerary } : j));
+      persistItinerary(jobId, newItinerary);
+    };
+
+    const setStartOfItems = (jobId, itemIndexes, time) => {
+      if (time) saveScheduleItems(jobId, items => items.map((it, i) => itemIndexes.includes(i) ? { ...it, time } : it));
+    };
+
+    // Once a start time has been changed, put the items back in time order without moving any of the others
+    const sortByStart = (jobId) => {
+      const job = editingJobs.find(j => j.id === jobId);
+      const { timed } = buildSchedule(job?.itinerary?.scheduleItems, job?.itinerary?.startTime);
+      if (timed.every((it, i) => i === 0 || it.computedMins >= timed[i - 1].computedMins)) return;
+      saveScheduleItems(jobId, () => [...timed].sort((a, b) => a.computedMins - b.computedMins)
+        .map(({ _origIdx, computedTime, computedMins, ...it }) => ({ ...it, time: computedTime })));
     };
 
     const updateItemNotes = (jobId, itemIndex, notes) => {
@@ -13564,7 +13842,7 @@ Notes: ${j.notes || 'none'}`;
       
       // Schedule items with grouping support
       const scheduleItems = itinerary.scheduleItems || [];
-      let currentTime = itinerary.startTime || '10:00';
+      const itemTimes = buildSchedule(scheduleItems, itinerary.startTime).timed.map(it => it.computedTime);
       let lastGroupId = null;
 
       // Pre-compute max duration (actual minutes) for each concurrent group
@@ -13582,7 +13860,6 @@ Notes: ${j.notes || 'none'}`;
         if (isNewGroup) {
           // Use the longest duration (actual minutes) in this concurrent group
           const blockMins = item.groupId ? (groupMaxDuration[item.groupId] || getItemMins(item)) : getItemMins(item);
-          const endTime = addMinsToTime(currentTime, blockMins);
           // Pre-compute wrapped lines so we know actual row height
           const nameLines = doc.splitTextToSize(item.name, 115); // x=45..x=165, minus ~10 pad
           const noteLines = item.notes ? doc.splitTextToSize(item.notes, 115) : [];
@@ -13609,7 +13886,7 @@ Notes: ${j.notes || 'none'}`;
           // Time
           doc.setTextColor(193, 167, 106);
           doc.setFont('helvetica', 'bold');
-          doc.text(currentTime, 20, yPos);
+          doc.text(itemTimes[idx], 20, yPos);
 
           // Item name — wrapped
           doc.setTextColor(60, 60, 60);
@@ -13630,7 +13907,6 @@ Notes: ${j.notes || 'none'}`;
           }
 
           yPos += rowH;
-          currentTime = endTime;
         } else {
           // Concurrent item — indent and wrap
           const concLines = doc.splitTextToSize(`• ${item.name} (concurrent)`, 120);
@@ -13773,10 +14049,9 @@ Notes: ${j.notes || 'none'}`;
       const clientEmail = inquiry?.email || '';
       
       const subject = `Your Itinerary is Ready! – ${job.jobName} | Eyecon Moments`;
-      const firstName = (job.customerName || '').split(' ')[0] || 'there';
 
       const body =
-`Hi ${firstName}!
+`Hello,
 
 We are SO excited to be part of your big day and we just wanted to say — it's going to be absolutely amazing. We've put together your personalised itinerary (attached) so every moment of ${formattedDate} flows beautifully from start to finish.
 
@@ -14058,54 +14333,6 @@ The Eyecon Moments Team
           })()}
 
           {/* Google Calendar event import modal */}
-          {/* Itinerary Share Modal */}
-          {itineraryShareModal && (() => {
-            const job = editingJobs.find(j => j.id === itineraryShareModal);
-            if (!job) return null;
-            return (
-              <div className="fixed inset-0 bg-black bg-opacity-60 z-50 flex items-center justify-center p-4">
-                <div className={`${darkMode ? 'bg-gray-800' : 'bg-white'} rounded-xl shadow-xl w-full max-w-sm`}>
-                  <div className={`p-4 border-b ${darkMode ? 'border-gray-700' : ''}`}>
-                    <h3 className={`font-bold text-lg ${darkMode ? 'text-white' : ''}`}>👥 Share Itinerary</h3>
-                    <p className={`text-sm mt-0.5 ${darkMode ? 'text-gray-400' : 'text-gray-500'}`}>{job.jobName} · {new Date(job.shootDate).toLocaleDateString('en-GB',{day:'numeric',month:'short',year:'numeric'})}</p>
-                  </div>
-                  <div className="p-4 space-y-3">
-                    <p className={`text-xs font-semibold ${darkMode ? 'text-gray-400' : 'text-gray-500'}`}>Select staff who can see this itinerary:</p>
-                    <div className="space-y-2">
-                      <label className="flex items-center gap-3 cursor-pointer">
-                        <input type="checkbox"
-                          checked={itineraryShareWith.length === employees.length}
-                          onChange={e => setItineraryShareWith(e.target.checked ? employees.map(em => em.id) : [])}
-                          className="w-4 h-4 cursor-pointer" />
-                        <span className={`text-sm font-semibold ${darkMode ? 'text-white' : ''}`}>All Staff</span>
-                      </label>
-                      {employees.map(emp => (
-                        <label key={emp.id} className="flex items-center gap-3 cursor-pointer">
-                          <input type="checkbox"
-                            checked={itineraryShareWith.includes(emp.id)}
-                            onChange={e => setItineraryShareWith(prev => e.target.checked ? [...prev, emp.id] : prev.filter(id => id !== emp.id))}
-                            className="w-4 h-4 cursor-pointer" />
-                          <span className={`text-sm ${darkMode ? 'text-gray-200' : 'text-gray-700'}`}>{emp.name}</span>
-                        </label>
-                      ))}
-                    </div>
-                    {itineraryShareWith.length > 0 && (
-                      <p className={`text-xs ${darkMode ? 'text-green-400' : 'text-green-600'}`}>✓ Sharing with {itineraryShareWith.length} staff member{itineraryShareWith.length !== 1 ? 's' : ''}</p>
-                    )}
-                    <div className="grid grid-cols-2 gap-3 pt-1">
-                      <button onClick={() => { setItineraryShareModal(null); setItineraryShareWith([]); }}
-                        className={`py-2 rounded-lg font-semibold ${darkMode ? 'bg-gray-700 text-white' : 'bg-gray-100 text-gray-700'}`}>Cancel</button>
-                      <button onClick={() => saveItineraryShare(itineraryShareModal, itineraryShareWith)}
-                        className="py-2 rounded-lg font-semibold text-white" style={{background:'var(--gold)'}}>
-                        💾 Save &amp; Share
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            );
-          })()}
-
           {importEventModal && (
             <div className="fixed inset-0 bg-black bg-opacity-60 z-50 flex items-center justify-center p-4">
               <div className={`${darkMode ? 'bg-gray-800' : 'bg-white'} rounded-xl shadow-xl w-full max-w-sm`}>
@@ -14327,9 +14554,8 @@ The Eyecon Moments Team
                               {soundtrackUrl && (() => {
                                 const inqMatch = inquiries.find(i => i.customerName?.toLowerCase() === job.customerName?.toLowerCase());
                                 const toEmail = inqMatch?.email || '';
-                                const firstName = (job.customerName || '').split(' ')[0] || 'there';
                                 const subj = encodeURIComponent('Soundtrack Choices — Eyecon Moments');
-                                const body = encodeURIComponent(`Hi ${firstName},\n\nWe hope you're looking forward to your special day!\n\nPlease could you take a moment to fill in our soundtrack document with your music choices. You have 30 days to complete this — if we don't hear from you, we'll continue editing without your song selections.\n\n${soundtrackUrl}\n\nKind regards,\nEyecon Moments\n📞 07957 450570\n✉️ eyecon.moments@gmail.com`);
+                                const body = encodeURIComponent(`Hello,\n\nWe hope you're looking forward to your special day!\n\nPlease could you take a moment to fill in our soundtrack document with your music choices. You have 30 days to complete this — if we don't hear from you, we'll continue editing without your song selections.\n\n${soundtrackUrl}\n\nKind regards,\nEyecon Moments\n📞 07957 450570\n✉️ eyecon.moments@gmail.com`);
                                 return (
                                   <a href={`mailto:${toEmail}?subject=${subj}&body=${body}`}
                                     onClick={e => e.stopPropagation()}
@@ -14349,16 +14575,6 @@ The Eyecon Moments Team
                                 setClientLinkModal(job.id);
                               }} className="text-xs bg-white bg-opacity-20 hover:bg-opacity-30 px-2 py-1 rounded flex items-center gap-1">
                                 🔗 Client Link
-                              </button>
-                              {/* Share itinerary with staff */}
-                              <button onClick={() => {
-                                setItineraryShareModal(job.id);
-                                setItineraryShareWith(job.itinerary?.sharedWith || []);
-                              }} className="text-xs bg-white bg-opacity-20 hover:bg-opacity-30 px-2 py-1 rounded flex items-center gap-1">
-                                👥 Share
-                                {job.itinerary?.sharedWith?.length > 0 && (
-                                  <span className="bg-yellow-400 text-yellow-900 rounded-full px-1 font-bold" style={{fontSize:'9px'}}>{job.itinerary.sharedWith.length}</span>
-                                )}
                               </button>
                               {/* Add to Google Calendar */}
                               <button onClick={async (e) => {
@@ -14427,27 +14643,7 @@ The Eyecon Moments Team
                       {liveItineraryJob === job.id && (() => {
                         // ── Live view ──────────────────────────────────────────
                         const _items = itinerary.scheduleItems || [];
-                        const _toMins = (t) => { if (!t) return 0; const [h,m] = t.split(':').map(Number); return h*60+(m||0); };
-                        let _cum = _toMins(itinerary.startTime || '10:00');
-                        const _withTime = [];
-                        let _si = 0;
-                        while (_si < _items.length) {
-                          const _it = _items[_si];
-                          if (_it.groupId) {
-                            const _grp = [];
-                            let _gj = _si;
-                            while (_gj < _items.length && _items[_gj].groupId === _it.groupId) { _grp.push(_items[_gj]); _gj++; }
-                            const _maxD = Math.max(..._grp.map(g => g.duration || 2));
-                            const _ct = `${String(Math.floor(_cum/60)%24).padStart(2,'0')}:${String(_cum%60).padStart(2,'0')}`;
-                            _grp.forEach(g => _withTime.push({ ...g, computedTime: _ct, computedMins: _cum }));
-                            _cum += _maxD * 15; _si = _gj;
-                          } else {
-                            const _im = _it.time ? _toMins(_it.time) : _cum;
-                            if (!_it.time) _cum += (_it.duration || 2) * 15; else _cum = _im + (_it.duration || 2) * 15;
-                            _withTime.push({ ..._it, computedTime: `${String(Math.floor(_im/60)%24).padStart(2,'0')}:${String(_im%60).padStart(2,'0')}`, computedMins: _im });
-                            _si++;
-                          }
-                        }
+                        const _withTime = buildSchedule(_items, itinerary.startTime).timed;
                         const _now = new Date();
                         const _nowMins = _now.getHours() * 60 + _now.getMinutes();
                         let _curIdx = -1;
@@ -14510,10 +14706,10 @@ The Eyecon Moments Team
                                 const isCurrent = _curMins >= 0 && item.computedMins === _curMins;
                                 const isPast = !isCurrent && _curMins >= 0 && item.computedMins < _curMins;
                                 const isNext = !isCurrent && !isPast && item.computedMins === _nextMins;
-                                const groupDurMins = Math.max(..._withTime.filter(it => it.computedMins === item.computedMins).map(it => (it.duration||2))) * 15;
+                                const groupDurMins = Math.max(..._withTime.filter(it => it.computedMins === item.computedMins).map(getItemMins));
                                 const expandKey = `admin-${job.id}-${idx}`;
                                 const isExpanded = liveExpandedItems.has(expandKey);
-                                const hasDetails = item.notes || item.location || item.duration;
+                                const hasDetails = item.notes || item.location || getItemMins(item);
                                 return (
                                   <div key={idx} className={`rounded-xl transition-all ${
                                     isCurrent ? 'p-4 border-2' :
@@ -14535,7 +14731,7 @@ The Eyecon Moments Team
                                             {isCurrent ? <span className="text-orange-500 font-semibold"> — NOW · {groupDurMins}min</span>
                                              : isNext   ? <span className="text-blue-500 font-semibold"> — up next</span>
                                              : isPast   ? ' — done'
-                                             : item.duration ? ` · ${item.duration * 15}min` : ''}
+                                             : ` · ${getItemMins(item)}min`}
                                           </p>
                                         </div>
                                         <div className="flex items-center gap-1.5 flex-shrink-0">
@@ -14576,20 +14772,20 @@ The Eyecon Moments Team
                         );
                       })()}
 
-                      {liveItineraryJob !== job.id && !isMinimized && (<>
+                      {!isMinimized && (<>
                       {/* Time Range & Next of Kin */}
                       <div className={`p-3 ${darkMode ? 'bg-gray-700' : 'bg-gray-100'}`}>
                         <div className="flex flex-wrap gap-4 items-center mb-3">
                           <div className="flex items-center gap-2">
                             <span className={`text-sm font-medium ${darkMode ? 'text-gray-300' : ''}`}>Start:</span>
                             <input type="time" value={itinerary.startTime || '10:00'}
-                              onChange={(e) => setEditingJobs(jobs => jobs.map(j => j.id === job.id ? {...j, itinerary: {...itinerary, startTime: e.target.value}} : j))}
+                              onChange={(e) => updateItineraryTime(job.id, 'startTime', e.target.value)}
                               className={`px-2 py-1 border rounded text-sm ${darkMode ? 'bg-gray-600 border-gray-500 text-white' : ''}`} />
                           </div>
                           <div className="flex items-center gap-2">
                             <span className={`text-sm font-medium ${darkMode ? 'text-gray-300' : ''}`}>End:</span>
                             <input type="time" value={itinerary.endTime || '22:00'}
-                              onChange={(e) => setEditingJobs(jobs => jobs.map(j => j.id === job.id ? {...j, itinerary: {...itinerary, endTime: e.target.value}} : j))}
+                              onChange={(e) => updateItineraryTime(job.id, 'endTime', e.target.value)}
                               className={`px-2 py-1 border rounded text-sm ${darkMode ? 'bg-gray-600 border-gray-500 text-white' : ''}`} />
                           </div>
                           <span className={`text-sm ${darkMode ? 'text-gray-400' : 'text-gray-500'}`}>{scheduledCount} items</span>
@@ -14613,11 +14809,16 @@ The Eyecon Moments Team
                       {/* Timeline Grid - Sequential Drag & Drop */}
                       <div className={`p-4 ${darkMode ? 'bg-gray-800' : 'bg-white'}`}>
                         <p className={`text-sm font-semibold mb-2 ${darkMode ? 'text-gray-300' : 'text-gray-700'}`}>⏰ Drag items to build schedule • Drop on existing box to add concurrent items</p>
+                        {getOverrunMins(itinerary) > 0 && (
+                          <p className="text-sm font-semibold mb-2 px-3 py-2 rounded-lg bg-red-100 text-red-700">
+                            ⚠️ Runs until {minsToTime(buildSchedule(itinerary.scheduleItems, itinerary.startTime).endMins)}, {getOverrunMins(itinerary)} min past the {itinerary.endTime || '22:00'} finish
+                          </p>
+                        )}
                         <div className="overflow-x-auto pb-2">
                           <div className="flex gap-1" style={{minWidth: 'max-content'}}>
                             {(() => {
                               const items = itinerary.scheduleItems || [];
-                              let currentTime = itinerary.startTime || '10:00';
+                              const { timed, endMins } = buildSchedule(items, itinerary.startTime);
                               
                               // Group items by their groupId (concurrent items share a groupId)
                               const groups = [];
@@ -14644,7 +14845,8 @@ The Eyecon Moments Team
                               const boxes = [];
 
                               groups.forEach((group, groupIdx) => {
-                                const endTime = addMinsToTime(currentTime, group.durationMins);
+                                const startsAt = timed[group.startIdx].computedTime;
+                                const endTime = addMinsToTime(startsAt, group.durationMins);
                                 
                                 boxes.push(
                                   <div key={`group-${groupIdx}`}
@@ -14653,7 +14855,10 @@ The Eyecon Moments Team
                                     className={`border-2 rounded-lg p-2 transition-all flex-shrink-0 border-green-400 border-solid ${darkMode ? 'bg-gray-700' : 'bg-white'}`}
                                     style={{ minHeight: '120px', minWidth: group.items.length > 1 ? '200px' : '160px' }}>
                                     <p className={`text-xs font-bold mb-1 ${darkMode ? 'text-green-400' : 'text-green-600'}`}>
-                                      {currentTime} → {endTime}
+                                      <input type="time" value={startsAt} aria-label={`Start time for ${group.items[0].name}`}
+                                        onChange={(e) => setStartOfItems(job.id, group.items.map(it => it.idx), e.target.value)}
+                                        onBlur={() => sortByStart(job.id)}
+                                        className="bg-transparent font-bold" /> → {endTime}
                                     </p>
                                     
                                     <div className={`${group.items.length > 1 ? 'grid grid-cols-2 gap-1' : ''}`}>
@@ -14670,41 +14875,17 @@ The Eyecon Moments Team
                                               className="ml-1 hover:bg-white hover:bg-opacity-20 rounded px-1 text-xs">✕</button>
                                           </div>
                                           <select
-                                            value={item.durationMins === 5 ? '__5m' : (item.duration || 2)}
+                                            value={getItemMins(item)}
                                             onChange={(e) => {
                                               e.stopPropagation();
-                                              if (e.target.value === '__5m') {
-                                                setEditingJobs(jobs => jobs.map(j => {
-                                                  if (j.id !== job.id) return j;
-                                                  const itin2 = initItinerary(j);
-                                                  const ni = [...itin2.scheduleItems];
-                                                  if (ni[item.idx]) ni[item.idx] = { ...ni[item.idx], durationMins: 5, duration: undefined };
-                                                  const newItin = { ...itin2, scheduleItems: ni };
-                                                  persistItinerary(job.id, newItin);
-                                                  return { ...j, itinerary: newItin };
-                                                }));
-                                              } else {
-                                                setEditingJobs(jobs => jobs.map(j => {
-                                                  if (j.id !== job.id) return j;
-                                                  const itin2 = initItinerary(j);
-                                                  const ni = [...itin2.scheduleItems];
-                                                  if (ni[item.idx]) ni[item.idx] = { ...ni[item.idx], duration: parseInt(e.target.value), durationMins: undefined };
-                                                  const newItin = { ...itin2, scheduleItems: ni };
-                                                  persistItinerary(job.id, newItin);
-                                                  return { ...j, itinerary: newItin };
-                                                }));
-                                              }
+                                              const durationMins = parseInt(e.target.value);
+                                              saveScheduleItems(job.id, its => its.map((it, i) => i === item.idx ? { ...it, durationMins, duration: undefined } : it));
                                             }}
                                             onClick={(e) => e.stopPropagation()}
                                             className="w-full mt-1 text-xs bg-white bg-opacity-20 rounded px-1 py-0.5">
-                                            <option value="__5m" className="text-black">5m</option>
-                                            <option value={1} className="text-black">15m</option>
-                                            <option value={2} className="text-black">30m</option>
-                                            <option value={3} className="text-black">45m</option>
-                                            <option value={4} className="text-black">1hr</option>
-                                            <option value={6} className="text-black">1.5hr</option>
-                                            <option value={8} className="text-black">2hr</option>
-                                            <option value={12} className="text-black">3hr</option>
+                                            {[...new Set([5, 15, 30, 45, 60, 90, 120, 180, getItemMins(item)])].sort((x, y) => x - y).map(m => (
+                                              <option key={m} value={m} className="text-black">{m < 60 ? `${m}m` : m % 30 === 0 ? `${m / 60}hr` : `${Math.floor(m / 60)}hr ${m % 60}m`}</option>
+                                            ))}
                                           </select>
                                           <input type="text" value={item.notes || ''} placeholder="Notes..."
                                             onChange={(e) => updateItemNotes(job.id, item.idx, e.target.value)}
@@ -14719,8 +14900,6 @@ The Eyecon Moments Team
                                   </div>
                                 );
                                 
-                                currentTime = endTime;
-
                                 // Gap drop zone after this group (before the next)
                                 const gapInsertAt = group.endIdx + 1;
                                 boxes.push(
@@ -14741,7 +14920,7 @@ The Eyecon Moments Team
                                   onDrop={(e) => handleDrop(e, job.id)}
                                   className={`border-2 rounded-lg p-2 transition-all flex-shrink-0 w-28 border-dashed ${darkMode ? 'border-gray-600 hover:border-green-400 hover:bg-gray-700' : 'border-gray-300 hover:border-green-400 hover:bg-green-50'}`}
                                   style={{ minHeight: '120px' }}>
-                                  <p className={`text-xs font-bold mb-1 ${darkMode ? 'text-gray-400' : 'text-gray-500'}`}>{currentTime}</p>
+                                  <p className={`text-xs font-bold mb-1 ${darkMode ? 'text-gray-400' : 'text-gray-500'}`}>{minsToTime(endMins)}</p>
                                   <p className={`text-xs ${darkMode ? 'text-gray-500' : 'text-gray-400'}`}>Drop next item here</p>
                                 </div>
                               );
@@ -14884,8 +15063,8 @@ The Eyecon Moments Team
                           </button>
                         </div>
                         <button type="button"
-                          onClick={(e) => { e.stopPropagation(); setItinScanModal({ jobId: job.id, mode: null, image: null, text: '', scanning: false, result: null }); }}
-                          onTouchEnd={(e) => { e.preventDefault(); e.stopPropagation(); setItinScanModal({ jobId: job.id, mode: null, image: null, text: '', scanning: false, result: null }); }}
+                          onClick={(e) => { e.stopPropagation(); setItinScanModal({ jobId: job.id, mode: null, image: null, text: '', scanning: false }); }}
+                          onTouchEnd={(e) => { e.preventDefault(); e.stopPropagation(); setItinScanModal({ jobId: job.id, mode: null, image: null, text: '', scanning: false }); }}
                           className="mt-3 w-full py-3 rounded-lg font-semibold text-sm"
                           style={{background:'rgba(193,167,106,0.1)',color:'var(--gold)',border:'1px solid rgba(193,167,106,0.3)',cursor:'pointer',WebkitTapHighlightColor:'rgba(193,167,106,0.3)',touchAction:'manipulation'}}>
                           📸 Build from screenshot or text
@@ -14956,7 +15135,7 @@ The Eyecon Moments Team
                   <button onClick={() => {
                     const name = templateNameInput.trim();
                     if (!name) return;
-                    const updated = [...itineraryTemplates.filter(t => t.name !== name), { name, scheduleItems }];
+                    const updated = [...itineraryTemplates.filter(t => t.name !== name), { name, scheduleItems: unpinSchedule(scheduleItems, tplJob?.itinerary?.startTime) }];
                     setItineraryTemplates(updated);
                     localStorage.setItem('eyecon_itin_templates', JSON.stringify(updated));
                     setShowSaveTemplateModal(false);
@@ -14974,17 +15153,26 @@ The Eyecon Moments Team
         {/* Itinerary Screenshot / Text Scan Modal */}
         {itinScanModal && (() => {
           const _scanJob = editingJobs.find(j => j.id === itinScanModal.jobId);
-          const { mode, image, text, scanning, result } = itinScanModal;
+          const { mode, image, text, scanning, error, reading, answers = {} } = itinScanModal;
+          const _scanItin = _scanJob?.itinerary || {};
+          const result = reading ? parseItineraryText(text, timeToMins(_scanItin.startTime || '10:00'), answers) : null;
+          const openQuestions = result ? result.questions.filter(q => !q.answered).length : 0;
+          const answer = (itemId, change) => setItinScanModal(p => ({...p, answers: {...p.answers, [itemId]: {...p.answers?.[itemId], ...change}}}));
           const hasInput = mode === 'image' ? !!image : (text || '').trim().length > 0;
           const handleImage = (e) => {
             const file = e.target.files?.[0]; if (!file) return;
             const reader = new FileReader();
-            reader.onload = ev => setItinScanModal(p => ({...p, image: ev.target.result, result: null}));
+            reader.onload = ev => setItinScanModal(p => ({...p, image: ev.target.result, error: null}));
             reader.readAsDataURL(file);
           };
-          const EXTRACT_PROMPT = `Extract the event schedule. The text contains real start times for each item (e.g. "09:30 Bride Prep"). Calculate each item's duration from the difference between its start time and the next item's start time. Do NOT guess durations from item names — use the actual times. Return ONLY a JSON object, no other text:\n{\n  "startTime": "HH:MM",\n  "items": [\n    { "name": "Item name", "duration": 2, "notes": "optional" }\n  ]\n}\nDuration is in 15-minute blocks: 15min=1, 30min=2, 45min=3, 60min=4, 90min=6, 120min=8. Round to the nearest 15 min block.\nstartTime is the first item's time in 24-hour format.\nFor the last item with no following time, use duration 2 (30 min) as default.\nIgnore blank lines — they are not time slots.\nInclude every schedule item in order. Return ONLY valid JSON.`;
+          // The AI only copies the words out. Times are always read by parseItineraryText, so they can't be worked out or rounded.
+          const EXTRACT_PROMPT = `Copy out this event itinerary as plain text, one moment per line, in the original order.\nStart each line with its time, copied exactly as written (keep 5:35 as 5:35 and 6pm/6.30 as 6pm/6.30). Write times given in words as digits, e.g. "half five" as 5:30.\nNever round, change, work out or invent a time. If a moment has no time, write the line without one.\nPut any extra details after " - " on the same line. Copy names, phone numbers and other notes on their own lines.\nReturn only the copied text. If there is no itinerary, return NONE.`;
           const extract = async () => {
-            setItinScanModal(p => ({...p, scanning: true, result: null}));
+            if (mode === 'text' && parseItineraryText(text).items.length > 0) {
+              setItinScanModal(p => ({...p, reading: true, answers: {}, error: null}));
+              return;
+            }
+            setItinScanModal(p => ({...p, scanning: true, error: null}));
             try {
               let content;
               if (mode === 'image') {
@@ -15012,33 +15200,51 @@ The Eyecon Moments Team
               });
               const data = await response.json();
               if (!response.ok) throw new Error(data?.error?.message || data?.error || `HTTP ${response.status}`);
-              const raw = data.content?.[0]?.text || '';
-              const match = raw.match(/\{[\s\S]*\}/);
-              if (!match) throw new Error('Could not read response');
-              const parsed = JSON.parse(match[0]);
-              if (!parsed.items?.length) throw new Error('No schedule items found');
-              setItinScanModal(p => ({...p, scanning: false, result: parsed}));
+              const copied = (data.content?.[0]?.text || '').trim();
+              if (parseItineraryText(copied).items.length === 0) throw new Error('No times found. Check the itinerary has a time next to each part of the day.');
+              setItinScanModal(p => ({...p, scanning: false, mode: 'text', text: copied, reading: true, answers: {}}));
             } catch(err) {
-              setItinScanModal(p => ({...p, scanning: false, result: { error: err.message }}));
+              setItinScanModal(p => ({...p, scanning: false, error: err.message}));
             }
           };
           const applyItems = async (replace) => {
-            if (!result?.items?.length) return;
-            const newItems = result.items.map((item, i) => ({
-              id: Date.now() + i, name: item.name, duration: item.duration || 2, notes: item.notes || '', color: '#6366f1'
-            }));
-            const updatedJob = editingJobs.find(j => j.id === itinScanModal.jobId);
-            if (!updatedJob) return;
-            const itin = { ...(updatedJob.itinerary || {}), scheduleItems: updatedJob.itinerary?.scheduleItems || [], startTime: updatedJob.itinerary?.startTime || '10:00' };
-            const startTime = result.startTime || itin.startTime;
-            const updatedItinerary = { ...itin, startTime, scheduleItems: replace ? newItems : [...itin.scheduleItems, ...newItems] };
-            await db.from('jobs').update({ itinerary: updatedItinerary }).eq('id', itinScanModal.jobId);
+            if (!_scanJob || !result?.items.length || openQuestions > 0) return;
+            const pasted = toScheduleItems(result);
+            const existing = replace ? [] : buildSchedule(_scanItin.scheduleItems, _scanItin.startTime).timed
+              .map(({ _origIdx, computedTime, computedMins, ...it }) => ({ ...it, time: computedTime }));
+            // Read in day order: anything more than 12 hours before the first start is after midnight
+            const starts = [result.startTime !== null ? minsToTime(result.startTime) : pasted[0].time, existing[0]?.time].filter(Boolean);
+            const startTime = starts.sort()[0];
+            const dayMins = (it) => { const m = timeToMins(it.time) - timeToMins(startTime); return m < 0 ? m + 24 * 60 : m; };
+            const all = [...existing, ...pasted].sort((a, b) => dayMins(a) - dayMins(b));
+            // The opening item follows the itinerary's own start time, so changing that still moves it
+            const scheduleItems = all.map(it => {
+              if (it.time !== startTime) return it;
+              const { time, ...rest } = it;
+              return all[0] === it || (it.groupId && it.groupId === all[0].groupId) ? rest : it;
+            });
+            const nok = _scanItin.nextOfKin || { name: '', phone: '' };
+            const digits = v => (v || '').replace(/\D/g, '');
+            const newContacts = result.contacts.filter(c => !digits(nok.phone).includes(digits(c.phone)));
+            const notes = _scanItin.notes || '';
+            const updatedItinerary = {
+              ..._scanItin, startTime, scheduleItems,
+              endTime: result.endTime !== null ? minsToTime(result.endTime) : _scanItin.endTime || '22:00',
+              venue: _scanItin.venue || result.venue,
+              notes: result.notes && !notes.includes(result.notes) ? [notes, result.notes].filter(Boolean).join('\n') : notes,
+              nextOfKin: {
+                name: [nok.name, ...newContacts.map(c => c.name)].filter(Boolean).join(' - '),
+                phone: [nok.phone, ...newContacts.map(c => c.phone)].filter(Boolean).join(' - '),
+              },
+            };
+            const { error: saveError } = await db.from('jobs').update({ itinerary: updatedItinerary }).eq('id', itinScanModal.jobId);
+            if (saveError) { setItinScanModal(p => ({...p, error: `Not saved: ${saveError.message}`})); return; }
             setEditingJobs(prev => prev.map(j => j.id === itinScanModal.jobId ? {...j, itinerary: updatedItinerary} : j));
             setItinScanModal(null);
           };
           const goBack = () => {
-            if (result) { setItinScanModal(p => ({...p, result: null})); return; }
-            if (mode) { setItinScanModal(p => ({...p, mode: null, image: null, text: '', result: null})); return; }
+            if (result) { setItinScanModal(p => ({...p, reading: false, error: null})); return; }
+            if (mode) { setItinScanModal(p => ({...p, mode: null, image: null, text: '', error: null})); return; }
             setItinScanModal(null);
           };
           return (
@@ -15104,31 +15310,89 @@ The Eyecon Moments Team
                       </button>
                     </>
                   )}
-                  {result?.error && (
+                  {error && (
                     <div className="rounded-lg p-2.5" style={{background:'rgba(239,68,68,0.1)'}}>
-                      <p className="text-xs text-red-400">⚠ {result.error}</p>
+                      <p className="text-xs text-red-400">⚠ {error}</p>
                     </div>
                   )}
-                  {result?.items && (
-                    <div>
-                      <p className="text-sm font-semibold mb-2" style={{color:'#4ade80'}}>
-                        ✓ Found {result.items.length} items{result.startTime ? ` · starts ${result.startTime}` : ''}
-                      </p>
-                      <div className="space-y-1.5 max-h-52 overflow-y-auto rounded-lg p-2" style={{background:'rgba(255,255,255,0.04)'}}>
-                        {result.items.map((item, i) => (
-                          <div key={i} className="flex items-baseline gap-2 text-xs">
-                            <span className="font-semibold text-white">{item.name}</span>
-                            <span style={{color:'rgba(255,255,255,0.35)'}}>{item.duration * 15}m</span>
-                            {item.notes && <span style={{color:'rgba(255,255,255,0.35)'}}>— {item.notes}</span>}
+                  {result && (() => {
+                    const muted = darkMode ? 'text-gray-400' : 'text-gray-500';
+                    const field = `px-2 py-1 border rounded text-sm ${darkMode ? 'bg-gray-700 border-gray-600 text-white' : 'bg-white border-gray-300'}`;
+                    const choice = (picked) => `w-full text-left px-3 py-2 rounded-lg text-sm font-semibold border ${picked ? 'bg-green-600 border-green-600 text-white' : darkMode ? 'border-gray-600 text-gray-200' : 'border-gray-300 text-gray-800'}`;
+                    const byId = Object.fromEntries(result.items.map(it => [it.id, it]));
+                    const ordered = result.items.filter(it => it.mins !== null).sort((a, b) => a.mins - b.mins);
+                    return (
+                      <div className="space-y-3">
+                        {result.questions.length > 0 && (
+                          <div className="space-y-3">
+                            <p className={`text-sm font-bold ${openQuestions ? 'text-amber-500' : 'text-green-500'}`}>
+                              {openQuestions ? `❓ ${openQuestions} thing${openQuestions !== 1 ? 's' : ''} to check` : '✓ All questions answered'}
+                            </p>
+                            {result.questions.map(q => {
+                              const item = byId[q.itemId];
+                              const given = answers[q.itemId] || {};
+                              const parent = byId[q.parentId];
+                              return (
+                                <div key={q.type + q.itemId} data-question={item.name} className={`rounded-lg p-3 border ${q.answered ? 'border-green-500' : 'border-amber-500'} ${darkMode ? 'bg-gray-700' : 'bg-gray-50'}`}>
+                                  <p className={`text-sm font-semibold mb-2 ${darkMode ? 'text-white' : 'text-gray-900'}`}>
+                                    {q.type === 'untimed' ? `When is "${item.name}"? It has no time.`
+                                      : q.type === 'name' ? `What happens at ${q.raw}?`
+                                      : `"${q.raw}" ${item.name}: which time?`}
+                                  </p>
+                                  {q.type === 'untimed' && (
+                                    <div className="space-y-1.5">
+                                      <button className={choice(given.untimed === 'with')} onClick={() => answer(q.itemId, { untimed: 'with' })}>{minsToTime(parent.mins)}, same time as {parent.name}</button>
+                                      <button className={choice(given.untimed === 'own')} onClick={() => answer(q.itemId, { untimed: 'own' })}>At its own time</button>
+                                      {given.untimed === 'own' && (
+                                        <input type="time" aria-label={`Time for ${item.name}`} value={given.time || ''} onChange={e => answer(q.itemId, { time: e.target.value })} className={field} />
+                                      )}
+                                      <button className={choice(given.untimed === 'note')} onClick={() => answer(q.itemId, { untimed: 'note' })}>Just a note on {parent.name}</button>
+                                    </div>
+                                  )}
+                                  {q.type === 'time' && (
+                                    <div className="space-y-1.5">
+                                      {q.options.map(m => (
+                                        <button key={m} className={choice(given.time === minsToTime(m))} onClick={() => answer(q.itemId, { time: minsToTime(m) })}>{minsToTime(m)}</button>
+                                      ))}
+                                      <label className={`flex items-center gap-2 text-xs ${muted}`}>Another time
+                                        <input type="time" value={given.time || ''} onChange={e => answer(q.itemId, { time: e.target.value })} className={field} />
+                                      </label>
+                                    </div>
+                                  )}
+                                  {q.type === 'name' && (
+                                    <input type="text" aria-label={`Name for ${q.raw}`} value={given.name || ''} onChange={e => answer(q.itemId, { name: e.target.value })} className={`${field} w-full`} />
+                                  )}
+                                </div>
+                              );
+                            })}
                           </div>
-                        ))}
+                        )}
+                        <div>
+                          <p className={`text-sm font-bold ${darkMode ? 'text-white' : 'text-gray-900'}`}>Check the times</p>
+                          {result.startTime !== null && <p className={`text-xs ${muted}`}>Cover {minsToTime(result.startTime)} to {minsToTime(result.endTime)}{result.venue ? ` · ${result.venue}` : ''}</p>}
+                          <div className="space-y-1.5 mt-2">
+                            {ordered.map(item => (
+                              <div key={item.id} data-pasted-item className="flex items-start gap-2">
+                                <input type="time" aria-label={`Start of ${item.name}`} value={minsToTime(item.mins)}
+                                  onChange={e => e.target.value && answer(item.id, answers[item.id]?.untimed ? { untimed: 'own', time: e.target.value } : { time: e.target.value })} className={field} />
+                                <div className="min-w-0 pt-1">
+                                  <p className={`text-sm font-semibold ${darkMode ? 'text-white' : 'text-gray-900'}`}>{item.name}</p>
+                                  {item.notes && <p className={`text-xs ${muted}`}>{item.notes}</p>}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                          {result.contacts.length > 0 && <p className={`text-xs mt-2 ${muted}`}>Emergency contacts: {result.contacts.map(c => `${c.name} ${c.phone}`).join(', ')}</p>}
+                          {result.notes && <p className={`text-xs mt-2 whitespace-pre-line ${muted}`}>Goes in notes: {result.notes}</p>}
+                        </div>
+                        {openQuestions > 0 && <p className="text-xs font-semibold text-amber-500">Answer the {openQuestions === 1 ? 'question' : `${openQuestions} questions`} above to save.</p>}
+                        <div className="grid grid-cols-2 gap-2">
+                          <button onClick={() => applyItems(false)} disabled={openQuestions > 0} className="py-2 rounded-lg bg-blue-500 text-white text-sm font-semibold disabled:opacity-40">➕ Add to schedule</button>
+                          <button onClick={() => applyItems(true)} disabled={openQuestions > 0} className="py-2 rounded-lg bg-amber-500 text-white text-sm font-semibold disabled:opacity-40">↩ Replace schedule</button>
+                        </div>
                       </div>
-                      <div className="grid grid-cols-2 gap-2 mt-3">
-                        <button onClick={() => applyItems(false)} className="py-2 rounded-lg bg-blue-500 text-white text-sm font-semibold">➕ Add to schedule</button>
-                        <button onClick={() => applyItems(true)} className="py-2 rounded-lg bg-amber-500 text-white text-sm font-semibold">↩ Replace schedule</button>
-                      </div>
-                    </div>
-                  )}
+                    );
+                  })()}
                   <div className="pt-1">
                     <button onClick={goBack}
                       className={`w-full py-2 rounded-lg text-sm font-semibold ${darkMode ? 'bg-gray-700 text-white' : 'bg-gray-100'}`}>
@@ -16269,16 +16533,7 @@ The Eyecon Moments Team
     const onHoldJobsList = editingJobs.filter(job => !archivedJobIds.includes(job.id) && (isJobOnHold(job) || isHoldExpired(job)))
       .filter(job => !jobSearchQuery || job.jobName.toLowerCase().includes(jobSearchQuery.toLowerCase()) || job.customerName.toLowerCase().includes(jobSearchQuery.toLowerCase()));
 
-    // RTSO: manually marked, or complete + gallery sent 30+ days ago with no open revisions
-    const rtsoJobs = editingJobs.filter(job => {
-      if (archivedJobIds.includes(job.id) || job.jobSent) return false;
-      if (job.rtso) return true;
-      if (!isJobFullyComplete(job)) return false;
-      if (!job.gallerySentAt) return false;
-      const daysSince = Math.floor((Date.now() - job.gallerySentAt.getTime()) / 86400000);
-      if (daysSince < 30) return false;
-      return !revisions.some(r => !r.completed && r.title.toLowerCase().includes(job.jobName.toLowerCase()));
-    });
+    const rtsoJobs = getRtsoJobs();
     const readyToSendJobs = rtsoJobs;
 
     // Pipeline stages for Kanban
@@ -16596,6 +16851,11 @@ The Eyecon Moments Team
                           {job.rtso && <span className="text-xs px-1.5 py-0.5 rounded font-semibold bg-purple-500 text-white">RTSO</span>}
                         </div>
                         <p className={`text-xs ${darkMode ? 'text-gray-400' : 'text-gray-500'}`}>{job.customerName}</p>
+                        {getStickRequest(job) && (
+                          <p className={`text-xs mt-0.5 font-semibold ${darkMode ? 'text-purple-300' : 'text-purple-700'}`}>
+                            Customer requested this on {new Date(getStickRequest(job).at).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })}
+                          </p>
+                        )}
                         {job.gallerySentAt && (
                           <p className={`text-xs mt-0.5 ${darkMode ? 'text-amber-400' : 'text-amber-700'}`}>
                             Gallery sent {Math.floor((Date.now() - job.gallerySentAt.getTime()) / 86400000)} days ago
@@ -16682,7 +16942,7 @@ The Eyecon Moments Team
                     {job.driveFolderUrl ? (
                       <div className={`flex items-center gap-2 mb-2 p-2 rounded-lg ${darkMode ? 'bg-green-900 border border-green-700' : 'bg-green-50 border border-green-200'}`}>
                         <span className="text-sm">📁</span>
-                        <span className={`text-xs font-semibold flex-1 ${darkMode ? 'text-green-300' : 'text-green-700'}`}>Google Drive Folder</span>
+                        <span className={`text-xs font-semibold flex-1 ${darkMode ? 'text-green-300' : 'text-green-700'}`}>Google Drive folder (staff only)</span>
                         <a href={job.driveFolderUrl} target="_blank" rel="noopener noreferrer"
                           className="text-xs font-bold px-2.5 py-1 bg-green-600 text-white rounded-lg hover:bg-green-700 whitespace-nowrap">
                           Open Folder →
@@ -17130,30 +17390,108 @@ The Eyecon Moments Team
                     {/* Delivery Link — Feature 7 */}
                     {(() => {
                       const dlvKey = `eyecon_delivery_${job.id}`;
-                      const dlv = (() => { try { return JSON.parse(localStorage.getItem(dlvKey) || 'null'); } catch { return null; } })();
+                      const dlv = getDeliveryLink(job);
+                      const creating = creatingLinkIds.includes(job.id);
+                      const gal = customerGalleries[job.id];
                       const inputKey = `${job.id}-dlv`;
                       const inputVal = jobSectionInputs[inputKey] !== undefined ? jobSectionInputs[inputKey] : (dlv?.link || '');
                       const saveDlv = (link, sent) => { localStorage.setItem(dlvKey, JSON.stringify({ link, sent })); refreshLocal(); };
                       return (
                         <div className={`mb-3 p-3 rounded-lg ${darkMode ? 'bg-gray-700' : 'bg-gray-50'} border ${darkMode ? 'border-gray-600' : 'border-gray-200'}`}>
-                          <p className={`text-xs font-semibold mb-2 ${darkMode ? 'text-gray-300' : 'text-gray-600'}`}>📤 Gallery / Delivery Link {dlv?.sent ? <span className="text-green-500 font-normal ml-1">✅ Sent</span> : null}{job.gallerySentAt ? <span className={`font-normal ml-1 ${darkMode ? 'text-gray-400' : 'text-gray-400'}`}>· emailed {job.gallerySentAt.toLocaleDateString('en-GB',{day:'numeric',month:'short'})}</span> : null}</p>
+                          <p className={`text-xs font-semibold mb-2 ${darkMode ? 'text-gray-300' : 'text-gray-600'}`}>📤 Gallery / Delivery</p>
+
+                          {/* Has it been sent, and when */}
+                          <div className="space-y-1.5 mb-3">
+                            {[
+                              ['photos', 'Photos email', job.hasPhotos || !job.hasVideo],
+                              ['video', 'Video email', job.hasVideo || !job.hasPhotos],
+                              ['gallery', 'Gallery email (photos or video)', false],
+                            ].map(([kind, label, expected]) => {
+                              const at = lastGallerySend(job, kind);
+                              // Ticked on this device before these ticks were shared, so there is no date
+                              const undated = kind === 'gallery' && !at && dlv.sent;
+                              if (!expected && !at && !undated) return null;
+                              const sent = at || undated;
+                              return (
+                                <div key={kind} className={`flex items-center gap-2 px-3 py-2 rounded-lg border text-sm ${sent
+                                  ? (darkMode ? 'bg-green-900/30 border-green-700' : 'bg-green-50 border-green-300')
+                                  : (darkMode ? 'bg-gray-800 border-gray-600' : 'bg-white border-gray-300')}`}>
+                                  <span aria-hidden="true">{sent ? '✅' : '⬜'}</span>
+                                  <div className="flex-1 min-w-0">
+                                    <p className={`font-semibold ${sent ? (darkMode ? 'text-green-400' : 'text-green-700') : (darkMode ? 'text-gray-200' : 'text-gray-700')}`}>{label}: {sent ? 'sent' : 'not sent yet'}</p>
+                                    {sent && <p className={`text-xs ${darkMode ? 'text-gray-300' : 'text-gray-600'}`}>{at ? `Last sent ${sentWhen(at)}` : 'Date not recorded'}</p>}
+                                  </div>
+                                  <button aria-label={`${sent ? 'Undo' : 'Mark as sent'}: ${label}`}
+                                    onClick={() => (undated ? saveDlv(dlv.link, false) : at ? undoGallerySent(job, kind) : markGallerySent(job, kind))}
+                                    className={`text-xs underline px-1 py-2 whitespace-nowrap ${darkMode ? 'text-gray-300' : 'text-gray-600'}`}>{sent ? 'undo' : 'Mark as sent'}</button>
+                                </div>
+                              );
+                            })}
+                          </div>
+
+                          {/* What the customer gets */}
+                          <div className="p-3 rounded-lg mb-3" style={{border:'1px solid rgba(193,167,106,0.5)',background:'rgba(193,167,106,0.08)'}}>
+                            <p className={`text-sm font-bold ${darkMode ? 'text-white' : 'text-gray-900'}`}>Customer gallery link</p>
+                            <p className={`text-xs mb-2 ${darkMode ? 'text-gray-300' : 'text-gray-600'}`}>Send this one. It opens their private gallery with a code.</p>
+                            {gal?.url ? (
+                              <div className="space-y-2">
+                                <p className={`text-xs break-all px-2 py-1.5 rounded ${darkMode ? 'bg-gray-800 text-gray-200' : 'bg-white text-gray-700'}`}>{gal.url}</p>
+                                <p className={`text-sm ${darkMode ? 'text-gray-200' : 'text-gray-700'}`}>Code: <strong className="tracking-widest">{gal.code}</strong> (the event date) · {gal.files} file{gal.files === 1 ? '' : 's'}</p>
+                                <label className={`block text-xs ${darkMode ? 'text-gray-300' : 'text-gray-600'}`}>Names shown on the gallery
+                                  <input key={gal.names} type="text" defaultValue={gal.names}
+                                    onBlur={async e => {
+                                      const names = e.target.value.trim();
+                                      if (!names || names === gal.names) return;
+                                      try {
+                                        await saveDeliveryEntry(job.id, { galleryNames: names });
+                                        setCustomerGalleries(prev => ({ ...prev, [job.id]: { ...prev[job.id], names } }));
+                                      } catch (err) { alert('Could not save the names: ' + err.message); }
+                                    }}
+                                    className={`mt-1 w-full px-2 py-1.5 rounded border text-sm ${darkMode ? 'bg-gray-600 border-gray-500 text-white' : 'bg-white border-gray-300 text-gray-900'}`} />
+                                </label>
+                                <div className="flex gap-2 flex-wrap">
+                                  <button onClick={async () => {
+                                    try { await navigator.clipboard.writeText(`Your private gallery: ${gal.url}\nCode: ${gal.code}`); alert('Customer link and code copied!'); }
+                                    catch { alert('Could not copy. Press and hold the link to copy it.'); }
+                                  }} className="flex-1 py-1.5 rounded text-xs font-semibold text-white" style={{background:'var(--gold-dark)'}}>Copy link and code</button>
+                                  <a href={gal.url} target="_blank" rel="noopener noreferrer" className="flex-1 py-1.5 rounded text-xs font-semibold bg-green-600 text-white text-center">View as customer</a>
+                                </div>
+                              </div>
+                            ) : (dlv.link && !isDriveFolderLink(dlv.link)) ? (
+                              <p className={`text-xs ${darkMode ? 'text-amber-300' : 'text-amber-700'}`}>The gallery needs a Google Drive folder link below.</p>
+                            ) : (dlv.link || job.driveFolderUrl) ? (
+                              <button disabled={gal?.loading} onClick={() => loadCustomerGallery(job).catch(() => {})}
+                                className="w-full py-2 rounded text-sm font-semibold text-white disabled:opacity-60" style={{background:'var(--gold-dark)'}}>{gal?.loading ? 'Getting link…' : 'Get customer link and code'}</button>
+                            ) : (
+                              <p className={`text-xs ${darkMode ? 'text-gray-300' : 'text-gray-600'}`}>Add the Google Drive folder below first.</p>
+                            )}
+                            {gal?.error && <p role="alert" className="text-xs text-red-500 mt-2">{gal.error}</p>}
+                          </div>
+
+                          {/* Where the files live */}
+                          <p className={`text-sm font-bold ${darkMode ? 'text-white' : 'text-gray-900'}`}>Google Drive folder (staff only)</p>
+                          <p className={`text-xs mb-2 ${darkMode ? 'text-gray-300' : 'text-gray-600'}`}>Upload the finished files here. Don't send this link to customers.</p>
                           <div className="space-y-1.5">
-                            <input type="url" placeholder="Paste Pixieset, WeTransfer or Drive link..."
+                            <input type="url" placeholder="Paste the Google Drive folder link..." aria-label="Google Drive folder link"
                               value={inputVal}
                               onChange={e => setJobInput(inputKey, e.target.value)}
                               className={`w-full px-2 py-1 rounded border text-xs ${darkMode ? 'bg-gray-600 border-gray-500 text-white' : 'bg-white border-gray-300'}`} />
                             <div className="flex gap-2 flex-wrap">
-                              <button onClick={async () => {
+                              {!dlv.link && <button disabled={creating} onClick={async () => {
                                 try {
-                                  const url = await createClientDeliveryFolder(job.jobName);
+                                  const url = await createDeliveryLinkOnce(job);
+                                  if (!url) return;
                                   setJobInput(inputKey, url);
                                   saveDlv(url, false);
                                 } catch (e) { alert('Could not create folder: ' + e.message); }
-                              }} className="flex-1 py-1 rounded text-xs font-semibold bg-emerald-600 text-white hover:bg-emerald-700">🔗 Create Link</button>
-                              <button onClick={() => saveDlv(inputVal, dlv?.sent || false)} className="flex-1 py-1 rounded text-xs font-semibold bg-blue-500 text-white hover:bg-blue-600">💾 Save</button>
-                              {dlv?.link && <button onClick={() => { try { navigator.clipboard.writeText(dlv.link); } catch {} alert('Link copied!'); }} className="flex-1 py-1 rounded text-xs font-semibold bg-gray-500 text-white hover:bg-gray-600">🔗 Copy</button>}
-                              {dlv?.link && !dlv?.sent && <button onClick={() => saveDlv(dlv.link, true)} className="flex-1 py-1 rounded text-xs font-semibold bg-purple-500 text-white hover:bg-purple-600">Mark Sent</button>}
-                              {dlv?.link && <a href={dlv.link} target="_blank" rel="noopener noreferrer" className="flex-1 py-1 rounded text-xs font-semibold bg-green-500 text-white text-center">↗ Open</a>}
+                              }} className="flex-1 py-1 rounded text-xs font-semibold bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-60">{creating ? 'Creating…' : '📁 Create Folder'}</button>}
+                              <button onClick={async () => {
+                                saveDlv(inputVal, dlv.sent);
+                                setCustomerGalleries(prev => ({ ...prev, [job.id]: undefined }));
+                                try { await saveDeliveryEntry(job.id, { url: inputVal }); }
+                                catch (e) { alert('Link saved on this device only: ' + e.message); }
+                              }} className="flex-1 py-1 rounded text-xs font-semibold bg-blue-500 text-white hover:bg-blue-600">💾 Save</button>
+                              {dlv?.link && <a href={dlv.link} target="_blank" rel="noopener noreferrer" className="flex-1 py-1 rounded text-xs font-semibold bg-gray-500 text-white text-center hover:bg-gray-600">📁 Open Drive folder</a>}
                             </div>
                           </div>
                         </div>
@@ -17192,6 +17530,9 @@ The Eyecon Moments Team
                     })()}
 
                     <div className="flex flex-col gap-2">
+                      {job.rtso && !job.jobSent && !isArchived && rtsoAddressJobId === job.id && (
+                        <p className={`mb-2 p-3 rounded-lg text-sm break-words ${darkMode ? 'bg-gray-700 text-gray-200' : 'bg-purple-50 text-gray-800'}`}>📮 {job.clientAddress || 'No postal address yet. Add it in the RTSO list at the top of Jobs.'}</p>
+                      )}
                       <div className="flex gap-2">
                       {!isArchived && !job.jobSent && !job.rtso && (currentUser?.role === 'admin' || currentUser?.role === 'manager') && (
                         <button onClick={() => {
@@ -17202,9 +17543,10 @@ The Eyecon Moments Team
                         </button>
                       )}
                       {job.rtso && !job.jobSent && !isArchived && (
-                        <span className="flex-1 px-3 py-2 rounded text-sm font-semibold text-center bg-purple-100 text-purple-700">
+                        <button aria-expanded={rtsoAddressJobId === job.id} onClick={() => setRtsoAddressJobId(id => id === job.id ? null : job.id)}
+                          className="flex-1 px-3 py-2 rounded text-sm font-semibold text-center bg-purple-100 text-purple-700 hover:bg-purple-200">
                           📦 RTSO
-                        </span>
+                        </button>
                       )}
                       {isJobFullyComplete(job) && !isArchived && !job.jobSent && (
                         <button onClick={() => {
@@ -17232,8 +17574,7 @@ The Eyecon Moments Team
                       <div className="flex gap-1.5">
                       <button title="Send gallery / delivery email to client" onClick={() => {
                         const inqMatch = inquiries.find(i => i.customerName?.toLowerCase() === job.customerName?.toLowerCase());
-                        const savedDlv = (() => { try { return JSON.parse(localStorage.getItem(`eyecon_delivery_${job.id}`) || 'null'); } catch { return null; } })();
-                        setGalleryEmailModal({ jobId: job.id, email: inqMatch?.email || '', driveLink: savedDlv?.link || job.driveFolderUrl || '' });
+                        openGalleryEmail(job, inqMatch?.email || '');
                       }} className="px-3 py-2 rounded text-sm bg-teal-100 text-teal-700 hover:bg-teal-200">
                         📧
                       </button>
@@ -17644,52 +17985,78 @@ The Eyecon Moments Team
         })()}
 
         {galleryEmailModal && (() => {
-          const gemJob = editingJobs.find(j => j.id === galleryEmailModal.jobId);
-          const firstName = gemJob?.customerName?.split(' ')[0] || 'there';
-          const driveLink = galleryEmailModal.driveLink || '';
+          const gemJob = getAllJobs().find(j => j.id === galleryEmailModal.jobId);
+          const { kind, link, code, loading, error } = galleryEmailModal;
+          const isVideo = kind === 'video';
           const AMENDMENTS_URL = 'https://docs.google.com/forms/d/e/1FAIpQLScRohZan4TEjemmFqGvjSYYjkIkTlHTi4m0Gn0nNnFFdmqcvw/viewform?pli=1';
-          const emailBody = `Hello ${firstName},\n\nThank you again for using Eyecon Moments to capture your big day.\n\nYour gallery is now ready — tap the link below to view and download your files:\n\n${driveLink}\n\nWe would advise you to download the files to maintain quality. Sometimes, large files won't play on Google Drive if they were recently uploaded; you must download the files.\n\nPlease let us know what you think of our work. Amendments can be made if you so wish — write them out clearly with timestamps using the form below. This should be completed no later than 30 days after this email, after which the files will be automatically deleted from our hard drive.\n\n${AMENDMENTS_URL}\n\nAs part of our quality assurance we usually send files online prior to burning them onto a stick. Once we get the thumbs up from yourselves we will post your completed memory stick to you.\n\nKind regards,\nEyecon Moments`;
+          const emailBody = [
+            'Hello,',
+            'Thank you again for using Eyecon Moments to capture your big day.',
+            `Your ${isVideo ? 'video is' : 'photos are'} now ready. Tap the link below to open your private gallery, where you can ${isVideo ? 'watch and download your video' : 'view and download your photos'}:`,
+            link || (loading ? '(getting the gallery link…)' : '(no link yet)'),
+            ...(code ? [`Your code: ${code}`] : []),
+            isVideo
+              ? 'We would advise you to download the video to watch it in full quality. If it was uploaded recently it may not play in the gallery straight away, but you can still download it.'
+              : 'We would advise you to download the photos to keep them in full quality.',
+            // Only videos can be amended: the photos email has no changes form
+            ...(isVideo ? [
+              'Please let us know what you think of our work. Amendments can be made if you so wish. Write them out clearly with timestamps using the form below. This should be completed no later than 30 days after this email, after which the files will be automatically deleted from our hard drive.',
+              AMENDMENTS_URL,
+            ] : ['Please let us know what you think of our work.']),
+            'IMPORTANT: YOUR MEMORY STICK\nIf you would like a memory stick, you must ask for it within 30 days of this email. Press "Request your memory stick" at the bottom of your gallery and enter your postal address. If you do not ask within the first 30 days, we will take it that you do not need one and that you have saved and backed up your files yourself.',
+            'IMPORTANT: DOWNLOAD YOUR FILES\nYour gallery will not be online forever. We will keep it up for at least 2 months, but we cannot promise how long it will stay after that. Please download everything now and keep your own backup.',
+            'Kind regards,\nEyecon Moments',
+          ].join('\n\n');
           return (
             <div className="fixed inset-0 bg-black bg-opacity-60 flex items-center justify-center p-4 z-50">
               <div className={`${darkMode ? 'bg-gray-800' : 'bg-white'} rounded-xl p-6 max-w-lg w-full shadow-2xl max-h-[90vh] overflow-y-auto`}>
                 <h2 className={`text-lg font-bold mb-1 ${darkMode ? 'text-white' : 'text-gray-900'}`}>📧 Send Gallery Email</h2>
                 {gemJob && <p className={`text-xs mb-4 ${darkMode ? 'text-gray-400' : 'text-gray-500'}`}>{gemJob.customerName} · {gemJob.jobName}</p>}
                 <div className="space-y-3">
+                  <div role="group" aria-label="Which email" className="flex gap-2">
+                    {[['photos', '📷 Photos email'], ['video', '🎬 Video email']].map(([k, label]) => (
+                      <button key={k} aria-pressed={kind === k} onClick={() => setGalleryEmailModal(p => ({ ...p, kind: k }))}
+                        className={`flex-1 py-2 rounded-lg text-sm font-semibold ${kind === k ? 'text-white' : darkMode ? 'bg-gray-700 text-gray-300' : 'bg-gray-100 text-gray-700'}`}
+                        style={kind === k ? {background:'var(--gold-dark)'} : undefined}>{label}</button>
+                    ))}
+                  </div>
+                  {gemJob && lastGallerySend(gemJob, kind) && (
+                    <p className={`text-sm font-semibold ${darkMode ? 'text-green-400' : 'text-green-700'}`}>✅ You last sent this email on {sentWhen(lastGallerySend(gemJob, kind))}</p>
+                  )}
                   <div>
                     <label className={`block text-xs font-semibold mb-1 ${darkMode ? 'text-gray-300' : 'text-gray-600'}`}>Client email</label>
                     <input type="email" value={galleryEmailModal.email}
                       onChange={e => setGalleryEmailModal(p => ({ ...p, email: e.target.value }))}
                       placeholder="client@example.com" autoFocus
                       className={`w-full px-3 py-2 rounded-lg border text-sm ${darkMode ? 'bg-gray-700 border-gray-600 text-white' : 'bg-white border-gray-300'}`} />
-                    {!galleryEmailModal.email && <p className="text-xs text-amber-500 mt-1">⚠ No email found in CRM — please enter manually</p>}
+                    {!galleryEmailModal.email && <p className="text-xs text-amber-500 mt-1">No email saved for this client. You can leave this empty and choose it in Gmail.</p>}
                   </div>
                   <div>
-                    <label className={`block text-xs font-semibold mb-1 ${darkMode ? 'text-gray-300' : 'text-gray-600'}`}>Google Drive link</label>
-                    <input type="url" value={galleryEmailModal.driveLink}
-                      onChange={e => setGalleryEmailModal(p => ({ ...p, driveLink: e.target.value }))}
-                      placeholder="https://drive.google.com/..."
+                    <label className={`block text-xs font-semibold mb-1 ${darkMode ? 'text-gray-300' : 'text-gray-600'}`}>Customer gallery link{code ? ` · code ${code}` : ''}</label>
+                    <input type="url" value={link} disabled={loading}
+                      onChange={e => setGalleryEmailModal(p => ({ ...p, link: e.target.value }))}
+                      placeholder={loading ? 'Getting the gallery link…' : 'Customer gallery link'}
                       className={`w-full px-3 py-2 rounded-lg border text-sm ${darkMode ? 'bg-gray-700 border-gray-600 text-white' : 'bg-white border-gray-300'}`} />
+                    {error && <p role="alert" className="text-xs text-red-500 mt-1">{error}</p>}
                   </div>
                   <div>
                     <label className={`block text-xs font-semibold mb-1 ${darkMode ? 'text-gray-300' : 'text-gray-600'}`}>Email preview</label>
-                    <pre className={`text-xs p-3 rounded-lg whitespace-pre-wrap font-sans leading-relaxed border ${darkMode ? 'bg-gray-700 border-gray-600 text-gray-300' : 'bg-gray-50 border-gray-200 text-gray-700'}`}>{emailBody}</pre>
+                    <pre className={`text-xs p-3 rounded-lg whitespace-pre-wrap break-words font-sans leading-relaxed border ${darkMode ? 'bg-gray-700 border-gray-600 text-gray-300' : 'bg-gray-50 border-gray-200 text-gray-700'}`}>{emailBody}</pre>
                   </div>
                 </div>
                 <div className="flex gap-3 mt-5">
                   <button onClick={() => setGalleryEmailModal(null)} className={`flex-1 py-2.5 rounded-lg text-sm font-medium ${darkMode ? 'bg-gray-700 text-gray-300' : 'bg-gray-100 text-gray-700'}`}>Cancel</button>
                   <button
-                    disabled={!galleryEmailModal.email || !galleryEmailModal.driveLink}
+                    disabled={!link}
                     onClick={() => {
-                      const subject = encodeURIComponent('Your Files Are Ready — Eyecon Moments');
+                      const subject = encodeURIComponent(isVideo ? 'Your Video Is Ready | Eyecon Moments' : 'Your Photos Are Ready | Eyecon Moments');
                       const body = encodeURIComponent(emailBody);
                       openMail(`mailto:${encodeURIComponent(galleryEmailModal.email)}?subject=${subject}&body=${body}`);
-                      logActivity('Gallery email sent', gemJob?.jobName || '', galleryEmailModal.email);
-                      const _gSentAt = new Date().toISOString();
-                      db.from('jobs').update({ gallery_sent_at: _gSentAt }).eq('id', galleryEmailModal.jobId);
-                      setEditingJobs(prev => prev.map(j => j.id === galleryEmailModal.jobId ? { ...j, gallerySentAt: new Date(_gSentAt) } : j));
+                      logActivity('Gallery email sent', gemJob?.jobName || '', `${isVideo ? 'Video' : 'Photos'} · ${galleryEmailModal.email || 'address chosen in Gmail'}`);
+                      if (gemJob) markGallerySent(gemJob, kind);
                       setGalleryEmailModal(null);
                     }}
-                    className={`flex-1 py-2.5 rounded-lg text-sm font-semibold text-white transition-opacity ${(!galleryEmailModal.email || !galleryEmailModal.driveLink) ? 'opacity-40 cursor-not-allowed' : ''}`}
+                    className={`flex-1 py-2.5 rounded-lg text-sm font-semibold text-white transition-opacity ${!link ? 'opacity-40 cursor-not-allowed' : ''}`}
                     style={{background:'var(--gold)'}}>
                     Open in Gmail ✉
                   </button>
@@ -17922,7 +18289,7 @@ The Eyecon Moments Team
                     ⬇ Download PDF
                   </button>
                   {invJob?.email && (
-                    <a href={`mailto:${invJob.email}?subject=${encodeURIComponent(invoiceModal.invoiceNum + ' — Eyecon Moments')}&body=${encodeURIComponent('Hi ' + invoiceModal.customerName + ',\n\nPlease find your invoice attached.\n\nBalance due: £' + balance.toLocaleString('en-GB', {minimumFractionDigits:2}) + '\n\nBank: ' + invoiceModal.bankName + '\nAccount: ' + invoiceModal.bankAccount + '\nSort Code: ' + invoiceModal.bankSort + '\nRef: ' + invoiceModal.invoiceNum + '\n\n' + invoiceModal.notes + '\n\nKind regards,\nEyecon Moments')}`}
+                    <a href={`mailto:${invJob.email}?subject=${encodeURIComponent(invoiceModal.invoiceNum + ' — Eyecon Moments')}&body=${encodeURIComponent('Hello,\n\nPlease find your invoice attached.\n\nBalance due: £' + balance.toLocaleString('en-GB', {minimumFractionDigits:2}) + '\n\nBank: ' + invoiceModal.bankName + '\nAccount: ' + invoiceModal.bankAccount + '\nSort Code: ' + invoiceModal.bankSort + '\nRef: ' + invoiceModal.invoiceNum + '\n\n' + invoiceModal.notes + '\n\nKind regards,\nEyecon Moments')}`}
                       className="px-4 py-2.5 rounded-xl font-semibold text-sm text-white flex items-center gap-1.5" style={{background:'#3b82f6'}}>
                       ✉ Email
                     </a>
@@ -18229,8 +18596,8 @@ The Eyecon Moments Team
   if (currentView === 'crm') {
     const filteredInquiries = getFilteredInquiries();
     const bookedInquiries = inquiries.filter(i => i.status === 'booked');
-    const archivedInquiries = inquiries.filter(i => isArchivedInquiry(i));
-    const pipelineInquiries = filteredInquiries.filter(i => i.status !== 'booked');
+    const archivedInquiries = inquiries.filter(i => isArchivedInquiry(i)).sort(byLatestActivity);
+    const pipelineInquiries = filteredInquiries.filter(i => i.status !== 'booked').sort(byLatestActivity);
 
     // Calculate CRM response stats
     const crmStats = {
@@ -18433,10 +18800,9 @@ The Eyecon Moments Team
                   <button
                     onClick={() => {
                       const _fn2 = followUpInquiry._fuCount || 1;
-                      const _first = followUpInquiry.customerName.split(' ')[0];
                       const _evt = followUpInquiry.eventType || 'event';
                       const _bodies = {
-                        1: `Hi ${_first},
+                        1: `Hello,
 
 I hope you're well! I just wanted to check in regarding the quote we sent over for your ${_evt}.
 
@@ -18450,7 +18816,7 @@ Kind regards,
 Eyecon Moments
 eyecon.moments@gmail.com
 www.eyeconmoments.co.uk`,
-                        2: `Hi ${_first},
+                        2: `Hello,
 
 I hope you're keeping well! I wanted to reach out again regarding your ${_evt} quote with Eyecon Moments.
 
@@ -18464,7 +18830,7 @@ Warm regards,
 Eyecon Moments
 eyecon.moments@gmail.com
 www.eyeconmoments.co.uk`,
-                        3: `Hi ${_first},
+                        3: `Hello,
 
 I hope all is well with you. This is a gentle final follow-up regarding your ${_evt} quote from Eyecon Moments.
 
@@ -18533,7 +18899,6 @@ www.eyeconmoments.co.uk`,
           {/* Booking confirmation modal */}
           {showBookingConfirmModal && bookingConfirmInquiry && (() => {
             const inq = bookingConfirmInquiry;
-            const firstName = inq.customerName.split(' ')[0];
             const totalNum = parseFloat(bookingTotalPrice) || 0;
             const depositNum = parseFloat(bookingDeposit) || 0;
             const remaining = Math.max(0, totalNum - depositNum);
@@ -18557,7 +18922,7 @@ www.eyeconmoments.co.uk`,
                 const venue = d.venue ? ` · ${d.venue}` : '';
                 return `${label}${fmtDate(d.date)}, ${fmtTime(d.startTime)} – ${fmtTime(d.endTime)}${venue}`;
               }).join('\n');
-              const body = `Hi ${firstName},
+              const body = `Hello,
 
 Thank you for your deposit — your booking is now confirmed. We're looking forward to being part of your special day.
 
@@ -18830,9 +19195,8 @@ This booking is covered by our standard terms and conditions: www.eyeconmoments.
                         {bookingAddedToGcal ? '📅 Added to Google Calendar ✓' : isGoogleSignedIn ? '📅 Add to Google Calendar' : '🔗 Connect Google Calendar'}
                       </button>
                       {soundtrackUrl ? (() => {
-                        const firstName = inq.customerName.split(' ')[0];
                         const subj = encodeURIComponent('Soundtrack Choices — Eyecon Moments');
-                        const body = encodeURIComponent(`Hi ${firstName},\n\nWe hope you're looking forward to your special day!\n\nPlease could you take a moment to fill in our soundtrack document with your music choices. You have 30 days to complete this — if we don't hear from you, we'll continue editing without your song selections.\n\n${soundtrackUrl}\n\nKind regards,\nEyecon Moments\n📞 07957 450570\n✉️ eyecon.moments@gmail.com`);
+                        const body = encodeURIComponent(`Hello,\n\nWe hope you're looking forward to your special day!\n\nPlease could you take a moment to fill in our soundtrack document with your music choices. You have 30 days to complete this — if we don't hear from you, we'll continue editing without your song selections.\n\n${soundtrackUrl}\n\nKind regards,\nEyecon Moments\n📞 07957 450570\n✉️ eyecon.moments@gmail.com`);
                         return (
                           <a href={`mailto:${inq.email}?subject=${subj}&body=${body}`}
                             className="block w-full py-2.5 rounded-lg text-sm font-semibold text-white"
@@ -18862,7 +19226,7 @@ This booking is covered by our standard terms and conditions: www.eyeconmoments.
                 (i.email || '').toLowerCase().includes(q) ||
                 (i.phone || '').toLowerCase().includes(q)
               )
-              .sort((a, b) => new Date(b.submittedDate) - new Date(a.submittedDate));
+              .sort(byLatestActivity);
             if (results.length === 0) return (
               <div className={`${darkMode ? 'bg-gray-800 text-gray-400' : 'bg-white text-gray-500'} rounded-lg shadow p-6 text-center text-sm`}>
                 No customers found for "{crmSearch}"
@@ -18914,6 +19278,7 @@ This booking is covered by our standard terms and conditions: www.eyeconmoments.
                           )}
                           {inquiry.notes && <p className={darkMode ? 'text-gray-300' : 'text-gray-700'}>📝 {inquiry.notes}</p>}
                           <div className="flex gap-2 flex-wrap pt-1">
+                            {isArchivedInquiry(inquiry) && <ReinstateInquiry inquiry={inquiry} darkMode={darkMode} onReinstate={reinstateInquiry} />}
                             <button
                               onClick={() => {
                                 const snap = inquiry.quoteSnapshot || (() => { try { const s = localStorage.getItem(`quote_snap_${inquiry.id}`); return s ? JSON.parse(s) : null; } catch { return null; } })();
@@ -19108,10 +19473,9 @@ This booking is covered by our standard terms and conditions: www.eyeconmoments.
                 {inquiry.status === 'new' && (
                   <button
                     onClick={() => {
-                      const firstName = inquiry.customerName.split(' ')[0];
                       const evt = inquiry.eventType || 'event';
                       const subject = `Re: Your enquiry — ${evt.charAt(0).toUpperCase() + evt.slice(1)} | Eyecon Moments`;
-                      const body = `Hi ${firstName},
+                      const body = `Hello,
 
 Thank you so much for reaching out to Eyecon Moments — we're really excited to hear about your upcoming ${evt}!
 
@@ -19141,9 +19505,8 @@ www.eyeconmoments.co.uk`;
                 {inquiry.status === 'contacted' && (
                   <button
                     onClick={() => {
-                      const firstName = inquiry.customerName.split(' ')[0];
                       const subject = `Following up — Eyecon Moments`;
-                      const body = `Hi ${firstName},\n\nI hope you're doing well.\n\nI'm following up on my previous email regarding your wedding coverage quote to see if you have any questions or if you'd like to make any adjustments.\n\nPlease let me know if you are still interested in discussing the details or if you would like to move forward.\n\nKind regards,\nEyecon Moments\n📞 07957 450570\n✉️ eyecon.moments@gmail.com\n🌐 www.eyeconmoments.co.uk`;
+                      const body = `Hello,\n\nI hope you're doing well.\n\nI'm following up on my previous email regarding your wedding coverage quote to see if you have any questions or if you'd like to make any adjustments.\n\nPlease let me know if you are still interested in discussing the details or if you would like to move forward.\n\nKind regards,\nEyecon Moments\n📞 07957 450570\n✉️ eyecon.moments@gmail.com\n🌐 www.eyeconmoments.co.uk`;
                       openMail(`mailto:${encodeURIComponent(inquiry.email)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`);
                       const _stamp = new Date().toLocaleString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
                       const _noteEntry = `[Follow-up email sent — ${_stamp}]`;
@@ -19387,9 +19750,8 @@ www.eyeconmoments.co.uk`;
                           ✉️ Send Booking Confirmation Email
                         </button>
                         {soundtrackUrl && (() => {
-                          const firstName = (inquiry.customerName || '').split(' ')[0] || 'there';
                           const subj = encodeURIComponent('Soundtrack Choices — Eyecon Moments');
-                          const body = encodeURIComponent(`Hi ${firstName},\n\nWe hope you're looking forward to your special day!\n\nPlease could you take a moment to fill in our soundtrack document with your music choices. You have 30 days to complete this — if we don't hear from you, we'll continue editing without your song selections.\n\n${soundtrackUrl}\n\nKind regards,\nEyecon Moments\n📞 07957 450570\n✉️ eyecon.moments@gmail.com`);
+                          const body = encodeURIComponent(`Hello,\n\nWe hope you're looking forward to your special day!\n\nPlease could you take a moment to fill in our soundtrack document with your music choices. You have 30 days to complete this — if we don't hear from you, we'll continue editing without your song selections.\n\n${soundtrackUrl}\n\nKind regards,\nEyecon Moments\n📞 07957 450570\n✉️ eyecon.moments@gmail.com`);
                           return (
                             <a href={`mailto:${inquiry.email}?subject=${subj}&body=${body}`}
                               className={`mt-1.5 w-full py-1.5 rounded-lg text-xs font-semibold border flex items-center justify-center gap-1 ${darkMode ? 'border-purple-600 text-purple-400 hover:bg-purple-900 hover:bg-opacity-30' : 'border-purple-400 text-purple-700 hover:bg-purple-50'}`}>
@@ -19469,8 +19831,7 @@ www.eyeconmoments.co.uk`;
               {showArchivedSection && (
                 <div className={`border-t ${darkMode ? 'border-gray-700' : 'border-gray-100'} divide-y ${darkMode ? 'divide-gray-700' : 'divide-gray-100'}`}>
                   {archivedInquiries.map(inquiry => {
-                    const today = new Date(); today.setHours(0,0,0,0);
-                    const datePassed = inquiry.status !== 'booked' && inquiry.eventDate && new Date(inquiry.eventDate) < today;
+                    const datePassed = inquiry.status !== 'booked' && inquiryDatePassed(inquiry);
                     const archiveReason = inquiry.status === 'declined' ? 'Declined' : datePassed ? 'Date passed' : 'Archived';
                     return (
                       <div key={inquiry.id} className={`p-4 ${darkMode ? 'bg-gray-800' : 'bg-white'}`}>
@@ -19510,6 +19871,7 @@ www.eyeconmoments.co.uk`;
                         {inquiry.notes && parseInquiryLog(inquiry.notes).original && (
                           <p className={`text-xs mt-2 line-clamp-2 ${darkMode ? 'text-gray-500' : 'text-gray-400'}`}>{parseInquiryLog(inquiry.notes).original}</p>
                         )}
+                        <div className="mt-2"><ReinstateInquiry inquiry={inquiry} darkMode={darkMode} onReinstate={reinstateInquiry} /></div>
                       </div>
                     );
                   })}
@@ -19553,14 +19915,14 @@ www.eyeconmoments.co.uk`;
             const crmServiceBase = priceOverride > 0 ? priceOverride : (q.total - (quoteData.discount || 0) + (quoteData.adminPriceAdjustment || 0));
             const finalTotal = crmServiceBase;
             const sendEmailAndMarkQuoted = () => {
-              const firstName = (quoteData.clientName || '').split(' ')[0].split('&')[0].trim() || 'there';
+              if (!confirmPastQuoteDates(quoteData.dates)) return;
               const crmAnyPhoto = quoteData.dates.some(d => d.photo ?? quoteData.wantPhoto ?? true);
               const crmAnyVideo = quoteData.dates.some(d => d.video ?? quoteData.wantVideo ?? true);
               const qType = crmAnyPhoto && crmAnyVideo ? 'Photography & Cinematography' : crmAnyPhoto ? 'Photography' : 'Cinematography';
               const crmEventDateRaw = quoteData.dates[0]?.date;
               const crmPayRef = crmEventDateRaw ? new Date(crmEventDateRaw + 'T12:00:00').toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' }) : (quoteData.clientName || 'your event date');
               const subject = `Your ${qType} Quote — Eyecon Moments`;
-              const body = `Hi ${firstName},
+              const body = `Hello,
 
 Thank you for your enquiry. Here is your personalised quote for ${qType.toLowerCase()} coverage.
 
@@ -19632,8 +19994,9 @@ Eyecon Moments
                 const newNotes = [prevNotes, ...additions].filter(Boolean).join('\n');
                 const snapData = { ...quoteData, _finalTotal: finalTotal, _savedAt: new Date().toISOString() };
                 localStorage.setItem(`quote_snap_${crmQuoteInquiry.id}`, JSON.stringify(snapData));
-                db.from('inquiries').update({ notes: newNotes, quoted_amount: finalTotal, quote_snapshot: snapData }).eq('id', crmQuoteInquiry.id).then(() => {
-                  setInquiries(prev => prev.map(i => i.id === crmQuoteInquiry.id ? { ...i, notes: newNotes, quotedAmount: finalTotal, quoteSnapshot: snapData } : i));
+                const eventDateUpdate = crmEventDateRaw ? { event_date: crmEventDateRaw } : {};
+                db.from('inquiries').update({ notes: newNotes, quoted_amount: finalTotal, quote_snapshot: snapData, ...eventDateUpdate }).eq('id', crmQuoteInquiry.id).then(() => {
+                  setInquiries(prev => prev.map(i => i.id === crmQuoteInquiry.id ? { ...i, notes: newNotes, quotedAmount: finalTotal, quoteSnapshot: snapData, eventDate: crmEventDateRaw ? new Date(crmEventDateRaw) : i.eventDate } : i));
                 });
               }
               setShowCRMQuoteModal(false);
@@ -20740,7 +21103,15 @@ Eyecon Moments
                       <div className="flex gap-1 mt-1">
                         {['employee','manager','admin'].map(r => (
                           <button key={r} onClick={async () => {
-                            await db.from('employees').update({ role: r }).eq('id', employee.id);
+                            if (staffToken) {
+                              await fetch('/.netlify/functions/staff-login?action=update-role', {
+                                method: 'POST',
+                                headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${staffToken}` },
+                                body: JSON.stringify({ employeeId: employee.id, role: r }),
+                              });
+                            } else {
+                              await db.from('employees').update({ role: r }).eq('id', employee.id);
+                            }
                             setEmployees(prev => prev.map(emp => emp.id === employee.id ? { ...emp, role: r } : emp));
                           }} className={`text-xs px-2 py-1 rounded font-medium border ${employee.role === r ? 'bg-blue-500 text-white border-blue-500' : darkMode ? 'bg-gray-700 text-gray-300 border-gray-600' : 'bg-white text-gray-600 border-gray-300'}`}>
                             {r === 'admin' ? 'Admin' : r === 'manager' ? 'Mgr' : 'Emp'}
@@ -23346,11 +23717,11 @@ Eyecon Moments
 
     // Email Quote - Opens Gmail compose + saves to CRM
     const emailQuote = async () => {
-      const firstName = (quoteData.clientName || '').split(' ')[0].split('&')[0].trim() || 'there';
+      if (!confirmPastQuoteDates(quoteData.dates)) return;
       const subjectText = `Your ${quoteType} Quote — Eyecon Moments`;
       const eventDateRaw = quoteData.dates[0]?.date;
       const payRef = eventDateRaw ? new Date(eventDateRaw + 'T12:00:00').toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' }) : (quoteData.clientName || 'your event date');
-      const bodyText = `Hi ${firstName},
+      const bodyText = `Hello,
 
 Thank you for your enquiry. Here is your personalised quote for ${quoteType.toLowerCase()} coverage.
 
@@ -23398,21 +23769,26 @@ Eyecon Moments
         const dayCount = quoteData.dates.length;
         const teamNoteStr = quoteData.teamNotes ? ` | Team note: ${quoteData.teamNotes}` : '';
         const qNotes = `[Quote sent ${new Date().toLocaleDateString('en-GB')}] £${finalTotal.toFixed(2)} — ${quoteType}, ${dayCount} day${dayCount > 1 ? 's' : ''}. Follow up by ${followUpDate.toLocaleDateString('en-GB')}.${teamNoteStr}`;
-        const existing = inquiries.find(i => i.email?.toLowerCase() === quoteData.clientEmail.toLowerCase());
+        const existing = findInquiryForQuote(inquiries, quoteData);
+        const quoteEventDate = quoteData.dates[0]?.date || null;
+        const quotedAt = new Date().toISOString();
         if (existing) {
           const updatedNotes = existing.notes ? existing.notes + '\n' + qNotes : qNotes;
           const snapData = { ...quoteData, _finalTotal: finalTotal, _savedAt: new Date().toISOString() };
           localStorage.setItem(`quote_snap_${existing.id}`, JSON.stringify(snapData));
           await db.from('inquiries').update({
             status: 'quoted',
-            quoted_date: new Date().toISOString(),
+            quoted_date: quotedAt,
+            email: quoteData.clientEmail,
+            ...(quoteEventDate ? { event_date: quoteEventDate } : {}),
             follow_up_date: followUpDate.toISOString(),
             notes: updatedNotes,
             quoted_amount: finalTotal,
             quote_snapshot: snapData,
           }).eq('id', existing.id);
           setInquiries(prev => prev.map(i => i.id === existing.id ? {
-            ...i, status: 'quoted', followUpDate, notes: updatedNotes, quotedAmount: finalTotal, quoteSnapshot: snapData
+            ...i, status: 'quoted', quotedDate: new Date(quotedAt), email: quoteData.clientEmail,
+            eventDate: quoteEventDate ? new Date(quoteEventDate) : i.eventDate, followUpDate, notes: updatedNotes, quotedAmount: finalTotal, quoteSnapshot: snapData
           } : i));
           alert('✅ Existing CRM record updated to "Quoted" with a 7-day follow-up reminder.\n\nYour mail app will open — remember to attach the PDF!');
         } else {
@@ -25729,6 +26105,13 @@ Eyecon Moments
               style={{background:'rgba(255,255,255,0.08)', color:'rgba(255,255,255,0.5)'}}>🔄</button>
           </div>
 
+          {qcError && (
+            <div className="rounded-xl p-3 flex items-start gap-2" style={{background:'rgba(239,68,68,0.12)', border:'1px solid rgba(239,68,68,0.3)'}}>
+              <span style={{fontSize:16, flexShrink:0}}>⚠️</span>
+              <p className="text-sm" style={{color:'rgba(255,120,120,0.9)'}}>{qcError}</p>
+            </div>
+          )}
+
           {qcPcStatus.length > 0 && (
             <div className="rounded-xl p-3 space-y-2.5" style={{background:'rgba(255,255,255,0.04)', border:'1px solid rgba(255,255,255,0.08)'}}>
               <p className="text-xs font-bold uppercase tracking-wider" style={{color:'rgba(255,255,255,0.3)'}}>PCs</p>
@@ -25742,10 +26125,14 @@ Eyecon Moments
                       <span className="text-xs" style={{color:'rgba(255,255,255,0.3)'}}>{online?'Online':'Offline'}</span>
                     </div>
                     <div className="flex items-center gap-2">
-                      <button onClick={() => { setQcBrowsePc(pc.pc_name); setQcSubView('browse'); }}
-                        className="text-xs px-2 py-1 rounded"
-                        style={{background:'rgba(255,255,255,0.08)', color:'rgba(255,255,255,0.5)'}}>
-                        Browse folders
+                      <button onClick={() => {
+                        sessionStorage.setItem('eyecon_qc_proxy_token', qcToken);
+                        sessionStorage.setItem('eyecon_qc_proxy_pc', pc.pc_name);
+                        window.location.href = '/qc/';
+                      }}
+                        className="text-xs px-2 py-1 rounded font-semibold"
+                        style={{background: online ? 'rgba(193,167,106,0.2)' : 'rgba(255,255,255,0.06)', color: online ? 'var(--gold)' : 'rgba(255,255,255,0.3)'}}>
+                        Open App
                       </button>
                       <button onClick={async () => {
                         if (!window.confirm(`Remove ${pc.pc_name}? It will need to re-pair.`)) return;
