@@ -139,9 +139,30 @@ def locate_auto(img, origin, words, ocr_reader=None) -> AutoButton | None:
     clip's Lumetri is at default values, so "Color" / "White Balance" also work.
     Likewise "Reset" is greyed out then, so a single Auto button is accepted."""
     ox, oy = origin
+
+    # Find the "Input LUT" label — the word "Input" on a line that contains "lut".
+    # Fallback: "LUT" word on a line containing "input", or any word on such a line.
     inputs = [x for x in words if _norm(x.text) == "input" and "lut" in x.line.lower()]
+    if not inputs:
+        inputs = [x for x in words if _norm(x.text) == "lut" and "input" in x.line.lower()]
+    if not inputs:
+        # Any word on a line that contains both "input" and "lut" — use leftmost per line.
+        seen: set[str] = set()
+        for x in sorted(words, key=lambda w: w.left):
+            if "input" in x.line.lower() and "lut" in x.line.lower() and x.line not in seen:
+                inputs.append(x)
+                seen.add(x.line)
+
+    # Also try "Basic Correction" header as anchor when "Input LUT" can't be found
+    basics = []
+    if not inputs:
+        for x in words:
+            if _norm(x.text) in ("basic", "basiccorrection") or (
+                    "basic" in x.line.lower() and "correction" in x.line.lower()):
+                basics.append(x)
+
     candidates = []
-    for a in inputs:
+    for a in list(inputs) + basics:
         below = [b for b in words
                  if any(_norm(b.text).startswith(k) for k in BELOW_LABELS)
                  and abs(b.left - a.left) <= 3 * a.height
@@ -187,4 +208,23 @@ def locate_auto(img, origin, words, ocr_reader=None) -> AutoButton | None:
                 except Exception as e:  # confirmation is a bonus, never fatal
                     found.confirmed_text.append(f"<ocr error {e}>")
         return found
+
+    # Last resort: scan the whole image for pill pairs and confirm one is "Auto" via OCR.
+    if ocr_reader:
+        all_pills = find_pills(img, 10)
+        pair = _pair(all_pills)
+        if pair:
+            auto_box, reset_box = (p.shift(ox, oy) for p in pair)
+            # Confirm the left button reads "Auto"
+            try:
+                from PIL import ImageOps
+                crop = img.crop((pair[0].left + 2, pair[0].top + 2,
+                                 pair[0].right - 1, pair[0].bottom - 1))
+                crop = ImageOps.invert(ImageOps.autocontrast(crop.convert("L"))).convert("RGB")
+                txt_words = ocr_reader(crop, (0, 0), 4.0)
+                txt = " ".join(w.text for w in txt_words).lower()
+                if "auto" in txt or not txt:  # accept if confirmed or unreadable
+                    return AutoButton(auto_box, reset_box, "blind pill scan")
+            except Exception:
+                pass
     return None

@@ -189,7 +189,7 @@ class AutoClicker:
         for w in windows[:4]:
             img, origin = self._grab_window(w)
             words = ocr.read_words(img, origin=origin)
-            found = lumetri_ui.locate_auto(img, origin, words)
+            found = lumetri_ui.locate_auto(img, origin, words, ocr_reader=ocr.read_words)
             scan_log.append(
                 f"'{w.title[:40]}' hwnd={w.hwnd}: "
                 f"{len(words)} OCR word(s), locate_auto={'FOUND' if found else 'nothing'}"
@@ -216,6 +216,21 @@ class AutoClicker:
         self.log(f"   (Auto button search failed: {cal_note}{len(windows)} window(s) scanned)")
         for line in scan_log:
             self.log(f"   (  {line})")
+        # Diagnostic: show relevant words so we can see what Premiere is showing
+        if windows:
+            try:
+                img_d, origin_d = self._grab_window(windows[0])
+                words_d = ocr.read_words(img_d, origin=origin_d)
+                keys = ("input", "lut", "basic", "lumetri", "auto", "reset",
+                        "saturation", "tone", "exposure", "white")
+                sample = [w for w in words_d
+                          if any(k in w.line.lower() for k in keys)][:25]
+                if sample:
+                    self.log(f"   (  diagnostic words: {', '.join(repr(w.text) for w in sample)})")
+                else:
+                    self.log(f"   (  diagnostic: no lumetri-related words found in {len(words_d)} total words)")
+            except Exception:
+                pass
         self.button = None
         raise ColourAbort(
             "Can't find the Lumetri Auto button.\n\n"
