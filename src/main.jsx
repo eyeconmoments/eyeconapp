@@ -9339,7 +9339,10 @@ Notes: ${j.notes || 'none'}`;
                 style={{background:'rgba(193,167,106,0.15)', color:'var(--gold)'}}>
                 {darkMode ? '☀️' : '🌙'}
               </button>
-              <button onClick={() => { setCurrentUser(null); try { localStorage.removeItem('eyecon_saved_user'); } catch(_) {} try { sessionStorage.removeItem('eyecon_saved_user'); } catch(_) {} setCurrentView('login'); }}
+              {staffToken && (
+                <span title="Signed in via secure server login" style={{fontSize:'11px', color:'#4ade80', opacity:0.8}}>🔒</span>
+              )}
+              <button onClick={() => { setCurrentUser(null); setStaffToken(''); try { localStorage.removeItem('eyecon_saved_user'); } catch(_) {} try { sessionStorage.removeItem('eyecon_saved_user'); sessionStorage.removeItem('eyecon_staff_token'); } catch(_) {} setCurrentView('login'); }}
                 className="px-3 py-1.5 rounded-lg text-xs font-medium"
                 style={{background:'rgba(193,167,106,0.15)', color:'var(--gold)'}}>
                 Logout
