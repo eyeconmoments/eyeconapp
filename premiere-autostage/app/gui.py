@@ -941,6 +941,10 @@ class App:
         if self.taskbar:
             self.taskbar.clear(problem=problem)
             self.taskbar.flash()
+        # Always bring the window to the front when a run finishes, so the user can
+        # see the result even if Autostage ended up behind Premiere.
+        self.root.lift()
+        self.root.focus_force()
 
     def _settings(self) -> dict:
         import json
