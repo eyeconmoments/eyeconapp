@@ -1,0 +1,317 @@
+// Client gallery page (/gallery/<private link>). Separate from the staff app in main.jsx:
+// it holds no database key and only ever talks to the client-gallery function.
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createRoot } from 'react-dom/client';
+import './gallery.css';
+
+const TOKEN = (/^\/gallery\/([\w-]+)\/?$/.exec(window.location.pathname) || [])[1]
+  || new URLSearchParams(window.location.search).get('t') || '';
+const SAVED_CODE = `eyecon_gallery_${TOKEN.slice(-12)}`;
+const SITE = 'https://eyeconmoments.co.uk';
+const FROM_GALLERY = '?utm_source=client-gallery';
+const IS_IOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+
+const storage = {
+  get: () => { try { return localStorage.getItem(SAVED_CODE) || ''; } catch { return ''; } },
+  set: v => { try { v ? localStorage.setItem(SAVED_CODE, v) : localStorage.removeItem(SAVED_CODE); } catch {} },
+};
+
+const openGallery = async (code) => {
+  const res = await fetch('/.netlify/functions/client-gallery', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'open', token: TOKEN, code }),
+  });
+  const data = await res.json().catch(() => ({}));
+  return res.ok && data.sections ? { data } : { error: data.error || 'unavailable' };
+};
+
+const downloadUrl = f => `https://drive.usercontent.google.com/download?id=${encodeURIComponent(f.id)}&export=download&confirm=t`;
+const backupImage = (f, px) => `https://drive.google.com/thumbnail?id=${encodeURIComponent(f.id)}&sz=w${px}`;
+const imageUrl = (f, px) => (f.thumb ? `${f.thumb}=s${px}` : backupImage(f, px));
+const plainName = n => n.replace(/\.[a-z0-9]{2,5}$/i, '').replace(/_/g, ' ');
+const size = b => (b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : b >= 1e6 ? `${Math.round(b / 1e6)} MB` : b ? `${Math.max(1, Math.round(b / 1e3))} KB` : '');
+const length = s => {
+  if (!s) return '';
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = String(s % 60).padStart(2, '0');
+  return h ? `${h}:${String(m).padStart(2, '0')}:${r}` : `${m}:${r}`;
+};
+const count = (n, one, many) => (n ? `${n.toLocaleString('en-GB')} ${n === 1 ? one : many}` : '');
+const longDate = d => new Date(`${d}T12:00:00`).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' });
+
+const Icon = ({ d, fill }) => (
+  <svg width="22" height="22" viewBox="0 0 24 24" fill={fill ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth={fill ? 0 : 1.7} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={d} /></svg>
+);
+const DOWN = 'M12 4v11m0 0 4.5-4.5M12 15l-4.5-4.5M5 19.5h14';
+
+// Google's image links can expire or be refused when many load at once: fall back, then retry.
+function Picture({ file, px, className = '', ...rest }) {
+  const [tries, setTries] = useState(0);
+  const [ready, setReady] = useState(false);
+  const timer = useRef();
+  useEffect(() => () => clearTimeout(timer.current), []);
+  const src = tries === 0 ? imageUrl(file, px) : `${backupImage(file, px)}${tries > 1 ? `&retry=${tries}` : ''}`;
+  return <img {...rest} src={src} decoding="async" referrerPolicy="no-referrer" className={`${className} ${ready ? 'in' : ''}`}
+    onLoad={() => setReady(true)}
+    onError={() => { if (tries < 4) timer.current = setTimeout(() => setTries(t => t + 1), tries * 2500 + Math.random() * 800); }} />;
+}
+
+function Stage({ children }) {
+  return (
+    <header className="stage">
+      <picture>
+        <source media="(max-aspect-ratio: 4/5)" srcSet="/gallery-art/tall.webp" />
+        <img className="art" src="/gallery-art/wide.webp" alt="" />
+      </picture>
+      <a className="brand" href={SITE + '/' + FROM_GALLERY} target="_blank" rel="noopener noreferrer">
+        <img src="/logo.png" alt="" /> Eyecon Moments
+      </a>
+      {children}
+    </header>
+  );
+}
+
+const MESSAGES = {
+  wrong_code: 'That code isn’t right. Please check the four digits in your email and try again.',
+  locked: 'Too many wrong codes. Please wait 15 minutes and try again.',
+  unavailable: 'We couldn’t open your gallery just now. Please check your connection and try again.',
+};
+
+function Lock({ onOpen, firstError }) {
+  const [code, setCode] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(firstError || '');
+  const input = useRef();
+  const submit = async (value) => {
+    setBusy(true); setError('');
+    const result = await openGallery(value).catch(() => ({ error: 'unavailable' }));
+    setBusy(false);
+    if (result.data) { storage.set(value); onOpen(result.data); return; }
+    setError(result.error); setCode('');
+    setTimeout(() => input.current?.focus(), 0);
+  };
+  const change = e => {
+    const v = e.target.value.replace(/\D/g, '').slice(0, 4);
+    setCode(v);
+    if (v.length === 4 && !busy) submit(v);
+  };
+  if (error === 'not_found') {
+    return <Stage><main className="welcome lock"><h1>We can’t find this gallery</h1><p>Please check you have the whole link from your email, or get in touch and we’ll send it again.</p>
+      <a className="btn" href={`${SITE}/contact`} target="_blank" rel="noopener noreferrer">Contact us</a></main></Stage>;
+  }
+  return (
+    <Stage>
+      <main className="welcome lock">
+        <h1>Your private gallery</h1>
+        <p id="code-help">Enter the four-digit code from your email to open it.</p>
+        <div className={`code ${error === 'wrong_code' ? 'wrong' : ''}`}>
+          {[0, 1, 2, 3].map(i => <span key={i} className={`digit ${i === Math.min(code.length, 3) ? 'next' : ''}`} aria-hidden="true">{code[i] || ''}</span>)}
+          <input ref={input} value={code} onChange={change} readOnly={busy} inputMode="numeric" autoComplete="off" maxLength={4} aria-label="Four-digit code" aria-describedby="code-help code-note" />
+        </div>
+        <p className="note" id="code-note" role="status">{busy ? 'Opening your gallery…' : (error && (MESSAGES[error] || MESSAGES.unavailable))}</p>
+      </main>
+    </Stage>
+  );
+}
+
+// Full-screen viewer that behaves like a phone's photo app: swipe between photos (native
+// scroll snapping), pinch to zoom, tap to hide the buttons, pull down or press Back to close.
+function Viewer({ files, start, onClose }) {
+  const [i, setI] = useState(start);
+  const [bare, setBare] = useState(false);
+  const box = useRef(), strip = useRef(), touch = useRef(null), at = useRef(start);
+  const file = files[i];
+  const zoomed = () => (window.visualViewport?.scale || 1) > 1.05;
+  const jump = (n, behavior) => strip.current.scrollTo({ left: n * strip.current.clientWidth, behavior });
+  const go = step => {
+    const n = Math.min(files.length - 1, Math.max(0, at.current + step));
+    if (n !== at.current) jump(n, window.matchMedia('(prefers-reduced-motion:reduce)').matches ? 'auto' : 'smooth');
+  };
+  const close = () => window.history.back(); // the Back handler below does the closing
+
+  useEffect(() => {
+    const opener = document.activeElement;
+    jump(start, 'auto');
+    box.current.focus();
+    document.body.style.overflow = 'hidden';
+    window.history.pushState({ viewer: true }, '');
+    const back = () => onClose();
+    const resized = () => jump(at.current, 'auto');
+    // Android can hide the browser bars; iPhone Safari has no such option for photos
+    const touchScreen = window.matchMedia('(pointer:coarse)').matches;
+    if (touchScreen) document.documentElement.requestFullscreen?.({ navigationUI: 'hide' }).catch(() => {});
+    let wasFull = false;
+    const full = () => { if (document.fullscreenElement === document.documentElement) wasFull = true; else if (!document.fullscreenElement && wasFull) close(); };
+    window.addEventListener('popstate', back);
+    window.addEventListener('resize', resized);
+    document.addEventListener('fullscreenchange', full);
+    return () => {
+      window.removeEventListener('popstate', back);
+      window.removeEventListener('resize', resized);
+      document.removeEventListener('fullscreenchange', full);
+      document.body.style.overflow = '';
+      if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+      opener?.focus?.({ preventScroll: true });
+    };
+  }, []);
+
+  return (
+    <div ref={box} tabIndex={-1} role="dialog" aria-modal="true" aria-label={plainName(file.name)} className={`viewer ${bare && file.kind === 'photo' ? 'bare' : ''}`}
+      onKeyDown={e => {
+        if (e.key === 'ArrowRight') { e.preventDefault(); go(1); }
+        if (e.key === 'ArrowLeft') { e.preventDefault(); go(-1); }
+        if (e.key === 'Escape') close();
+      }}>
+      <div className="strip" ref={strip} tabIndex={-1}
+        onScroll={e => {
+          const n = Math.round(e.currentTarget.scrollLeft / e.currentTarget.clientWidth);
+          if (n !== at.current && files[n]) { at.current = n; setI(n); }
+        }}
+        onTouchStart={e => { touch.current = e.touches.length === 1 && !zoomed() ? [e.touches[0].clientX, e.touches[0].clientY] : null; }}
+        onTouchEnd={e => {
+          if (!touch.current || zoomed()) return;
+          const dx = e.changedTouches[0].clientX - touch.current[0], dy = e.changedTouches[0].clientY - touch.current[1];
+          if (dy > 90 && dy > Math.abs(dx) * 1.8) close();
+        }}>
+        {files.map((f, n) => (
+          <div className="slide" key={f.id} aria-hidden={n !== i} onClick={() => f.kind === 'photo' && setBare(b => !b)}>
+            {Math.abs(n - i) <= 2 && (f.kind === 'video' && n === i
+              // No pop-ups: the player's own "open" button would lead out to Google Drive
+              ? <iframe src={`https://drive.google.com/file/d/${encodeURIComponent(f.id)}/preview`} title={plainName(f.name)} allow="autoplay; fullscreen" allowFullScreen sandbox="allow-scripts allow-same-origin allow-presentation" />
+              : <><Picture file={f} px={700} alt="" aria-hidden="true" />{f.kind === 'photo' && Math.abs(n - i) <= 1 && <Picture file={f} px={2400} alt={plainName(f.name)} />}</>)}
+          </div>
+        ))}
+      </div>
+      <div className="top">
+        <span>{plainName(file.name)}</span>
+        <a className="icon" href={downloadUrl(file)} download aria-label="Download"><Icon d={DOWN} /></a>
+        <button className="icon" onClick={close} aria-label="Close"><Icon d="M6 6l12 12M18 6 6 18" /></button>
+      </div>
+      {i > 0 && <button className="icon step prev" onClick={() => go(-1)} aria-label="Previous"><Icon d="M15 5l-7 7 7 7" /></button>}
+      {i < files.length - 1 && <button className="icon step nextb" onClick={() => go(1)} aria-label="Next"><Icon d="M9 5l7 7-7 7" /></button>}
+    </div>
+  );
+}
+
+// Starts each file's download in turn, straight from storage in full quality.
+function useDownloadAll() {
+  const [run, setRun] = useState(null); // { key, done, total }
+  const stop = useRef(false);
+  const start = async (key, files) => {
+    stop.current = false;
+    for (let n = 0; n < files.length; n++) {
+      if (stop.current) break;
+      setRun({ key, done: n + 1, total: files.length });
+      const frame = document.createElement('iframe');
+      frame.style.display = 'none';
+      frame.src = downloadUrl(files[n]);
+      document.body.appendChild(frame);
+      setTimeout(() => frame.remove(), 120000);
+      await new Promise(r => setTimeout(r, 1500));
+    }
+    setRun(null);
+  };
+  useEffect(() => {
+    if (!run) return;
+    const warn = e => { e.preventDefault(); };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [!!run]);
+  return { run, start, cancel: () => { stop.current = true; } };
+}
+
+function Section({ section, id, all, onView }) {
+  const films = section.files.filter(f => f.kind === 'video');
+  const photos = section.files.filter(f => f.kind === 'photo');
+  const others = section.files.filter(f => f.kind === 'file');
+  const total = section.files.reduce((n, f) => n + f.size, 0);
+  const summary = [count(films.length, 'film', 'films'), count(photos.length, 'photo', 'photos'), count(others.length, 'file', 'files'), size(total)].filter(Boolean).join(', ');
+  const mine = all.run?.key === id;
+  return (
+    <section className="section" id={id} aria-label={section.title}>
+      <div className="head">
+        <div><h2>{section.title}</h2><p>{summary}</p></div>
+        {section.files.length > 1 && !IS_IOS && (mine
+          ? <button className="btn" onClick={all.cancel}>Stop</button>
+          : <button className="btn" disabled={!!all.run} onClick={() => all.start(id, section.files)}><Icon d={DOWN} /> Download all</button>)}
+        {mine && <p className="progress" role="status">Downloading {all.run.done} of {all.run.total}. Keep this page open, and choose “Allow” if your browser asks.<i style={{ width: `${all.run.done / all.run.total * 100}%` }} /></p>}
+      </div>
+      {films.length > 0 && <div className={`films ${films.length === 1 ? 'one' : ''}`}>{films.map(f => (
+        <article className="film" key={f.id}>
+          <button className="poster" onClick={() => onView(f)} aria-label={`Play ${plainName(f.name)}`}>
+            <Picture file={f} px={1200} alt="" loading="lazy" />
+            <span className="play"><Icon fill d="M8 5.2v13.6L19 12z" /></span>
+          </button>
+          <div className="row">
+            <div><b>{plainName(f.name)}</b><small>{[length(f.secs), size(f.size)].filter(Boolean).join(', ')}</small></div>
+            <a className="btn" href={downloadUrl(f)} download><Icon d={DOWN} /> Download</a>
+          </div>
+        </article>))}</div>}
+      {photos.length > 0 && <div className="grid">{photos.map(f => (
+        <div className="shot" key={f.id} style={{ '--r': Math.min(2.4, Math.max(.5, f.w && f.h ? f.w / f.h : 1.5)).toFixed(3) }}>
+          <button className="view" onClick={() => onView(f)} aria-label={`View ${plainName(f.name)}`}><Picture file={f} px={700} alt="" loading="lazy" /></button>
+          <a className="icon save" href={downloadUrl(f)} download aria-label={`Download ${plainName(f.name)}`}><Icon d={DOWN} /></a>
+        </div>))}</div>}
+      {others.length > 0 && <ul className="others">{others.map(f => (
+        <li key={f.id}><span>{f.name} <small>{size(f.size)}</small></span><a className="icon" href={downloadUrl(f)} download aria-label={`Download ${f.name}`}><Icon d={DOWN} /></a></li>))}</ul>}
+    </section>
+  );
+}
+
+function Gallery({ data }) {
+  const [viewing, setViewing] = useState(null);
+  const [current, setCurrent] = useState('part-0');
+  const all = useDownloadAll();
+  const sections = useMemo(() => data.sections.map(s => ({ ...s, title: s.title || (data.sections.length > 1 ? 'Highlights' : 'Your gallery') })), [data]);
+  const viewable = useMemo(() => sections.flatMap(s => [...s.files.filter(f => f.kind === 'video'), ...s.files.filter(f => f.kind === 'photo')]), [sections]);
+  useEffect(() => { document.title = `${data.names} | Eyecon Moments`; }, []);
+  useEffect(() => {
+    const seen = new IntersectionObserver(es => es.forEach(e => e.isIntersecting && setCurrent(e.target.id)), { rootMargin: '-30% 0px -65%' });
+    document.querySelectorAll('.section').forEach(s => seen.observe(s));
+    return () => seen.disconnect();
+  }, [sections]);
+  return (
+    <>
+      <div inert={viewing !== null ? '' : undefined}>
+      <Stage>
+        <div className="welcome">
+          <h1 className="names">{data.names}</h1>
+          <p className="when">{longDate(data.date)}</p>
+          {sections.length > 0 && <a className="btn solid" href="#files">View your gallery</a>}
+        </div>
+      </Stage>
+      <main id="files">
+        {sections.length > 1 && <div className="bar"><nav aria-label="Parts of your gallery">{sections.map((s, i) => <a key={i} href={`#part-${i}`} aria-current={current === `part-${i}` ? 'true' : undefined}>{s.title}</a>)}</nav></div>}
+        {sections.length === 0 && <p className="empty">Your files are still being added. Please come back to this link soon.</p>}
+        {sections.map((s, i) => <Section key={i} id={`part-${i}`} section={s} all={all} onView={f => setViewing(viewable.indexOf(f))} />)}
+      </main>
+      <footer>
+        <p>Thank you for letting us be part of your day.</p>
+        <div>
+          <a className="btn" href={`${SITE}/${FROM_GALLERY}#portfolio`} target="_blank" rel="noopener noreferrer">See more of our work</a>
+          <a className="btn" href={`${SITE}/quote${FROM_GALLERY}`} target="_blank" rel="noopener noreferrer">Get a quote</a>
+          <a className="btn" href="https://www.instagram.com/eyeconmoments/" target="_blank" rel="noopener noreferrer">Instagram</a>
+        </div>
+      </footer>
+      </div>
+      {viewing !== null && <Viewer files={viewable} start={viewing} onClose={() => setViewing(null)} />}
+    </>
+  );
+}
+
+function App() {
+  const [data, setData] = useState(null);
+  const [state, setState] = useState(TOKEN ? (storage.get() ? 'returning' : 'lock') : 'not_found');
+  useEffect(() => {
+    if (state !== 'returning') return;
+    openGallery(storage.get()).catch(() => ({ error: 'unavailable' })).then(r => {
+      if (r.data) { setData(r.data); return; }
+      if (r.error === 'wrong_code') storage.set('');
+      setState(r.error === 'wrong_code' ? 'lock' : r.error);
+    });
+  }, []);
+  if (data) return <Gallery data={data} />;
+  if (state === 'returning') return <Stage><main className="welcome lock"><h1>Opening your gallery</h1></main></Stage>;
+  return <Lock onOpen={setData} firstError={state === 'lock' ? '' : state} />;
+}
+
+createRoot(document.getElementById('gallery')).render(<App />);
