@@ -6,6 +6,7 @@
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
+  <div id="version"></div>
   <button id="mic" type="button" aria-pressed="false">Start listening</button>
   <div id="level" aria-hidden="true"><div id="bar"></div></div>
   <div id="status" role="status">Click Start listening, then click your timeline.</div>
@@ -20,13 +21,17 @@
     <label class="row">How tight
       <select id="grade"><option value="1">1: right up to the words</option><option value="2">2: a short breath</option><option value="3">3: a longer breath</option></select>
     </label>
-    <button id="pauses" class="tool" type="button">Cut the pauses</button>
-    <button id="cameras" class="tool" type="button">Switch camera every sentence</button>
+    <button id="both" class="tool main" type="button">Cut pauses and switch cameras</button>
+    <button id="pauses" class="tool" type="button">Only cut the pauses</button>
+    <p id="pauses-done" class="done"></p>
+    <button id="cameras" class="tool" type="button">Only switch cameras</button>
+    <p id="cameras-done" class="done"></p>
     <textarea id="script" rows="5" placeholder="Paste your script here, or several one after another" aria-label="Your script"></textarea>
     <button id="check" class="tool" type="button">Check against the script</button>
+    <p id="check-done" class="done"></p>
     <button id="untalk" class="tool" type="button">Undo the last one</button>
     <ul id="findings"></ul>
-    <p class="hint">The script check looks at every video in the part you chose. With one video, it puts lines in script order, gets missing ones back from your footage if they were said there, and marks what it did in colour. With several, it moves nothing: it marks and lists what is missing or wrong. Best order: script, pauses, cameras. For cameras, put one on the track above the other. Google works out the sentences from the sound. A copy of your sequence is kept each time.</p>
+    <p class="hint">"This video" is the one your playhead is on. The script check looks at every video in the part you chose. With one video, it puts lines in script order, gets missing ones back from your footage if they were said there, and marks what it did in colour. With several, it moves nothing: it marks and lists what is missing or wrong. Best order: check the script first, then cut. For cameras, put one on the track above the other. Google works out the sentences from the sound. A copy of your sequence is kept each time.</p>
   </div>
 
   <button id="say" type="button">Say a whole sentence</button>
@@ -45,6 +50,7 @@
 
   <div id="list"></div>
 
+  <script src="js/version.js"></script>
   <script src="js/commands.js"></script>
   <script src="js/planner.js"></script>
   <script src="js/talk.js"></script>

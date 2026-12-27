@@ -391,9 +391,9 @@
   }
 
   /* Runs the cuts. If one goes wrong, everything is put back. */
-  function carryOut(whole, work) {
+  function carryOut(whole, work, apart) {
     var copy;
-    return premiere('talkBegin', [whole], MINUTES).then(function (name) { copy = name; return work(); }).then(function (text) {
+    return premiere('talkBegin', [whole, !apart], MINUTES).then(function (name) { copy = name; return work(); }).then(function (text) {
       return premiere('talkEnd', []).then(function (more) { return text + more + ' The old version is kept as "' + copy + '".'; });
     }).catch(function (e) {
       if (!copy) { throw e; }
@@ -401,28 +401,56 @@
     });
   }
 
-  function cutPauses(part, sound, grade, whole) {
+  /* The pauses, as [from, to] on the timeline. */
+  function findPauses(part, sound, grade, needed) {
     var frame = part.frame / TICKS, ranges = [];
-    talk.pauses(sound, grade, frame, part.shots.map(function (s) { return (s - part.from) / TICKS; })).forEach(function (p) {
+    var found = [];
+    try {
+      found = talk.pauses(sound, grade, frame, part.shots.map(function (s) { return (s - part.from) / TICKS; }));
+    } catch (e) {
+      // Often they were all cut before. There can still be holes to close, or cameras to switch.
+      if (!e.noPauses || (needed && !part.holes.length)) { throw e; }
+    }
+    found.forEach(function (p) {
       part.blocks.forEach(function (b) {   // the empty space between two videos isn't a pause
         var from = Math.max(part.from + p[0] * part.frame, b[0]), to = Math.min(part.from + p[1] * part.frame, b[1]);
         if (to - from >= 2 * part.frame) { ranges.push([from, to]); }
       });
     });
-    if (!ranges.length) { return Promise.resolve('There are no pauses to cut there.'); }
-    var seconds = ranges.reduce(function (sum, r) { return sum + r[1] - r[0]; }, 0) / TICKS;
+    // Holes that earlier cuts left are closed as well. Where one meets a pause they go together.
+    return ranges.concat(part.holes).sort(function (a, b) { return a[0] - b[0]; }).reduce(function (out, r) {
+      var last = out[out.length - 1];
+      if (last && r[0] <= last[1]) { last[1] = Math.max(last[1], r[1]); } else { out.push(r.slice()); }
+      return out;
+    }, []);
+  }
+
+  /* Takes them out and closes the holes. Gives what to tell them. */
+  function takeOut(ranges) {
     var last = ranges.slice().reverse(), left = [];
     while (last.length) { left.push(last.splice(0, 4)); }
+    return left.reduce(function (before, some, i) {
+      return before.then(function () {
+        status('Cutting pause ' + (i * 4 + 1) + ' of ' + ranges.length + '…');
+        return premiere('talkCut', [some], 10 * MINUTES);
+      });
+    }, Promise.resolve()).then(function () {
+      status('Closing the gaps…');
+      return premiere('talkClose', [ranges], 10 * MINUTES);
+    }).then(function () {
+      var seconds = ranges.reduce(function (sum, r) { return sum + r[1] - r[0]; }, 0) / TICKS;
+      return 'Cut ' + ranges.length + (ranges.length === 1 ? ' pause' : ' pauses') + ', ' + Math.round(seconds * 10) / 10 + ' seconds in all.';
+    });
+  }
+
+  function cutPauses(part, sound, grade, whole) {
+    var ranges = findPauses(part, sound, grade, true);
+    if (!ranges.length) { return Promise.resolve('There are no pauses to cut there.'); }
     return carryOut(whole, function () {
-      return left.reduce(function (before, some, i) {
-        return before.then(function () {
-          status('Cutting pause ' + (i * 4 + 1) + ' of ' + ranges.length + '…');
-          return premiere('talkCut', [some], 2 * MINUTES);
-        });
-      }, Promise.resolve()).then(function () {
-        status('Closing the gaps…');
-        return premiere('talkClose', [ranges], 10 * MINUTES);
-      }).then(function () { return changeAgain(whole); }).then(function () { return 'Cut ' + ranges.length + (ranges.length === 1 ? ' pause' : ' pauses') + ', ' + Math.round(seconds * 10) / 10 + ' seconds in all.'; });
+      return takeOut(ranges).then(function (text) {
+        // The cuts are good without this, so it is no reason to take them back.
+        return changeAgain(whole).then(function () { return text; }, function (e) { return text + ' I could not line the cameras up again: ' + e.message; });
+      });
     });
   }
 
@@ -430,7 +458,7 @@
 
   /* After pauses are cut in videos whose cameras were switched before, two shots of one camera can meet. */
   function changeAgain(whole) {
-    return premiere('talkPart', [whole], 5 * MINUTES).then(function (text) {
+    return premiere('talkPart', [whole, true], 5 * MINUTES).then(function (text) {
       var part = JSON.parse(text), again = part.blocks.filter(function (b, i) { return part.switched[i]; });
       if (!again.length) { return ''; }
       status('Lining the cameras up again…');
@@ -439,16 +467,59 @@
     });
   }
 
-  function switchCameras(part, sound, whole) {
+  /* Where the sentences begin on the timeline: {starts, note}. */
+  function findSentences(part, sound) {
     var list = talk.phrases(sound, part.cuts.concat(part.blocks.map(function (b) { return b[0]; })).map(function (c) { return (c - part.from) / TICKS; }));
     status('Working out the sentences…');
     return newSentences(sound, list).then(function (found) {
-      var starts = list.filter(function (p, i) { return i && found.isNew[i]; }).map(function (p) { return part.from + Math.round(p[0] * TICKS / part.frame) * part.frame; });
-      var times = shotsIn(part, part.blocks, starts);
+      return { note: found.note, starts: list.filter(function (p, i) { return i && found.isNew[i]; }).map(function (p) { return part.from + Math.round(p[0] * TICKS / part.frame) * part.frame; }) };
+    });
+  }
+
+  /* Versions before 9 took shots of the upper camera out instead of switching them off. They go back in first. */
+  function mend(before) {
+    return premiere('talkMend', [], 5 * MINUTES).then(function (left) {
+      if (!Number(left)) { return ''; }
+      status('Putting back the shots of the top camera: ' + left + ' to go…');
+      if (Number(left) === before) { throw new Error('Premiere did not put the other camera back.'); }
+      return mend(Number(left));
+    });
+  }
+  function takeTurns(times) {
+    status('Switching cameras…');
+    return mend(0).then(function () { return premiere('talkCameras', [times, []], 10 * MINUTES).then(function (shots) { return 'Switched cameras: ' + shots + ' shots.'; }); });
+  }
+
+  function switchCameras(part, sound, whole) {
+    return findSentences(part, sound).then(function (found) {
+      var times = shotsIn(part, part.blocks, found.starts);
       if (!times.length) { return 'There is only one sentence there and no cuts, so there is nowhere to switch.' + found.note; }
+      return carryOut(whole, function () { return takeTurns(times).then(function (text) { return text + found.note; }); });
+    });
+  }
+
+  /*
+   * The pauses first, then the cameras, as one job with one undo. The sentences are found before anything is cut, while
+   * the pauses can still be heard, and then moved along with the cuts.
+   */
+  function cutAndSwitch(part, sound, grade, whole) {
+    var ranges = findPauses(part, sound, grade);
+    if (!ranges.length) { return switchCameras(part, sound, whole); }
+    function moved(time) {
+      var block = part.blocks.filter(function (b) { return time >= b[0] && time < b[1]; })[0];
+      return ranges.reduce(function (at, r) { return block && r[0] >= block[0] && r[0] < time ? at - (Math.min(time, r[1]) - r[0]) : at; }, time);
+    }
+    return findSentences(part, sound).then(function (found) {
       return carryOut(whole, function () {
-        status('Switching cameras…');
-        return premiere('talkCameras', [times, []], 10 * MINUTES).then(function (shots) { return 'Switched cameras: ' + shots + ' shots.' + found.note; });
+        return takeOut(ranges).then(function (text) {
+          return premiere('talkPart', [whole, true], 5 * MINUTES).then(function (after) {
+            after = JSON.parse(after);
+            return takeTurns(shotsIn(after, after.blocks, found.starts.map(moved)));
+          }).then(function (more) { return text + ' ' + more + found.note; }, function (e) {
+            // With only one camera, the pauses are still worth having.
+            return text + ' I left the cameras. ' + e.message;
+          });
+        });
       });
     });
   }
@@ -656,7 +727,7 @@
       }).then(function (f) { found = f; }, function () { /* they are only marked, then */ }) : null;
     }).then(function () {
       if (!result.moved.length && !Object.keys(found).length) { return ''; }
-      return carryOut(whole, function () { status('Putting it in order…'); return fetchAll().then(arrange); }).catch(function (e) {
+      return carryOut(whole, function () { status('Putting it in order…'); return fetchAll().then(arrange); }, true).catch(function (e) {
         found = {};
         result.stuck = true;
         return e.message + ' So I only marked what I found.';
@@ -747,42 +818,129 @@
     });
   }
 
-  /* what: 'pauses', 'cameras' or 'check'. Gives what to tell them. Runs in the queue, like any other edit. */
+  /* what: 'both', 'pauses', 'cameras' or 'check'. Gives what to tell them. Runs in the queue, like any other edit. */
   function doTalk(what, grade) {
     if ($('style').value !== 'tiktok') { throw new Error('Choose TikTok as the type of video first.'); }
     var whole = $('where').value === 'whole';
     if (!nodeRequire) { throw new Error('This panel was not installed properly. Run the installer again.'); }
     if (what === 'check' && !talk.lines($('script').value).length) { throw new Error('Paste your script in the box first.'); }
     status('Listening to the video…');
-    return premiere('talkPart', [whole], 5 * MINUTES).then(function (text) {
+    return premiere('talkPart', [whole, what !== 'check'], 5 * MINUTES).then(function (text) {
       var part = JSON.parse(text);
       if (what !== 'check' && (part.to - part.from) / TICKS > 1800) { throw new Error('That is more than half an hour to cut at once. Mark a shorter part and choose In to Out.'); }
       if (part.to - part.from > 600 * TICKS) { status('Listening to the videos… Premiere can be busy for a few minutes.'); }
       return talkSound(part, whole).then(function (sound) {
         if (what === 'check') { return checkScript(part, sound, whole); }
-        return what === 'pauses' ? cutPauses(part, sound, grade || Number($('grade').value), whole) : switchCameras(part, sound, whole);
+        if (what === 'cameras') { return switchCameras(part, sound, whole); }
+        return (what === 'both' ? cutAndSwitch : cutPauses)(part, sound, grade || Number($('grade').value), whole);
       });
+    }).then(function (text) {
+      return noteDone(what === 'both' ? ['pauses'].concat(/left the cameras/.test(text) ? [] : ['cameras']) : [what], whole).then(function () { return text; });
     });
   }
 
-  ['pauses', 'cameras', 'check', 'untalk'].forEach(function (id) {
+  var BUTTONS = ['both', 'pauses', 'cameras', 'check', 'untalk'];
+  BUTTONS.forEach(function (id) {
     $(id).addEventListener('click', function () {
-      var tools = ['pauses', 'cameras', 'check', 'untalk'].map($);
+      var tools = BUTTONS.map($);
       tools.forEach(function (b) { b.disabled = true; });
       inTurn(function () { return id === 'untalk' ? premiere('talkUndo', [], 5 * MINUTES) : doTalk(id); }).then(function (text) {
         remember('They pressed a button. ' + text);
         status(text);
-      }, function (e) { status(e.message, true); }).then(function () { tools.forEach(function (b) { b.disabled = false; }); });
+      }, function (e) { status(e.message, true); }).then(function () { tools.forEach(function (b) { b.disabled = false; }); return queue.then(look); });
     });
   });
 
   // One edit at a time, in the order they were said.
-  var queue = Promise.resolve();
+  var queue = Promise.resolve(), waiting = 0;
   function inTurn(work) {
     var result = queue.then(work);
-    queue = result.catch(function () { /* whoever asked for it reports it */ });
+    waiting++;
+    queue = result.catch(function () { /* whoever asked for it reports it */ }).then(function () { waiting--; });
     return result;
   }
+
+  // ---- what was done to which video, and when
+  /*
+   * Each record is {what, when, id, sequences, used}. used: the pieces of footage it was done to, as {path: [from, to, ...]}
+   * in seconds, so it still fits after videos are moved or cut further. id: the safety copy made for it, to know it again if it is undone.
+   */
+  var DONE = { pauses: ['Done', 'Not done'], cameras: ['Done', 'Not done'], check: ['Checked', 'Not checked'] };
+  function records() { try { return JSON.parse(localStorage.getItem('done')) || []; } catch (e) { return []; } }
+  function keep(list) {
+    for (list = list.slice(-60); list.length; list.shift()) {
+      try { localStorage.setItem('done', JSON.stringify(list)); return; } catch (e) { /* full: forget the oldest */ }
+    }
+    localStorage.setItem('done', '[]');
+  }
+
+  function noteDone(jobs, whole) {
+    return premiere('talkUsed', [whole], MINUTES).then(function (text) {
+      var now = JSON.parse(text), list = records();
+      // The safety copy was made before this, so it only has what was done earlier.
+      if (now.copy && !list.some(function (r) { return r.id === now.copy; })) {
+        list.forEach(function (r) { if (r.sequences.indexOf(now.sequence) >= 0) { r.sequences.push(now.copy); } });
+      }
+      jobs.forEach(function (what) { list.push({ what: what, when: Date.now(), id: now.copy, sequences: [now.sequence], used: now.used }); });
+      keep(list);
+    }).catch(function () { /* the work itself is done */ });
+  }
+
+  function ago(when) {
+    var minutes = Math.floor((Date.now() - when) / MINUTES), hours = Math.floor(minutes / 60), days = Math.floor(hours / 24);
+    function many(n, name) { return n + ' ' + name + (n === 1 ? '' : 's') + ' ago'; }
+    return minutes < 1 ? 'just now' : minutes < 60 ? many(minutes, 'minute') : hours < 24 ? many(hours, 'hour') : many(days, 'day');
+  }
+
+  function showDone(now) {
+    var list = records();
+    if (now.undone && list.some(function (r) { return r.id === now.undone; })) {
+      list = list.filter(function (r) { return r.id !== now.undone; });
+      keep(list);
+    }
+    Object.keys(DONE).forEach(function (what) {
+      var all = list.filter(function (r) { return r.what === what && r.sequences.indexOf(now.sequence) >= 0; }), last = all[all.length - 1];
+      var here = all.filter(function (r) {
+        var used = (now.path && r.used[now.path]) || [];
+        for (var i = 0; i < used.length; i += 2) { if (now.at >= used[i] - 0.05 && now.at <= used[i + 1] + 0.05) { return true; } }
+        return false;
+      }).pop();
+      var before = last ? 'Last used ' + ago(last.when) + '.' : '';
+      $(what + '-done').textContent = here ? DONE[what][0] + ' on this video ' + ago(here.when) + '.'
+        : !now.path ? before
+          : now.looks[what] ? 'Looks done on this video, but I don\'t know when.'
+            : DONE[what][1] + ' on this video.' + (before ? ' ' + before : '');
+    });
+  }
+
+  // ---- which version this is
+  // A new version is put in the panel's folder while Premiere runs, but this one goes on until the panel is loaded again.
+  function newest() {
+    try {
+      var here = decodeURIComponent(window.location.pathname).replace(/^\/([A-Za-z]:)/, '$1'), path = nodeRequire('path');
+      return Number(/number: (\d+)/.exec(nodeRequire('fs').readFileSync(path.join(path.dirname(here), 'js', 'version.js'), 'utf8'))[1]);
+    } catch (e) { return 0; }
+  }
+  function showVersion() {
+    var mine = window.VoiceVersion, when = new Date(mine.updated), waits = newest();
+    $('version').textContent = 'Version ' + mine.number + ', updated ' + ago(when.getTime()) + ' (' +
+      when.toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) + ')' +
+      (waits > mine.number ? '. Version ' + waits + ' is installed: restart Premiere to use it.' : '');
+    $('version').className = waits > mine.number ? 'old' : '';
+  }
+
+  var looking = null;
+  function look() {
+    showVersion();
+    if (looking) { return looking; }
+    if (waiting || $('style').value !== 'tiktok' || document.hidden) { return Promise.resolve(); }
+    looking = premiere('talkNow', []).then(function (text) { showDone(JSON.parse(text)); }, function () {
+      Object.keys(DONE).forEach(function (what) { $(what + '-done').textContent = ''; });
+    }).then(function () { looking = null; });
+    return looking;
+  }
+  setInterval(look, 3000);
+  showVersion();
   function heard(text, startedAt) {
     var hit = commands.resolve(text, amount());
     if (!hit) { return; }
