@@ -14,6 +14,7 @@
 
   var GROUPS = [
     { title: 'Talking videos', tiktok: true, commands: [
+      { say: ['do both', 'cut and switch', 'cut the video'], talk: 'both' },
       { say: ['cut the pauses', 'remove the pauses', 'remove the gaps'], talk: 'pauses' },
       { say: ['switch cameras', 'switch the cameras'], talk: 'cameras' },
       { say: ['check the script', 'check against the script'], talk: 'check' }

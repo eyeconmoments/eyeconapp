@@ -21,3 +21,8 @@ select { background: #161616; color: #eee; border: 1px solid #555; border-radius
 #say:focus-visible, .tool:focus-visible, #script:focus-visible, #findings button:focus-visible, select:focus-visible { outline: 2px solid #9bb8ff; outline-offset: 2px; }
 #key { width: 150px; background: #161616; color: #eee; border: 1px solid #555; border-radius: 4px; padding: 3px 6px; font: inherit; }
 .hint { margin: 4px 0 10px; color: #999; font-size: 12px; }
+.done { margin: -2px 0 10px; color: #aaa; font-size: 12px; }
+.done:empty { display: none; }
+.tool.main { background: #3a6ee8; border-color: #3a6ee8; color: #fff; font-weight: 600; }
+#version { margin-bottom: 8px; color: #999; font-size: 12px; }
+#version.old { color: #e0c341; }

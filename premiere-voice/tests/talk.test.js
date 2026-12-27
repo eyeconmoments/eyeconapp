@@ -112,7 +112,7 @@ function premiere(opts = {}) {
   const sequences = [seq];
   sequences.numSequences = 1;
   state.sequences = sequences;
-  const project = { activeSequence: seq, sequences, openSequence: () => { project.activeSequence = seq; } };
+  const project = { activeSequence: seq, sequences, openSequence: (id) => { project.activeSequence = sequences.find((s) => s.sequenceID === id); } };
   let lost = 0;
   const qe = { project: {
     undoStackIndex: () => history.length,
@@ -123,9 +123,12 @@ function premiere(opts = {}) {
   function File(p) { this.fsName = p; }
   const ctx = vm.createContext({ Time, File, app: { enableQE() {}, path: opts.programs, project }, qe });
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../panel/jsx/voice.jsx'), 'utf8'), ctx);
-  return { ctx, state, muted, marks, labels, footage, clips: (t) => data[t].clips.map((c) => [c.node, c.start, c.end, c.inn]), off: (t) => data[t].clips.map((c) => !!c.off),
-    drop: (t, node) => { data[t].clips = data[t].clips.filter((c) => c.node !== node || !c.off); } };
+  return { ctx, state, seq, opened: () => project.activeSequence.sequenceID, lift: (from, to) => { data.slice(0, 3).forEach((t) => { t.clips = t.clips.flatMap((c) => (c.start < frames(from) && c.end > frames(to) ? [{ ...c, end: frames(from) }, { ...c, start: frames(to), inn: c.inn + frames(to) - c.start }] : [c])); }); }, muted, marks, labels, footage, clips: (t) => data[t].clips.map((c) => [c.node, c.start, c.end, c.inn]), off: (t) => data[t].clips.map((c) => !!c.off),
+    drop: (t, node, all) => { data[t].clips = data[t].clips.filter((c) => c.node !== node || !(c.off || all)); } };
 }
+
+const VERSION = {};
+vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../panel/js/version.js'), 'utf8') + 'out.number = window.VoiceVersion.number; out.updated = window.VoiceVersion.updated;', { window: {}, out: VERSION });
 
 /* The panel, with its buttons. google(parts) answers. */
 function panel(opts = {}) {
@@ -162,10 +165,13 @@ function panel(opts = {}) {
     }
     return require(name);
   };
-  const window = { VoiceCommands: require('../panel/js/commands.js'), VoicePlanner: require('../panel/js/planner.js'), VoiceTalk: talk, addEventListener() {}, location: { pathname: '/' },
+  const looks = {};
+  class Clock extends Date { static now() { return Date.now() + (looks.later || 0); } }
+  const window = { VoiceCommands: require('../panel/js/commands.js'), VoicePlanner: require('../panel/js/planner.js'), VoiceTalk: talk, addEventListener() {}, location: { pathname: path.join(__dirname, '../panel/index.html').replace(/\\/g, '/').replace(/^([A-Z]:)/, '/$1') },
+    VoiceVersion: { number: opts.version || VERSION.number, updated: new Date(Date.now() - 600000).toISOString() },
     __adobe_cep__: { evalScript: (script, done) => setTimeout(() => done(vm.runInContext(script, p.ctx)), 0) } };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../panel/js/main.js'), 'utf8'), {
-    window, require: nodeRequire, setTimeout, clearTimeout, process, localStorage: { getItem: (k) => stored[k] || null, setItem() {} },
+    window, require: nodeRequire, setTimeout, clearTimeout, setInterval: (f) => { looks.tick = f; }, Date: Clock, process, localStorage: { getItem: (k) => stored[k] || null, setItem(k, v) { stored[k] = v; } },
     document: { getElementById: element, createElement: () => { const e = { style: {}, kids: [], appendChild(k) { this.kids.push(k); }, on: {}, addEventListener(n, f) { this.on[n] = f; } }; return e; }, hasFocus: () => true }
   });
   elements.script.value = opts.script || '';
@@ -174,7 +180,9 @@ function panel(opts = {}) {
     for (let i = 0; i < 600 && (i < 2 || elements[id].disabled); i++) { await new Promise((r) => { setTimeout(r, 20); }); }
     return elements.status.textContent;
   };
-  return { ...p, click, asked, list: () => elements.findings.kids.map((li) => li.kids[0]) };
+  // What it says under the buttons with the playhead at this time.
+  const done = async (at) => { p.state.head = frames(at); await looks.tick(); await looks.tick(); return ['pauses', 'cameras', 'check'].map((id) => elements[id + '-done'].textContent); };
+  return { ...p, click, asked, done, version: () => elements.version.textContent, forget: () => { delete stored.done; }, later: (minutes) => { looks.later = (looks.later || 0) + minutes * 60000; }, list: () => elements.findings.kids.map((li) => li.kids[0]) };
 }
 const near = (a, b, by, what) => assert.ok(Math.abs(a - b) <= by, `${what}: ${a} is not near ${b}`);
 
@@ -281,7 +289,7 @@ function screen(p) {
 test('the cameras take turns at every cut, whichever button comes first, and again if pressed again', async () => {
   const google = (parts) => ({ parts: parts.filter((x) => x.text).map((x) => ({ number: Number(/\d+/.exec(x.text)[0]), words: 'words', new_sentence: false })) });
   for (const grade of [1, 2, 3]) {
-    for (const order of [['pauses', 'cameras'], ['cameras', 'pauses'], ['cameras', 'pauses', 'cameras'], ['pauses', 'cameras', 'cameras']]) {
+    for (const order of [['both'], ['both', 'both'], ['cameras', 'both'], ['pauses', 'cameras'], ['cameras', 'pauses'], ['cameras', 'pauses', 'cameras'], ['pauses', 'cameras', 'cameras']]) {
       const p = panel({ grade, google: order[0] === 'cameras' && order.length === 2 ? undefined : google });
       const texts = [];
       for (const id of order) { texts.push(await p.click(id)); }
@@ -328,15 +336,132 @@ test('a sequence with many videos and hundreds of clips is read in one go', () =
   assert.ok(many < few * 12, few + ' questions for 10 videos, ' + many + ' for 100');
 });
 
-test('undo switches the cameras back too, and gaps in the upper camera are explained', async () => {
+test('it says what was done to the video under the playhead, and how long ago', async () => {
+  const p = panel();
+  assert.deepStrictEqual(await p.done(105), ['Not done on this video.', 'Not done on this video.', 'Not checked on this video.']);
+  assert.deepStrictEqual(await p.done(127), ['', '', '']);
+  await p.click('pauses');
+  assert.strictEqual((await p.done(105))[0], 'Done on this video just now.');
+  p.later(2);
+  await p.click('cameras');
+  p.later(8);
+  assert.deepStrictEqual(await p.done(105), ['Done on this video 10 minutes ago.', 'Done on this video 8 minutes ago.', 'Not checked on this video.']);
+  assert.deepStrictEqual(await p.done(135), ['Not done on this video. Last used 10 minutes ago.', 'Not done on this video. Last used 8 minutes ago.', 'Not checked on this video.']);
+  // In the copy made just before the cameras were switched, only the pauses are done.
+  const id = p.seq.sequenceID;
+  p.seq.sequenceID = p.state.sequences[2].sequenceID;
+  assert.match((await p.done(105))[0], /^Done on this video 10/);
+  assert.match((await p.done(105))[1], /^(Looks|Not) done on this video/);
+  p.seq.sequenceID = id;
+  p.later(120);
+  await p.click('untalk');
+  assert.deepStrictEqual(await p.done(105), ['Done on this video 2 hours ago.', 'Not done on this video.', 'Not checked on this video.']);
+});
+
+test('cuts it has no record of are recognised', async () => {
+  const p = panel();
+  await p.click('cameras');
+  await p.click('pauses');
+  p.forget();
+  assert.deepStrictEqual((await p.done(105)).slice(0, 2), ['Looks done on this video, but I don\'t know when.', 'Looks done on this video, but I don\'t know when.']);
+});
+
+test('one button does both, and one undo takes both back', async () => {
+  const p = panel({ grade: 2 }), before = [0, 1, 2, 3].map(p.clips);
+  assert.match(await p.click('both'), /^Cut \d pauses, [\d.]+ seconds in all\. Switched cameras: \d shots\. .*The old version is kept as "all in one \(before cuts\)"\.$/);
+  assert.strictEqual(p.state.sequences.length, 2);
+  assert.strictEqual(p.state.exported.length, 1);
+  assert.deepStrictEqual((await p.done(105)).slice(0, 2), ['Done on this video just now.', 'Done on this video just now.']);
+  assert.strictEqual(await p.click('untalk'), 'Back to how it was');
+  assert.deepStrictEqual([0, 1, 2, 3].map(p.clips), before);
+  assert.ok(!p.off(1).some(Boolean));
+  assert.deepStrictEqual((await p.done(105)).slice(0, 2), ['Not done on this video.', 'Not done on this video.']);
+  // The same shots as with one button after the other.
+  const google = (parts) => ({ parts: parts.filter((x) => x.text).map((x) => ({ number: Number(/\d+/.exec(x.text)[0]), words: 'words', new_sentence: true })) });
+  const one = panel({ grade: 2, google }), two = panel({ grade: 2, google });
+  await one.click('both');
+  await two.click('pauses');
+  await two.click('cameras');
+  assert.deepStrictEqual(screen(one), screen(two));
+  // With only one camera the pauses are still cut.
+  const alone = panel({ grade: 2 });
+  await alone.click('cameras');
+  alone.drop(1, 'red', true);
+  assert.match(await alone.click('both'), /^Cut \d pauses.* I left the cameras\. The second camera has to be/);
+});
+
+test('shots of the top camera that an old version took out go back in, and the cameras take turns again', async () => {
+  const google = (parts) => ({ parts: parts.filter((x) => x.text).map((x) => ({ number: Number(/\d+/.exec(x.text)[0]), words: 'words', new_sentence: true })) });
+  for (const order of [['cameras'], ['pauses', 'cameras']]) {
+    for (const button of ['cameras', 'both']) {
+      const p = panel({ grade: 1, google }), what = order + ' then ' + button;
+      for (const id of order) { await p.click(id); }
+      const whole = p.clips(1).length;
+      p.drop(1, 'red');
+      assert.ok(p.clips(1).length < whole - 1, what);
+      const low = p.clips(0), rest = [p.clips(2), p.clips(3)];
+      assert.match(await p.click(button), /Switched cameras: \d shots/, what);
+      if (button === 'cameras') { assert.deepStrictEqual([p.clips(0), p.clips(2), p.clips(3)], [low, ...rest], what); }
+      const { shots, jumps } = screen(p);
+      assert.ok(shots.length > 3, what);
+      shots.forEach((s, i) => { if (i) { assert.ok(s[0] !== shots[i - 1][0] && s[1] === shots[i - 1][2], what); } });
+      jumps.forEach((j) => assert.ok(shots.some((s) => s[1] === j), what));
+      const red = p.clips(1).filter((c) => c[0] === 'red');
+      red.forEach((c, i) => { if (i) { assert.strictEqual(c[1], red[i - 1][2], what + ': a hole'); } });
+      assert.strictEqual(red[red.length - 1][2], p.clips(0).filter((c) => c[0] === 'ora').pop()[2], what);
+      inTime(p);
+      assert.deepStrictEqual(p.labels.filter((l) => l !== 2), []);
+    }
+  }
+});
+
+test('a picture over the video now and then is not taken for a second camera', async () => {
+  const p = panel(), before = () => p.clips(1).filter((c) => c[0] === 'red');
+  await p.click('cameras');
+  p.drop(1, 'red');
+  p.seq.videoTracks[1].clips[0].remove();
+  const left = before();
+  if (left.length === 1) { await p.click('cameras'); assert.deepStrictEqual(before(), left); }
+});
+
+test('the top says which version it is, and when a newer one waits for a restart', () => {
+  assert.ok(!isNaN(new Date(VERSION.updated)));
+  assert.match(panel().version(), new RegExp('^Version ' + VERSION.number + ', updated 10 minutes ago \\(\\d+ \\w+,? (at )?\\d\\d:\\d\\d\\)$'));
+  assert.match(panel({ version: VERSION.number - 1 }).version(), new RegExp('Version ' + VERSION.number + ' is installed: restart Premiere to use it\\.$'));
+});
+
+test('holes that cuts left are closed, and the big space before the next video is not', async () => {
+  for (const button of ['pauses', 'both']) {
+    for (const [from, to] of [[103.1, 103.9], [103.4, 103.6], [109, 110.2], [107, 107.4], [104.5, 108.9]]) {   // as wide as a pause, inside one, and through the words
+      const p = panel({ grade: 2 });
+      p.lift(from, to);
+      assert.match(await p.click(button), /^Cut \d/);
+      for (const t of [0, 1, 2]) {
+        const clips = p.clips(t).filter((c) => /^(ora|red)$/.test(c[0]));
+        clips.forEach((c, i) => { if (i) { assert.strictEqual(c[1], clips[i - 1][2], button + ' ' + from + ': a hole on track ' + t); } });
+        assert.strictEqual(p.clips(t).find((c) => /2$/.test(c[0]))[1], frames(130));
+      }
+      inTime(p);
+    }
+  }
+});
+
+test('taking back a job that went wrong never takes back what the user did meanwhile', () => {
+  const p = premiere(), run = (...args) => vm.runInContext('VE.run(' + args.map((a) => JSON.stringify(a)).join() + ')', p.ctx);
+  assert.match(run('talkBegin', false, true), /^ok/);
+  assert.match(run('talkCut', [[frames(103.2), frames(103.8)]]), /^ok/);
+  p.lift(108, 109);   // the user's own edit, before the panel gets round to its undo
+  const now = [0, 1, 2, 3].map(p.clips);
+  assert.match(run('talkUndo'), /^error\|You have changed the video since\. Use the copy/);
+  assert.deepStrictEqual([0, 1, 2, 3].map(p.clips), now);
+});
+
+test('undo switches the cameras back too', async () => {
   const p = panel();
   await p.click('cameras');
   assert.ok(p.off(1).some(Boolean));
   assert.strictEqual(await p.click('untalk'), 'Back to how it was');
   assert.ok(!p.off(1).some(Boolean) && p.clips(1).length === 2);
-  await p.click('cameras');
-  p.drop(1, 'red');   // as an earlier version of the panel left it
-  assert.match(await p.click('cameras'), /use the copy called "\(before cuts\)"/);
 });
 
 /* The phrases of the video are in the order 1, 3, 2, (nothing from the script), 3 again. Line 4 is only in the unused part of the footage; line 5 nowhere. */
@@ -485,7 +610,8 @@ test('when something goes wrong everything is put back', async () => {
   }
   const p = panel({ history: 3 });
   await p.click('pauses');
-  assert.match(await p.click('untalk'), /could not undo all of it\. Use the copy called "all in one \(before cuts\)"/);
+  assert.match(await p.click('untalk'), /^Back to how it was\. Premiere could not undo that many steps, so this is the safety copy\. You can delete "all in one \(half undone\)"$/);
+  assert.deepStrictEqual([p.seq.name, p.state.sequences[1].name, p.opened()], ['all in one (half undone)', 'all in one', p.state.sequences[1].sequenceID]);
 });
 
 test('sound with no pauses, or nobody in it, is left alone', () => {

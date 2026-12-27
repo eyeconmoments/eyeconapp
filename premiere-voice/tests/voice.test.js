@@ -351,8 +351,9 @@ function panel(answers) {
     setTimeout(done, 1, 'ok|' + ({ position: '5', describe: 'timeline ' + timeline, readLook: '{"clips":[[],[]],"sounds":[{}]}', pasteLook: 'Pasted on 2 clips' }[name] || ''));
   };
   const window = { VoiceCommands: commands, VoicePlanner: planner, VoiceTalk: require('../panel/js/talk.js'), __adobe_cep__: { evalScript }, addEventListener() {}, location: { pathname: '/C:/panel/index.html' } };
+  window.VoiceVersion = { number: 1, updated: '2026-01-01T00:00:00Z' };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../panel/js/main.js'), 'utf8'), {
-    window, require: nodeRequire, setTimeout, clearTimeout, process, localStorage: { getItem: () => null, setItem() {} },
+    window, require: nodeRequire, setTimeout, clearTimeout, setInterval() {}, process, localStorage: { getItem: () => null, setItem() {} },
     document: { getElementById: element, createElement: () => element(Math.random()), hasFocus: () => false }
   });
   elements.mic.on.click();

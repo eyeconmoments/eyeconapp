@@ -48,6 +48,8 @@
       calls: function (s) { return [{ look: 'save', name: lookName(s), replace: s.replace === true, range: range(s) }]; } },
     paste_look: { needs: {}, help: 'put the saved look called `text` on the selected clips, or on the clip under the playhead, or on the clips that start from `from` until just before `to`. Use the exact name from the list of saved looks. A look saved from several clips goes on in the same order, and its sound is placed underneath',
       calls: function (s) { return [{ look: 'paste', name: lookName(s), range: range(s) }]; } },
+    cut_and_switch: { needs: { value: [1, 3] }, help: 'edit a talking video: cut the silent pauses out and change camera at every sentence and cut. The usual choice when they want both, or just want it cut. `value` as for cut_pauses. Must be the only step',
+      calls: function (s) { return [{ talk: 'both', grade: Math.round(s.value) }]; } },
     cut_pauses: { needs: { value: [1, 3] }, help: 'cut the silent pauses out of a talking video. `value` is how tight: 1 right up to the words, 2 a short breath left (normal), 3 a longer one. Must be the only step',
       calls: function (s) { return [{ talk: 'pauses', grade: Math.round(s.value) }]; } },
     switch_cameras: { needs: {}, help: 'in a talking video with two cameras on two tracks, change camera at every new sentence. Must be the only step',
@@ -205,7 +207,7 @@
 
   /* Checks every step before anything runs. Returns [{name, calls}]. */
   function toCalls(steps) {
-    if (steps.length > 1 && steps.some(function (s) { return s && /^(cut_pauses|switch_cameras|check_script)$/.test(s['do']); })) {
+    if (steps.length > 1 && steps.some(function (s) { return s && /^(cut_and_switch|cut_pauses|switch_cameras|check_script)$/.test(s['do']); })) {
       throw new Error('Ask me for the pauses, the cameras or the script on their own, one at a time.');
     }
     if (steps.length > MAX_STEPS) { throw new Error('That is too many edits at once. Try a smaller part.'); }

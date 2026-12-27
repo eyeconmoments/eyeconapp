@@ -93,7 +93,11 @@
     var sorted = levels.filter(function (v) { return v > -85; }).sort(function (a, b) { return a - b; });
     var room = sorted[Math.floor(sorted.length * 0.05)], voice = sorted[Math.floor(sorted.length * 0.9)];
     if (!sorted.length || voice < -60) { throw new Error('I can\'t hear anybody talking there. Check that the sound isn\'t muted.'); }
-    if (voice - room < 12) { throw new Error('I can\'t tell the pauses from the talking there: it is too noisy, or there are no pauses.'); }
+    if (voice - room < 12) {
+      var none = new Error('I can\'t tell the pauses from the talking there: it is too noisy, or there are no pauses.');
+      none.noPauses = true;
+      throw none;
+    }
     var limit = Math.min(voice - 15, Math.max(voice - 35, room + 0.25 * (voice - room)));
     var speech = [], start = -1;
     for (var i = 0; i <= levels.length; i++) {
