@@ -40,6 +40,8 @@ function premiere(opts = {}) {
     { video: true, clips: [['ora', 100, 120, 7], ['ora2', 130, 140, 0]] }, { video: true, clips: [['red', 100, 120, 3], ['red2', 130, 140, 0]] },
     { video: false, clips: [['ora', 100, 120, 7], ['ora2', 130, 140, 0]] }, { video: false, clips: [['music', 95, 125, 0], ['song', 125, 145, 0]] }
   ].map((t) => ({ ...t, clips: t.clips.map(([node, from, to, inn]) => (opts.close && /2$/.test(node) ? [node, from - 9, to - 9, inn] : [node, from, to, inn])).map(([node, from, to, inn]) => ({ node, start: frames(from), end: frames(to), inn: frames(inn) })) }));
+  // A shot on this track that stops two frames into the words at 104 s.
+  if (opts.sliver !== undefined) { const c = data[opts.sliver].clips[0]; data[opts.sliver].clips[0] = { ...c, end: frames(104) + 2 * FRAME }; }
   const history = [], muted = {};
   const state = { head: 0, from: opts.marked === false ? -400000 : frames(100) / SECOND, to: frames(120) / SECOND, exported: [], sequences: null };
   const save = () => { history.push(JSON.stringify(data)); };
@@ -201,6 +203,36 @@ for (const linked of [false, true]) {
     near(p.state.to, 120, 0.05, 'the Out point');
   });
 }
+
+/* Cameras first, then pauses: no frame or two of either camera may be left where the two meet. */
+for (const grade of [1, 2, 3]) {
+  test('no slivers of the other camera are left, grade ' + grade, async () => {
+    const p = panel({ grade });
+    assert.match(await p.click('cameras'), /^Switched cameras: [3-9] shots/);
+    assert.match(await p.click('pauses'), /^Cut \d pauses/);
+    const first = (t) => p.clips(t).filter((c) => /^(ora|red)$/.test(c[0]));
+    const low = first(0), high = first(1), end = low[low.length - 1][2];
+    low.forEach((c, i) => { if (i) { assert.strictEqual(c[1], low[i - 1][2]); } });
+    assert.deepStrictEqual(low, first(2));
+    let at = low[0][1];
+    high.concat([[, end, end]]).forEach((c) => {
+      assert.ok(c[1] === at || c[1] - at > 6 * FRAME, 'a flash of the first camera: ' + (c[1] - at) / FRAME);
+      assert.ok(c[1] === c[2] || c[2] - c[1] > 6 * FRAME, 'a sliver of the second camera: ' + (c[2] - c[1]) / FRAME);
+      at = c[2];
+    });
+    const words = [[0.5, 3], [4, 6.5], [6.9, 9], [10.2, 13], [13.1, 14], [15, 19.5]];
+    words.forEach(([a, b]) => assert.ok(low.some((c) => { const s = (c[3] - frames(7)) / SECOND; return s <= a && s + (c[2] - c[1]) / SECOND >= b - 0.02; }), 'a word was clipped'));
+  });
+}
+
+test('a shot that ends just inside the words loses its last frames, one with nothing under it does not', async () => {
+  for (const under of [true, false]) {
+    const p = panel({ grade: 1, sliver: under ? 1 : 0 });
+    await p.click('pauses');
+    const tiny = p.clips(under ? 1 : 0).filter((c) => c[0] === (under ? 'red' : 'ora') && c[2] - c[1] <= 6 * FRAME);
+    assert.strictEqual(tiny.length, under ? 0 : 1);
+  }
+});
 
 test('a higher grade leaves more', async () => {
   const lengths = [];
