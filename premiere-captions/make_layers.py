@@ -12,7 +12,7 @@ from xml.sax.saxutils import escape
 W, H = 1080, 1920
 HEAD_TOP, HERE = 700, Path(__file__).resolve().parent
 RATE, FPS = '24000/1001', 24000 / 1001
-LAYERS = [('bg', '1 background'), ('clip', '1b video shot'), ('back', '2 shapes behind'), ('spk', '3 speaker'), ('front', '4 pictures'), ('text', '5 captions')]
+LAYERS = [('bg', '1 background'), ('clip', '1b video shot'), ('back', '2 shapes behind'), ('spk', '3 speaker'), ('front', '4 pictures'), ('text', '5 captions'), ('fx', '6 flashes and wipes')]
 
 
 def norm(w):
@@ -259,6 +259,8 @@ def main():
     design = json.loads(args.beats.read_text(encoding='utf-8'))
     frames = int(seconds * FPS)
     heard = find_words(json.loads((args.work / 'words.json').read_text(encoding='utf-8')))
+    for b in design['beats']:
+        b['layers'] += [k for k, wanted in (('back', b.get('ghost')), ('fx', b.get('fx') or b.get('move'))) if wanted and k not in b['layers']]
     beats, guessed = time_beats(design['beats'], heard, seconds)
     for b in beats:
         b['speaker'] = 'spk' in b['layers']
