@@ -5025,6 +5025,36 @@ function EyeconMoments() {
     setArchivedJobsData(apply);
   };
 
+  // Every gallery email opened or ticked as sent: [{ kind: 'photos' | 'video' | 'gallery', at }].
+  // 'gallery' is one sent before the photos and video emails were recorded separately, on a job with both.
+  const getGallerySends = (job) => {
+    const saved = (job.wageEntries || []).find(e => e.type === 'delivery_link')?.sends;
+    const kind = job.hasPhotos === job.hasVideo ? 'gallery' : job.hasPhotos ? 'photos' : 'video';
+    return saved || (job.gallerySentAt ? [{ kind, at: job.gallerySentAt.toISOString() }] : []);
+  };
+  const lastGallerySend = (job, kind) => getGallerySends(job).filter(e => e.kind === kind).map(e => e.at).sort().pop() || null;
+  const sentWhen = (at) => new Date(at).toLocaleString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+
+  // The latest one also starts the customer's 30 days to ask for a memory stick
+  const saveGallerySends = async (job, change) => {
+    try {
+      const entry = (await readWageEntries(job.id)).find(e => e.type === 'delivery_link');
+      const sends = change(entry?.sends || getGallerySends(job));
+      await saveDeliveryEntry(job.id, { url: entry?.url || getDeliveryLink(job).link, sends });
+      const latest = sends.map(e => e.at).sort().pop() || null;
+      const { error } = await db.from('jobs').update({ gallery_sent_at: latest }).eq('id', job.id);
+      if (error) throw new Error(error.message);
+      const apply = prev => prev.map(j => j.id === job.id ? { ...j, gallerySentAt: latest ? new Date(latest) : null } : j);
+      setEditingJobs(apply);
+      setArchivedJobsData(apply);
+    } catch (e) { alert('Could not save whether the gallery email was sent: ' + e.message); }
+  };
+  const markGallerySent = (job, kind) => saveGallerySends(job, sends => [...sends, { kind, at: new Date().toISOString() }]);
+  const undoGallerySent = (job, kind) => saveGallerySends(job, sends => {
+    const last = sends.filter(e => e.kind === kind).map(e => e.at).sort().pop();
+    return sends.filter(e => !(e.kind === kind && e.at === last));
+  });
+
   const createDeliveryLinkOnce = async (job) => {
     if (creatingLinkRef.current.has(job.id)) return null;
     creatingLinkRef.current.add(job.id);
@@ -17291,7 +17321,36 @@ The Eyecon Moments Team
                       const saveDlv = (link, sent) => { localStorage.setItem(dlvKey, JSON.stringify({ link, sent })); refreshLocal(); };
                       return (
                         <div className={`mb-3 p-3 rounded-lg ${darkMode ? 'bg-gray-700' : 'bg-gray-50'} border ${darkMode ? 'border-gray-600' : 'border-gray-200'}`}>
-                          <p className={`text-xs font-semibold mb-2 ${darkMode ? 'text-gray-300' : 'text-gray-600'}`}>📤 Gallery / Delivery {dlv?.sent ? <span className="text-green-500 font-normal ml-1">✅ Sent</span> : null}{job.gallerySentAt ? <span className={`font-normal ml-1 ${darkMode ? 'text-gray-400' : 'text-gray-400'}`}>· emailed {job.gallerySentAt.toLocaleDateString('en-GB',{day:'numeric',month:'short'})}</span> : null}</p>
+                          <p className={`text-xs font-semibold mb-2 ${darkMode ? 'text-gray-300' : 'text-gray-600'}`}>📤 Gallery / Delivery</p>
+
+                          {/* Has it been sent, and when */}
+                          <div className="space-y-1.5 mb-3">
+                            {[
+                              ['photos', 'Photos email', job.hasPhotos || !job.hasVideo],
+                              ['video', 'Video email', job.hasVideo || !job.hasPhotos],
+                              ['gallery', 'Gallery email (photos or video)', false],
+                            ].map(([kind, label, expected]) => {
+                              const at = lastGallerySend(job, kind);
+                              // Ticked on this device before these ticks were shared, so there is no date
+                              const undated = kind === 'gallery' && !at && dlv.sent;
+                              if (!expected && !at && !undated) return null;
+                              const sent = at || undated;
+                              return (
+                                <div key={kind} className={`flex items-center gap-2 px-3 py-2 rounded-lg border text-sm ${sent
+                                  ? (darkMode ? 'bg-green-900/30 border-green-700' : 'bg-green-50 border-green-300')
+                                  : (darkMode ? 'bg-gray-800 border-gray-600' : 'bg-white border-gray-300')}`}>
+                                  <span aria-hidden="true">{sent ? '✅' : '⬜'}</span>
+                                  <div className="flex-1 min-w-0">
+                                    <p className={`font-semibold ${sent ? (darkMode ? 'text-green-400' : 'text-green-700') : (darkMode ? 'text-gray-200' : 'text-gray-700')}`}>{label}: {sent ? 'sent' : 'not sent yet'}</p>
+                                    {sent && <p className={`text-xs ${darkMode ? 'text-gray-300' : 'text-gray-600'}`}>{at ? `Last sent ${sentWhen(at)}` : 'Date not recorded'}</p>}
+                                  </div>
+                                  <button aria-label={`${sent ? 'Undo' : 'Mark as sent'}: ${label}`}
+                                    onClick={() => (undated ? saveDlv(dlv.link, false) : at ? undoGallerySent(job, kind) : markGallerySent(job, kind))}
+                                    className={`text-xs underline px-1 py-2 whitespace-nowrap ${darkMode ? 'text-gray-300' : 'text-gray-600'}`}>{sent ? 'undo' : 'Mark as sent'}</button>
+                                </div>
+                              );
+                            })}
+                          </div>
 
                           {/* What the customer gets */}
                           <div className="p-3 rounded-lg mb-3" style={{border:'1px solid rgba(193,167,106,0.5)',background:'rgba(193,167,106,0.08)'}}>
@@ -17319,7 +17378,6 @@ The Eyecon Moments Team
                                     catch { alert('Could not copy. Press and hold the link to copy it.'); }
                                   }} className="flex-1 py-1.5 rounded text-xs font-semibold text-white" style={{background:'var(--gold-dark)'}}>Copy link and code</button>
                                   <a href={gal.url} target="_blank" rel="noopener noreferrer" className="flex-1 py-1.5 rounded text-xs font-semibold bg-green-600 text-white text-center">View as customer</a>
-                                  {!dlv?.sent && <button onClick={() => saveDlv(dlv.link, true)} className="flex-1 py-1.5 rounded text-xs font-semibold bg-purple-500 text-white hover:bg-purple-600">Mark Sent</button>}
                                 </div>
                               </div>
                             ) : (dlv.link && !isDriveFolderLink(dlv.link)) ? (
@@ -17850,7 +17908,7 @@ The Eyecon Moments Team
         })()}
 
         {galleryEmailModal && (() => {
-          const gemJob = editingJobs.find(j => j.id === galleryEmailModal.jobId);
+          const gemJob = getAllJobs().find(j => j.id === galleryEmailModal.jobId);
           const { kind, link, code, loading, error } = galleryEmailModal;
           const isVideo = kind === 'video';
           const AMENDMENTS_URL = 'https://docs.google.com/forms/d/e/1FAIpQLScRohZan4TEjemmFqGvjSYYjkIkTlHTi4m0Gn0nNnFFdmqcvw/viewform?pli=1';
@@ -17885,6 +17943,9 @@ The Eyecon Moments Team
                         style={kind === k ? {background:'var(--gold-dark)'} : undefined}>{label}</button>
                     ))}
                   </div>
+                  {gemJob && lastGallerySend(gemJob, kind) && (
+                    <p className={`text-sm font-semibold ${darkMode ? 'text-green-400' : 'text-green-700'}`}>✅ You last sent this email on {sentWhen(lastGallerySend(gemJob, kind))}</p>
+                  )}
                   <div>
                     <label className={`block text-xs font-semibold mb-1 ${darkMode ? 'text-gray-300' : 'text-gray-600'}`}>Client email</label>
                     <input type="email" value={galleryEmailModal.email}
@@ -17915,9 +17976,7 @@ The Eyecon Moments Team
                       const body = encodeURIComponent(emailBody);
                       openMail(`mailto:${encodeURIComponent(galleryEmailModal.email)}?subject=${subject}&body=${body}`);
                       logActivity('Gallery email sent', gemJob?.jobName || '', `${isVideo ? 'Video' : 'Photos'} · ${galleryEmailModal.email || 'address chosen in Gmail'}`);
-                      const _gSentAt = new Date().toISOString();
-                      db.from('jobs').update({ gallery_sent_at: _gSentAt }).eq('id', galleryEmailModal.jobId).then(() => {}); // only runs once .then is called
-                      setEditingJobs(prev => prev.map(j => j.id === galleryEmailModal.jobId ? { ...j, gallerySentAt: new Date(_gSentAt) } : j));
+                      if (gemJob) markGallerySent(gemJob, kind);
                       setGalleryEmailModal(null);
                     }}
                     className={`flex-1 py-2.5 rounded-lg text-sm font-semibold text-white transition-opacity ${!link ? 'opacity-40 cursor-not-allowed' : ''}`}
