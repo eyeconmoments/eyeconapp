@@ -10,8 +10,9 @@
 // date as DDMM. Five wrong codes lock that gallery for 15 minutes (kept in the
 // existing qc_login_attempts table under "gallery:<job id>").
 //
-// Env: SUPABASE_SERVICE_ROLE_KEY, GOOGLE_SERVICE_ACCOUNT_JSON (both already set).
-// Optional: ANTHROPIC_API_KEY (reads the couple's names out of the job name; rules are used without it),
+// Env: SUPABASE_SERVICE_ROLE_KEY.
+// Optional: GOOGLE_SERVICE_ACCOUNT_JSON (reads Drive through its API; without it, folders shared as
+// "Anyone with the link" are read from their public page), ANTHROPIC_API_KEY (reads the couple's names out of the job name; rules are used without it),
 // GALLERY_BASE_URL (e.g. https://gallery.eyeconmoments.co.uk), GALLERY_LINK_SECRET.
 const { createHmac, createSign, timingSafeEqual } = require('crypto');
 
@@ -170,7 +171,34 @@ async function drive(path, params) {
   return data;
 }
 
+const unescapeHtml = s => s.replace(/&(?:#(\d+)|#x([0-9a-f]+)|(amp|lt|gt|quot|apos|nbsp));/gi, (_, dec, hex, name) => (
+  name ? { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' }[name.toLowerCase()] : String.fromCodePoint(dec ? Number(dec) : parseInt(hex, 16))));
+
+// Without a service account: read the page Google serves to anyone holding a shared folder's
+// link. It has names, types and thumbnails, but no file sizes or picture dimensions.
+async function listSharedFolder(id) {
+  const res = await fetch(`https://drive.google.com/embeddedfolderview?id=${encodeURIComponent(id)}`, { redirect: 'manual' });
+  const html = res.status === 200 ? await res.text() : '';
+  if (!html.includes('class="flip-entries"')) {
+    const e = new Error(`Drive folder page: ${res.status}`);
+    e.status = res.status === 429 || res.status >= 500 ? 502 : 403; // private folders redirect to Google's sign-in
+    throw e;
+  }
+  const files = html.split('<div class="flip-entry" id="entry-').slice(1).map(part => {
+    const pick = re => unescapeHtml((re.exec(part) || [])[1] || '');
+    return {
+      id: pick(/^([\w-]+)"/),
+      target: pick(/<a href="[^"]*?\/(?:d|folders)\/([\w-]+)/),
+      name: pick(/class="flip-entry-title">([^<]*)</),
+      mimeType: /<a href="[^"]*\/folders\//.test(part) ? FOLDER : pick(/\/type\/([^"]+)"/) || 'application/octet-stream',
+      thumbnailLink: pick(/class="flip-entry-thumb"><img src="([^"]+)"/),
+    };
+  }).filter(f => f.id && f.target === f.id); // a shortcut links to some other file
+  return files.sort((a, b) => a.name.localeCompare(b.name, 'en', { numeric: true }));
+}
+
 async function listFolder(id) {
+  if (!process.env.GOOGLE_SERVICE_ACCOUNT_JSON) return listSharedFolder(id);
   const files = [];
   let pageToken = '';
   do {
@@ -272,13 +300,14 @@ async function staffLink(event, body) {
   let total;
   try {
     ({ total } = await readGallery(root));
-    if (!total) await drive(`files/${root}`, { fields: 'id' }); // empty, or not readable at all?
+    // The API gives an empty list for a folder it can't read, so check which it is
+    if (!total && process.env.GOOGLE_SERVICE_ACCOUNT_JSON) await drive(`files/${root}`, { fields: 'id' });
   } catch (e) {
     console.error('client-gallery link:', e.message);
     if (e.status === 404 || e.status === 403) {
       return reply(400, { error: 'The gallery can\'t open this Drive folder. Check that it is shared as "Anyone with the link".' });
     }
-    return reply(502, { error: e.message });
+    return reply(502, { error: 'Google Drive did not answer. Please try again in a minute.' });
   }
   const base = (process.env.GALLERY_BASE_URL || 'https://eyeconapp.netlify.app').replace(/\/+$/, '');
   // Worked out once; the app saves it on the job, where staff can correct it

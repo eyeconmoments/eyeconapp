@@ -44,14 +44,14 @@ const Icon = ({ d, fill }) => (
 const DOWN = 'M12 4v11m0 0 4.5-4.5M12 15l-4.5-4.5M5 19.5h14';
 
 // Google's image links can expire or be refused when many load at once: fall back, then retry.
-function Picture({ file, px, className = '', ...rest }) {
+function Picture({ file, px, className = '', onSize, ...rest }) {
   const [tries, setTries] = useState(0);
   const [ready, setReady] = useState(false);
   const timer = useRef();
   useEffect(() => () => clearTimeout(timer.current), []);
   const src = tries === 0 ? imageUrl(file, px) : `${backupImage(file, px)}${tries > 1 ? `&retry=${tries}` : ''}`;
   return <img {...rest} src={src} decoding="async" referrerPolicy="no-referrer" className={`${className} ${ready ? 'in' : ''}`}
-    onLoad={() => setReady(true)}
+    onLoad={e => { setReady(true); onSize?.(e.currentTarget.naturalWidth / e.currentTarget.naturalHeight); }}
     onError={() => { if (tries < 4) timer.current = setTimeout(() => setTries(t => t + 1), tries * 2500 + Math.random() * 800); }} />;
 }
 
@@ -219,6 +219,18 @@ function useDownloadAll() {
   return { run, start, cancel: () => { stop.current = true; } };
 }
 
+function Shot({ file: f, onView }) {
+  const [ratio, setRatio] = useState(f.w && f.h ? f.w / f.h : 0); // not always known until the photo loads
+  return (
+    <div className="shot" style={{ '--r': Math.min(2.4, Math.max(.5, ratio || 1.5)).toFixed(3) }}>
+      <button className="view" onClick={() => onView(f)} aria-label={`View ${plainName(f.name)}`}>
+        <Picture file={f} px={700} alt="" loading="lazy" onSize={r => { if (!ratio) setRatio(r); }} />
+      </button>
+      <a className="icon save" href={downloadUrl(f)} download aria-label={`Download ${plainName(f.name)}`}><Icon d={DOWN} /></a>
+    </div>
+  );
+}
+
 function Section({ section, id, all, onView }) {
   const films = section.files.filter(f => f.kind === 'video');
   const photos = section.files.filter(f => f.kind === 'photo');
@@ -247,10 +259,7 @@ function Section({ section, id, all, onView }) {
           </div>
         </article>))}</div>}
       {photos.length > 0 && <div className="grid">{photos.map(f => (
-        <div className="shot" key={f.id} style={{ '--r': Math.min(2.4, Math.max(.5, f.w && f.h ? f.w / f.h : 1.5)).toFixed(3) }}>
-          <button className="view" onClick={() => onView(f)} aria-label={`View ${plainName(f.name)}`}><Picture file={f} px={700} alt="" loading="lazy" /></button>
-          <a className="icon save" href={downloadUrl(f)} download aria-label={`Download ${plainName(f.name)}`}><Icon d={DOWN} /></a>
-        </div>))}</div>}
+        <Shot key={f.id} file={f} onView={onView} />))}</div>}
       {others.length > 0 && <ul className="others">{others.map(f => (
         <li key={f.id}><span>{f.name} <small>{size(f.size)}</small></span><a className="icon" href={downloadUrl(f)} download aria-label={`Download ${f.name}`}><Icon d={DOWN} /></a></li>))}</ul>}
     </section>

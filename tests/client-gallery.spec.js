@@ -8,13 +8,14 @@ const ROOT = 'rootFolder12345';
 const FOLDER = 'application/vnd.google-apps.folder';
 
 let world;
-function load({ job, ai } = {}) {
+function load({ job, ai, folderPage } = {}) {
   process.env.SUPABASE_SERVICE_ROLE_KEY = 'service-key';
   process.env.ANTHROPIC_API_KEY = ai ? 'key' : '';
   delete process.env.GALLERY_LINK_SECRET;
   delete process.env.GALLERY_BASE_URL;
   const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048, privateKeyEncoding: { type: 'pkcs8', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' } });
   process.env.GOOGLE_SERVICE_ACCOUNT_JSON = JSON.stringify({ client_email: 'a@b.c', private_key: privateKey });
+  if (folderPage) delete process.env.GOOGLE_SERVICE_ACCOUNT_JSON;
   world = {
     tries: [], asked: 0,
     jobs: { 7: { id: 7, job_name: 'Saf & Farhan Mehndi & Wedding Day', shoot_date: '2026-01-29', wage_entries: [{ type: 'delivery_link', url: `https://drive.google.com/drive/folders/${ROOT}` }], ...job } },
@@ -33,6 +34,7 @@ function load({ job, ai } = {}) {
     }
     if (url.hostname === 'oauth2.googleapis.com') return json({ access_token: 't' });
     if (url.hostname === 'api.anthropic.com') { world.asked++; return json({ stop_reason: 'end_turn', content: [{ type: 'thinking', thinking: '' }, { type: 'text', text: JSON.stringify({ names: ai }) }] }); }
+    if (url.hostname === 'drive.google.com') return folderPage(url.searchParams.get('id'));
     const q = url.searchParams.get('q') || '';
     if (q.includes(ROOT)) return json({ files: [
       { id: 'sub', name: 'Nikaah', mimeType: FOLDER },
@@ -100,4 +102,22 @@ test('AI names are used and saved once, unless it makes a name up', async () => 
   call = load({ ai: 'Saf & Farhan', job: { wage_entries: [{ type: 'delivery_link', url: `https://drive.google.com/drive/folders/${ROOT}`, galleryNames: 'Safiya & Farhan' }] } });
   expect(await call({ action: 'link', job_id: 7 }, 'staff')).toMatchObject({ names: 'Safiya & Farhan', saveNames: false });
   expect(world.asked).toBe(0);
+});
+
+test('works without a Google service account, from the shared folder page', async () => {
+  const item = (id, name, type, path = `file/d/${id}/view`) => `<div class="flip-entry" id="entry-${id}" tabindex="0" role="link"><div class="flip-entry-info"><a href="https://drive.google.com/${path}" target="_blank"><div class="flip-entry-visual"><div class="flip-entry-visual-card"><div class="flip-entry-thumb"><img src="https://lh3.googleusercontent.com/drive-storage/${id}=s190" alt=""></div></div></div><div class="flip-entry-list-icon"><img src="https://drive-thirdparty.googleusercontent.com/16/type/${type}" alt=""></div><div class="flip-entry-title">${name}</div></a></div></div>`;
+  const pages = {
+    [ROOT]: item('sub', 'Photos', FOLDER, 'drive/folders/sub') + item('v', 'Film.mp4', 'video/mp4') + item('short', 'Other job', 'image/jpeg', 'file/d/elsewhere/view'),
+    sub: item('p10', 'A &amp; F-10.jpg', 'image/jpeg') + item('p2', 'A &amp; F-2.jpg', 'image/jpeg'),
+  };
+  let call = load({ folderPage: id => new Response(`<div class="flip-entries">${pages[id]}</div>`) });
+  const link = await call({ action: 'link', job_id: 7 }, 'staff');
+  expect(link).toMatchObject({ status: 200, files: 3 });
+  const open = await call({ action: 'open', token: link.url.split('/gallery/')[1], code: '2901' });
+  expect(open.sections.map(s => [s.title, s.files.map(f => [f.kind, f.name])])).toEqual([
+    ['', [['video', 'Film.mp4']]], ['Photos', [['photo', 'A & F-2.jpg'], ['photo', 'A & F-10.jpg']]]]);
+  expect(open.sections[1].files[0].thumb).toBe('https://lh3.googleusercontent.com/drive-storage/p2');
+
+  call = load({ folderPage: () => new Response('', { status: 302, headers: { location: 'https://accounts.google.com/' } }) });
+  expect((await call({ action: 'link', job_id: 7 }, 'staff')).error).toContain('Anyone with the link');
 });
