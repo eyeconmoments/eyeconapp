@@ -10854,6 +10854,7 @@ Notes: ${j.notes || 'none'}`;
 
           {renderRtso()}
 
+
           {/* B-layout: 2×2 alert bento grid */}
           {(() => {
             const today = new Date(); today.setHours(0,0,0,0);

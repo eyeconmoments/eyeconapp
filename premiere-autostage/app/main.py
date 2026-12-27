@@ -124,6 +124,11 @@ def main() -> int:
     import tkinter as tk
     from .gui import App
     root = tk.Tk()
+    try:
+        import sv_ttk
+        sv_ttk.set_theme("dark")
+    except Exception:
+        pass
     App(root, dpi)
     root.mainloop()
     return 0
