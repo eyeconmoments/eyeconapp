@@ -7,7 +7,7 @@ import './gallery.css';
 const TOKEN = (/^\/gallery\/([\w-]+)\/?$/.exec(window.location.pathname) || [])[1]
   || new URLSearchParams(window.location.search).get('t') || '';
 const SAVED_CODE = `eyecon_gallery_${TOKEN.slice(-12)}`;
-const REVIEW = 'https://g.page/r/CStaxvrfL1GAEBM/review'; // Google reviews, as linked from the website's aftercare page
+const REVIEW = 'https://g.page/r/CRBGMTIudDIvEBM/review'; // opens the review box on Eyecon Moments' Google page
 const SITE = 'https://eyeconmoments.co.uk';
 const FROM_GALLERY = '?utm_source=client-gallery';
 const IS_IOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);

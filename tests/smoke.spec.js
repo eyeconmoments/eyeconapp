@@ -424,7 +424,7 @@ test('customer gallery needs the code, then shows photos full screen', async ({ 
   await expect(page.getByRole('heading', { name: 'Zain & Aaliyah' })).toBeVisible();
   await expect(page.getByText('keep your own backup')).toBeVisible();
   await expect(page.getByRole('link', { name: 'Terms and conditions' })).toHaveAttribute('href', 'https://eyeconmoments.co.uk/terms');
-  await expect(page.getByRole('link', { name: 'Leave a review' })).toHaveAttribute('href', /g\.page\/r\/.*\/review$/);
+  await expect(page.getByRole('link', { name: 'Leave a review' })).toHaveAttribute('href', 'https://g.page/r/CRBGMTIudDIvEBM/review');
   await expect(page.getByText('20 days left')).toBeVisible();
   await page.getByRole('button', { name: 'Request your memory stick' }).click();
   await page.getByLabel(/postal address/).fill('Zain Ali\n1 Test Road\nBlackburn BB1 1AA');
