@@ -15,7 +15,8 @@
   var GROUPS = [
     { title: 'Talking videos', tiktok: true, commands: [
       { say: ['cut the pauses', 'remove the pauses', 'remove the gaps'], talk: 'pauses' },
-      { say: ['switch cameras', 'switch the cameras'], talk: 'cameras' }
+      { say: ['switch cameras', 'switch the cameras'], talk: 'cameras' },
+      { say: ['check the script', 'check against the script'], talk: 'check' }
     ] },
     { title: 'Framing', commands: [
       { say: ['split here move up', 'split and move up', 'cut here move up'], jsx: 'splitMoveUp', args: ['$amount'], at: true },

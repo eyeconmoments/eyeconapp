@@ -556,20 +556,79 @@ VE.moveTo = function (seq, clip, target) {
     if (Math.abs(VE.ticks(clip.start) - target) > VE.frame(seq) / 2) { throw new Error('Premiere did not move a clip where it should go.'); }
 };
 
+/* The clip that starts at a time, or null. */
+VE.startingAt = function (seq, track, at) {
+    for (var i = 0; i < track.clips.numItems; i++) {
+        if (Math.abs(VE.ticks(track.clips[i].start) - at) <= VE.frame(seq) / 2) { return track.clips[i]; }
+    }
+    return null;
+};
+
+VE.moveFrom = function (seq, track, from, to) {
+    var clip = VE.startingAt(seq, track, from);
+    if (clip) { VE.moveTo(seq, clip, to); }   // or it already came along with the clip it is linked to
+};
+
+/* Whether something that isn't about to move itself (those are after far) is there. */
+VE.overlaps = function (track, from, to, far) {
+    for (var i = 0; i < track.clips.numItems; i++) {
+        var start = VE.ticks(track.clips[i].start), stop = VE.ticks(track.clips[i].end);
+        if (start < to - 1000000 && stop > from + 1000000 && start < far && start !== from) { return true; }
+    }
+    return false;
+};
+
+VE.blockAt = function (blocks, pieces) {
+    for (var b = 0; b < blocks.length; b++) {
+        for (var i = 0; i < pieces.length; i++) { if (pieces[i][0] === blocks[b][0]) { return b; } }
+    }
+    throw new Error('I lost track of where the video starts.');
+};
+
+/* Where everything on the timeline before the end of the videos is, to notice if something moves by itself. */
+VE.starts = function (seq) {
+    var out = [], lists = [seq.videoTracks, seq.audioTracks], end = VE.talkJob.end;
+    for (var l = 0; l < 2; l++) {
+        for (var t = 0; t < lists[l].numTracks; t++) {
+            for (var i = 0; i < lists[l][t].clips.numItems; i++) { if (VE.ticks(lists[l][t].clips[i].start) < end) { out.push(t + ':' + lists[l][t].clips[i].start.ticks); } }
+        }
+    }
+    return out.join();
+};
+
+/* What the panel would make of text from readEffects: ExtendScript has no JSON. The text is all ours. */
+VE.panel = function (text) { return eval('(' + text + ')'); };
+
+/* Puts part of some footage on a track, in another label colour. */
+VE.place = function (item, track, from, length, at) {
+    var oldIn = VE.attempt(function () { return item.getInPoint(); }, null), oldOut = VE.attempt(function () { return item.getOutPoint(); }, null);
+    var label = VE.attempt(function () { return item.getColorLabel(); }, null);
+    try {
+        // A clip on the timeline keeps the colour its footage had when it was put there.
+        if (label !== null) { VE.attempt(function () { item.setColorLabel(label === 7 ? 15 : 7); }, null); }
+        item.setInPoint(String(from), 4);
+        item.setOutPoint(String(from + length), 4);
+        track.overwriteClip(item, at / 254016000000);
+    } finally {
+        if (oldIn && oldOut) { VE.attempt(function () { item.setInPoint(oldIn.ticks, 4); item.setOutPoint(oldOut.ticks, 4); }, null); }
+        if (label !== null) { VE.attempt(function () { item.setColorLabel(label); }, null); }
+    }
+};
+
 VE.commands = {
     /* What the panel needs to know before it cuts. Times in ticks. */
     talkPart: function (whole) {
-        var seq = VE.seq(), part = VE.part(seq, whole), found = VE.stretch(seq, part.from, part.to), cuts = [], blocks = [], all = VE.blocks(seq);
+        var seq = VE.seq(), part = VE.part(seq, whole), found = VE.stretch(seq, part.from, part.to), cuts = [], blocks = [], videos = [], all = VE.blocks(seq);
         for (var i = 0; i < found.clips.length; i++) {
             var c = found.clips[i], start = VE.ticks(c.clip.start);
             if (!c.video && found.talk[c.index] && start > part.from) { cuts.push(start); }
         }
         for (var b = 0; b < all.length; b++) {
             var from = Math.max(all[b][0], part.from), to = Math.min(all[b][1], part.to);
-            if (to > from) { blocks.push('[' + from + ',' + to + ']'); }
+            if (to > from) { blocks.push('[' + from + ',' + to + ']'); videos.push('[' + all[b] + ']'); }
         }
         return '{"from":' + part.from + ',"to":' + part.to + ',"frame":' + VE.frame(seq) + ',"cuts":[' + cuts.join(',') + '],"blocks":[' + blocks.join(',') +
-            '],"premiere":' + VE.quote(VE.attempt(function () { return String(app.path); }, '')) + '}';
+            '],"videos":[' + videos.join(',') + '],"end":' + Number(seq.end) + ',"premiere":' + VE.quote(VE.attempt(function () { return String(app.path); }, '')) + '}';
     },
 
     /* Saves the sound of the talking, without the music, as a wav. */
@@ -602,7 +661,7 @@ VE.commands = {
         copy.name = name;
         if (VE.seq().sequenceID !== seq.sequenceID) { app.project.openSequence(seq.sequenceID); }
         VE.commands.deselect();
-        VE.talkJob = { id: seq.sequenceID, copy: name, part: part, whole: whole, blocks: VE.blocks(seq), from: VE.undoIndex(), shape: VE.shape(seq), fades: VE.countFades(seq) };
+        VE.talkJob = { id: seq.sequenceID, copy: name, part: part, whole: whole, blocks: VE.blocks(seq), end: Number(seq.end), from: VE.undoIndex(), shape: VE.shape(seq), fades: VE.countFades(seq) };
         return name;
     },
 
@@ -707,6 +766,159 @@ VE.commands = {
         if (!shots) { throw new Error('Put your second camera on the track above the first, all the way along, then try again.'); }
         VE.movePlayhead(seq, job.part.from);
         return String(shots);
+    },
+
+    /* Which footage the talking comes from, and where it is used, in ticks. */
+    talkFiles: function (whole) {
+        var seq = VE.seq(), part = VE.part(seq, whole), found = VE.stretch(seq, part.from, part.to), out = [];
+        for (var i = 0; i < found.clips.length; i++) {
+            var c = found.clips[i];
+            if (c.video || !found.talk[c.index]) { continue; }
+            var path = VE.attempt(function () { return String(c.clip.projectItem.getMediaPath()); }, '');
+            if (!path || VE.attempt(function () { return c.clip.getSpeed(); }, 1) !== 1) { continue; }
+            out.push('{"path":' + VE.quote(path) + ',"start":' + VE.ticks(c.clip.start) + ',"end":' + VE.ticks(c.clip.end) + ',"in":' + VE.ticks(c.clip.inPoint) + '}');
+        }
+        return '[' + out.join(',') + ']';
+    },
+
+    /*
+     * Gets a piece of the footage back, on every camera, and leaves it after the end of everything for talkArrange to
+     * move into place. want: {path, from, to} in the footage. at: where to leave it. like: a time on the timeline
+     * whose cameras, framing and effects to copy. The new clips get another label colour. Returns their length.
+     */
+    talkFetch: function (want, at, like) {
+        var seq = VE.talkSequence(), job = VE.talkJob, clips = VE.stretch(seq, like, like + VE.frame(seq)).clips, length = want.to - want.from, own = null, i;
+        for (i = 0; i < clips.length; i++) {
+            var path = VE.attempt(function () { return String(clips[i].clip.projectItem.getMediaPath()); }, '');
+            if (!clips[i].video && clips[i].together && path === want.path) { own = clips[i].clip; }
+        }
+        if (!own) { throw new Error('There is nothing to copy the look from.'); }
+        job.fetched = true;
+        // How far this piece is, in the footage, from the clip whose look it gets. The cameras run in step.
+        var by = want.from - (VE.ticks(own.inPoint) + like - VE.ticks(own.start)), before = VE.starts(seq);
+        for (i = 0; i < clips.length; i++) {
+            if (!clips[i].together) { continue; }
+            var c = clips[i], item = c.clip.projectItem, from = VE.ticks(c.clip.inPoint) + like - VE.ticks(c.clip.start) + by;
+            if (from < 0) { throw new Error('The other camera was not running yet.'); }
+            var track = (c.video ? seq.videoTracks : seq.audioTracks)[c.index];
+            // The picture may already have brought this sound along.
+            if (!VE.startingAt(seq, track, at)) { VE.place(item, track, from, length, at); }
+        }
+        // Keep one clip on each track they came from, and nothing else.
+        var wanted = {};
+        for (i = 0; i < clips.length; i++) { if (clips[i].together) { wanted[(clips[i].video ? 'V' : 'A') + clips[i].index] = clips[i]; } }
+        var lists = [seq.videoTracks, seq.audioTracks];
+        for (var l = 0; l < 2; l++) {
+            for (var t = 0; t < lists[l].numTracks; t++) {
+                var key = (l ? 'A' : 'V') + t;
+                for (var n = lists[l][t].clips.numItems - 1; n >= 0; n--) {
+                    var made = lists[l][t].clips[n];
+                    if (VE.ticks(made.start) < at) { break; }
+                    var old = wanted[key];
+                    if (!old || VE.nodeId(made) !== VE.nodeId(old.clip)) { made.remove(false, false); continue; }
+                    var first = VE.ticks(old.clip.inPoint) + like - VE.ticks(old.clip.start) + by;
+                    if (Math.abs(VE.ticks(made.start) - at) > VE.frame(seq) / 2 || Math.abs(VE.ticks(made.end) - at - length) > VE.frame(seq) ||
+                        Math.abs(VE.ticks(made.inPoint) - first) > VE.frame(seq)) { throw new Error('Premiere put the wrong piece there.'); }
+                    VE.writeEffects(made, VE.panel(VE.readEffects(old.clip, seq)), l ? null : t, function () { /* it is only the look */ });
+                    if (old.clip.disabled) { made.disabled = true; }
+                    wanted[key] = null;
+                }
+            }
+        }
+        for (var k in wanted) { if (wanted[k]) { throw new Error('Premiere did not give me every camera.'); } }
+        if (VE.starts(seq) !== before) { throw new Error('Something else on the timeline moved.'); }
+        return String(length);
+    },
+
+    /* Takes away what a talkFetch that failed left behind. */
+    talkForget: function (at) {
+        var seq = VE.talkSequence(), lists = [seq.videoTracks, seq.audioTracks];
+        for (var l = 0; l < 2; l++) {
+            for (var t = 0; t < lists[l].numTracks; t++) {
+                for (var n = lists[l][t].clips.numItems - 1; n >= 0; n--) {
+                    if (VE.ticks(lists[l][t].clips[n].start) >= at) { VE.attempt(function () { lists[l][t].clips[n].remove(false, false); }, null); }
+                }
+            }
+        }
+        return '';
+    },
+
+    /*
+     * Puts one video in another order. pieces: [from, to] where each is now, in the order wanted; together they are all
+     * of the video, and anything fetched. Later videos move along if it gets longer than the space it has.
+     */
+    talkArrange: function (pieces) {
+        var seq = VE.talkSequence(), block = VE.talkJob.blocks[VE.blockAt(VE.talkJob.blocks, pieces)], i, l, t, n;
+        var half = VE.frame(seq) / 2, total = 0, lists = [seq.videoTracks, seq.audioTracks], far = 0;
+        for (i = 0; i < pieces.length; i++) { pieces[i] = { from: pieces[i][0], to: pieces[i][1], at: block[0] + total }; total += pieces[i].to - pieces[i].from; }
+        // Cut where they come apart.
+        var edges = [];
+        for (i = 0; i < pieces.length; i++) { if (pieces[i].from > block[0] && pieces[i].from < block[1]) { edges.push(pieces[i].from); } }
+        for (i = 0; i < edges.length; i++) {
+            VE.movePlayhead(seq, edges[i]);
+            var here = VE.stretch(seq, block[0], block[1]).clips;
+            for (n = 0; n < here.length; n++) {
+                if (here[n].together && VE.ticks(here[n].clip.start) < edges[i] && edges[i] < VE.ticks(here[n].clip.end)) { VE.cutTrack(seq, here[n].video, here[n].index, edges[i]); }
+            }
+        }
+        // What moves: everything in a piece, and later videos if there is no room.
+        var next = null, all = [], end = 0;
+        for (i = 0; i < VE.talkJob.blocks.length; i++) { if (VE.talkJob.blocks[i][0] > block[0] && next === null) { next = VE.talkJob.blocks[i][0]; } }
+        var push = next === null ? 0 : Math.max(0, block[0] + total - next);
+        for (l = 0; l < 2; l++) {
+            for (t = 0; t < lists[l].numTracks; t++) {
+                for (n = 0; n < lists[l][t].clips.numItems; n++) {
+                    var clip = lists[l][t].clips[n], start = VE.ticks(clip.start), stop = VE.ticks(clip.end), target = null;
+                    end = Math.max(end, stop);
+                    for (i = 0; i < pieces.length; i++) {
+                        if (start >= pieces[i].from - half && stop <= pieces[i].to + half) { target = pieces[i].at + start - pieces[i].from; }
+                    }
+                    if (target === null && push && next !== null && start >= next - half) { target = start + push; }
+                    if (target !== null && Math.abs(target - start) > half) { all.push({ list: l, track: t, start: start, target: target, length: stop - start }); }
+                }
+            }
+        }
+        far = end + 254016000000;
+        for (i = 0; i < all.length; i++) {
+            if (VE.attempt(function () { return lists[all[i].list][all[i].track].isLocked(); }, false)) { throw new Error('Unlock ' + (all[i].list ? 'A' : 'V') + (all[i].track + 1) + ' first, or it would lose sync.'); }
+        }
+        // Out of the way first, last one first, then each to its place.
+        all.sort(function (a, b) { return b.start - a.start; });
+        for (i = 0; i < all.length; i++) { VE.moveFrom(seq, lists[all[i].list][all[i].track], all[i].start, all[i].start + far); }
+        all.sort(function (a, b) { return a.target - b.target; });
+        for (i = 0; i < all.length; i++) {
+            if (VE.overlaps(lists[all[i].list][all[i].track], all[i].target, all[i].target + all[i].length, far)) { throw new Error('There is something in the way on ' + (all[i].list ? 'A' : 'V') + (all[i].track + 1) + '.'); }
+            VE.moveFrom(seq, lists[all[i].list][all[i].track], all[i].start + far, all[i].target);
+        }
+        for (i = 0; i < all.length; i++) {
+            if (!VE.startingAt(seq, lists[all[i].list][all[i].track], all[i].target)) { throw new Error('Premiere did not move a clip where it should go.'); }
+        }
+        if (!VE.talkJob.whole) { seq.setOutPoint((VE.talkJob.part.to + block[0] + total - block[1]) / 254016000000); }
+        VE.movePlayhead(seq, block[0]);
+        return '';
+    },
+
+    /* Coloured markers over the timeline: {at, length, name, note, colour}. Replaces the ones from an earlier check. */
+    talkMarkers: function (list) {
+        var seq = VE.seq(), old = seq.markers.getFirstMarker(), gone = [];
+        while (old) {
+            if (/^Script: /.test(String(old.name))) { gone.push(old); }
+            old = seq.markers.getNextMarker(old);
+        }
+        for (var g = 0; g < gone.length; g++) { seq.markers.deleteMarker(gone[g]); }
+        for (var i = 0; i < list.length; i++) {
+            var m = seq.markers.createMarker(list[i].at / 254016000000);
+            m.name = 'Script: ' + list[i].name;
+            m.comments = list[i].note;
+            if (list[i].length) { VE.attempt(function () { m.end = (list[i].at + list[i].length) / 254016000000; }, null); }
+            VE.attempt(function () { m.setColorByIndex(list[i].colour); }, null);
+        }
+        return '';
+    },
+
+    goToSeconds: function (at) {
+        VE.movePlayhead(VE.seq(), at * 254016000000);
+        return '';
     },
 
     /* Everything since talkBegin can now be undone together. Returns what to add to the message. */

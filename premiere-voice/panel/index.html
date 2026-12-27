@@ -22,8 +22,11 @@
     </label>
     <button id="pauses" class="tool" type="button">Cut the pauses</button>
     <button id="cameras" class="tool" type="button">Switch camera every sentence</button>
+    <textarea id="script" rows="5" placeholder="Paste your script here" aria-label="Your script"></textarea>
+    <button id="check" class="tool" type="button">Check against the script</button>
     <button id="untalk" class="tool" type="button">Undo the last one</button>
-    <p class="hint">Cut the pauses first, then switch cameras. For cameras, put one on the track above the other. Google works out the sentences from the sound. A copy of your sequence is kept each time.</p>
+    <ul id="findings"></ul>
+    <p class="hint">The script check puts lines in script order, gets missing ones back from your footage if they were said there, and marks what it did in colour. Best order: script, pauses, cameras. For cameras, put one on the track above the other. Google works out the sentences from the sound. A copy of your sequence is kept each time.</p>
   </div>
 
   <button id="say" type="button">Say a whole sentence</button>

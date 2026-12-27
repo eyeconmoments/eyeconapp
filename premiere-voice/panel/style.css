@@ -14,7 +14,10 @@ li { padding: 2px 0; break-inside: avoid; }
 #say, .tool { width: 100%; padding: 8px; border: 1px solid #555; border-radius: 6px; background: #2e2e2e; color: #eee; font: inherit; cursor: pointer; }
 .tool { margin-bottom: 6px; }
 .tool:disabled { opacity: 0.5; cursor: default; }
+#script { width: 100%; box-sizing: border-box; margin: 4px 0 6px; background: #161616; color: #eee; border: 1px solid #555; border-radius: 4px; padding: 6px; font: inherit; resize: vertical; }
+#findings { columns: 1; margin-bottom: 8px; }
+#findings button { width: 100%; text-align: left; padding: 5px 8px; border: 0; border-left: 4px solid; border-radius: 0; background: #2e2e2e; color: #eee; font: inherit; cursor: pointer; }
 select { background: #161616; color: #eee; border: 1px solid #555; border-radius: 4px; padding: 3px 6px; font: inherit; max-width: 65%; }
-#say:focus-visible, .tool:focus-visible, select:focus-visible { outline: 2px solid #9bb8ff; outline-offset: 2px; }
+#say:focus-visible, .tool:focus-visible, #script:focus-visible, #findings button:focus-visible, select:focus-visible { outline: 2px solid #9bb8ff; outline-offset: 2px; }
 #key { width: 150px; background: #161616; color: #eee; border: 1px solid #555; border-radius: 4px; padding: 3px 6px; font: inherit; }
 .hint { margin: 4px 0 10px; color: #999; font-size: 12px; }
