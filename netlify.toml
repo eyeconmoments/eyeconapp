@@ -27,6 +27,13 @@
   [headers.values]
     Cache-Control = "public, max-age=31536000, immutable"
 
+# Customer galleries live on the main website (see vite.gallery.config.js), never on this app
+[[redirects]]
+  from = "/gallery/*"
+  to = "https://eyeconmoments.co.uk/gallery/:splat"
+  status = 302
+  force = true
+
 [[redirects]]
   from = "/client/*"
   to = "/index.html"

@@ -15,6 +15,7 @@ export default defineConfig({
   plugins: [react()],
   build: {
     rollupOptions: {
+      input: 'index.html',
       output: {
         manualChunks: {
           'react-vendor': ['react', 'react-dom', 'react-dom/client'],

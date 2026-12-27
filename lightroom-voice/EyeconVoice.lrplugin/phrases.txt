@@ -1,0 +1,138 @@
+activate temperature
+activate tint
+activate exposure
+activate contrast
+activate highlights
+activate shadows
+activate whites
+activate blacks
+activate texture
+activate clarity
+activate dehaze
+activate vibrance
+activate saturation
+activate sharpening
+up|down|plus|minus|drop*10
+next|previous*10
+one
+one star
+one stars
+two
+two star
+two stars
+three
+three star
+three stars
+four
+four star
+four stars
+five
+five star
+five stars
+zero stars
+no stars
+same again
+temperature and exposure
+exposure and temperature
+temperature exposure
+batch edit
+copy to selected
+undo that
+reset that
+stop listening
+temperature
+tint
+exposure
+contrast
+highlights
+shadows
+whites
+blacks
+texture
+clarity
+dehaze
+vibrance
+saturation
+sharpening
+select all
+select none
+select next one
+select next two
+select next three
+select next four
+select next five
+select next six
+select next seven
+select next eight
+select next nine
+select next ten
+select next fifteen
+select next twenty
+select next thirty
+select next fifty
+select first two
+select first three
+select first four
+select first five
+select first six
+select first seven
+select first eight
+select first nine
+select first ten
+select first fifteen
+select first twenty
+select first thirty
+select first fifty
+select previous one
+select previous two
+select previous three
+select previous four
+select previous five
+select previous six
+select previous seven
+select previous eight
+select previous nine
+select previous ten
+select previous fifteen
+select previous twenty
+select previous thirty
+select previous fifty
+pick
+reject
+remove flag
+red label
+yellow label
+green label
+blue label
+purple label
+no label
+zoom in
+zoom out
+grid view
+full picture
+compare
+before and after
+go to library
+go to develop
+open crop
+close crop
+auto tone
+auto white balance
+reset picture
+undo
+redo
+redo that
+quick edit
+auto
+straighten
+auto straighten
+cull these pictures
+cull these
+cull the pictures
+cull these photos
+cull these images
+cull the images
+cull the photos
+start culling
+stop culling
+stop editing
