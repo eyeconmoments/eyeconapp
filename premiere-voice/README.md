@@ -26,6 +26,10 @@ to Gemini along with nearby clip names, the frame on screen and the last few thi
 - "Undo that" takes back a whole voice edit at once.
 - Phrases marked `keys` in `panel/js/commands.js` press Premiere's default shortcuts, so they need the timeline
   clicked first and won't match a customised keyboard layout.
+- **TikTok videos:** choose TikTok at the top of the panel, then Whole video or In to Out.
+  - *Cut the pauses* takes the silences out of the talking on every camera and its sound together. Grade 1 cuts right up to the words, 2 leaves a short breath (about a fifth of a second), 3 a longer one (about a third). Music and other videos further along the timeline stay where they are.
+  - *Switch camera every sentence* needs the second camera on the track above the first. Google hears the phrases and says which begin a sentence; without it, the longer pauses decide.
+  - Each press keeps a copy of the sequence in your project, called "... (before cuts)", and *Undo the last one* puts it back.
 - If your video's own sound sets off commands, use headphones or tick "Only act when I say Premiere first".
 
 **Tests:** `node --test premiere-voice/tests/*.test.js`, plus `tests/recognition.ps1` on Windows, which speaks every phrase

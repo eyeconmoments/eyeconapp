@@ -15,7 +15,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Edit logic
-        run: node --test premiere-voice/tests/voice.test.js
+        run: node --test premiere-voice/tests/voice.test.js premiere-voice/tests/talk.test.js
       - name: Installer
         shell: powershell
         run: |
