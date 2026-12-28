@@ -11,6 +11,6 @@ Makes a reel-style edit from one talking clip: captions word by word, the speake
 
 Use `--stills` first: it makes one picture per screen to check.
 
-`layers.html` holds all the drawing. A picture in `beats.json` (`"pic"`) is one of the names in its `PIC` list. `"move"` is how a screen flies in (left, right, up, down, spin, twist, zoom), `"fx"` what covers the cut (flash, slats, bars, ring) and `"ghost"` the big text sliding behind. The font is Inter (licence in `fonts/`).
+`layers.html` holds all the drawing. A picture in `beats.json` (`"pic"`) is one of the names in its `PIC` list. `"move"` is how a screen flies in (left, right, up, down, spin, twist, zoom), `"fx"` what covers the cut (flash, slats, bars, ring) and `"ghost"` the big text sliding behind. `"bg": "real"` leaves the real shot showing with calm captions over it; the untouched shot always runs along the bottom track of the timeline. The font is Inter (licence in `fonts/`).
 
 Needs Python with numpy and onnxruntime, ffmpeg, Chrome, and `rvm_resnet50_fp32.onnx` from the RobustVideoMatting 1.0.0 release.

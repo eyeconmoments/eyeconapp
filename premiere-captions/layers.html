@@ -119,8 +119,9 @@ number:(t,s,L,K)=>{if(L==='back'){const p=out((t-s)/.5);at(540,1060,p*(1+(t-s)*.
 function caption(b,t){let y=b.y;const base=b.bg==='paper'?INK:WHITE;g.textBaseline='alphabetic';g.textAlign='left';
  for(const[sz,ws]of b.lines){y+=sz*.86;const sp=sz*.21;let w=0;const m=ws.map(q=>{g.font=`${q[2]?800:300} ${sz}px D`;g.letterSpacing=(-sz*.045)+'px';const v=g.measureText(q[0]).width;w+=v;return v});w+=sp*(ws.length-1);const fit=Math.min(1,960/w);let x=540-w*fit/2;
   ws.forEach((q,i)=>{const p=out((t-q[1])/.26);if(t>=q[1]){g.save();g.font=`${q[2]?800:300} ${sz}px D`;g.letterSpacing=(-sz*.045)+'px';g.globalAlpha=cl((t-q[1]+.03)/.12);const cx=x+m[i]*fit/2,u=1-p,k=(b.y+i)%3;g.translate(cx,y+(q[2]?0:lerp(38,0,p)));
-   if(q[2]){const c=-sz*.36;g.translate(0,c);if(k===0)g.scale(1+u*1.3,1+u*1.3);else if(k===1){g.rotate(-.5*u);g.scale(1+u*.8,1+u*.8)}else{g.transform(1,0,-.9*u,1,-420*u,0);g.scale(1,Math.max(.08,1-u*.8))}g.translate(0,-c)}
-   g.scale(fit,fit);if(p<.75)g.filter=`blur(${(1-p)*14}px)`;g.fillStyle=q[3]||base;if(b.clip){g.shadowColor='#000c';g.shadowBlur=40}else if(b.bg==='black'){g.shadowColor='#ffffff40';g.shadowBlur=26}g.fillText(q[0],-m[i]/2,0);g.restore()}x+=(m[i]+sp)*fit});y+=sz*.16+12}}
+   // over the real shot the words only rise and settle
+   if(b.bg==='real')g.scale(1+u*.1,1+u*.1);else if(q[2]){const c=-sz*.36;g.translate(0,c);if(k===0)g.scale(1+u*1.3,1+u*1.3);else if(k===1){g.rotate(-.5*u);g.scale(1+u*.8,1+u*.8)}else{g.transform(1,0,-.9*u,1,-420*u,0);g.scale(1,Math.max(.08,1-u*.8))}g.translate(0,-c)}
+   g.scale(fit,fit);if(p<.75&&b.bg!=='real')g.filter=`blur(${(1-p)*14}px)`;g.fillStyle=q[3]||base;if(b.clip||b.bg==='real'){g.shadowColor='#000c';g.shadowBlur=40}else if(b.bg==='black'){g.shadowColor='#ffffff40';g.shadowBlur=26}g.fillText(q[0],-m[i]/2,0);g.restore()}x+=(m[i]+sp)*fit});y+=sz*.16+12}}
 // which: 'all' or one of bg, back, spk, front, text  -> separate transparent layers
 // Rows of huge outlined text sliding behind everything
 function ghost(b,t){if(!b.ghost)return;const col=b.bg==='paper'?'#0b0b0d':'#ffffff';g.save();g.translate(540,1150);g.rotate(-.14);g.font='800 300px D';g.letterSpacing='-12px';g.textAlign='left';g.textBaseline='middle';g.lineWidth=4;g.strokeStyle=col;g.fillStyle=col;
@@ -131,7 +132,7 @@ const IN=.3,OUT=.13;
 function pose(b,next,t){const a=[0,0,0,1],e=t-b.s;let m,k;
  if(b.move&&e<IN){m=MOVES[b.move];k=1-back(e/IN)}else if(next&&next.move&&t>next.s-OUT){m=MOVES[next.move];const q=1-(next.s-t)/OUT;k=-q*q*.55}else return a;
  return[m[0]*k,m[1]*k,m[2]*k,Math.max(.05,k>=0?1+(m[3]-1)*k:1+Math.abs(m[3]-1)*-k*.8)]}
-const bump=(b,t)=>{let z=1;for(const[,ws]of b.lines)for(const w of ws)if(w[2]&&t>=w[1])z+=.075*Math.exp(-(t-w[1])*9);return z};
+const bump=(b,t)=>{let z=1;if(b.bg==='real')return z;for(const[,ws]of b.lines)for(const w of ws)if(w[2]&&t>=w[1])z+=.075*Math.exp(-(t-w[1])*9);return z};
 // Flashes and wipes over the cuts, on their own layer
 function effects(b,next,t){const one=(c,d)=>{if(!c.fx||d<-.14||d>.3)return;
   if(c.fx==='flash'){if(d<0)return;const k=1-d/.3,r=g.createRadialGradient(540,900,60,540,900,1300);r.addColorStop(0,`rgba(255,255,255,${.85*k*k})`);r.addColorStop(1,`rgba(255,255,255,${.35*k*k})`);g.fillStyle=r;g.fillRect(0,0,W,H);
@@ -145,9 +146,9 @@ const O=document.createElement('canvas');O.width=W;O.height=H;const o2=O.getCont
 function draw(t,layer){g0.setTransform(1,0,0,1,0,0);g0.clearRect(0,0,W,H);let i=B.length-1;while(i&&B[i].s>t+1e-6)i--;const b=B[i],next=B[i+1],on=k=>layer==='all'||layer===k;
  let sx=0,sy=0;for(const h of b.hits||[]){const d=t-h;if(d>=0&&d<.4){sx=Math.sin(d*90)*16*Math.exp(-d*11);sy=Math.cos(d*75)*20*Math.exp(-d*11)}}
  punch=0;for(const[,ws]of b.lines)for(const w of ws)if(w[2])punch+=out((t-w[1])/.16);
- g=g0;if(on('bg'))g.drawImage(BG[b.bg],0,0);
+ g=g0;if(b.bg==='real'){if(layer==='all'&&film)g.drawImage(film,0,0)}else if(on('bg'))g.drawImage(BG[b.bg],0,0);
  if(layer!=='bg'&&layer!=='fx'){g=o2;g.setTransform(1,0,0,1,0,0);g.clearRect(0,0,W,H);
-  if(on('clip')&&film)at(540,960,1.03+.14*(1-out((t-b.s)/.28))+(t-b.s)*.03+punch*.08,0,()=>g.drawImage(film,-540,-960));
+  if(on('clip')&&b.clip&&film)at(540,960,1.03+.14*(1-out((t-b.s)/.28))+(t-b.s)*.03+punch*.08,0,()=>g.drawImage(film,-540,-960));
   if(on('back'))ghost(b,t);for(const l of['back','spk','front'])if(on(l)&&b.pic)PIC[b.pic](t,b.s,l,b.keys);if(on('text'))caption(b,t);
   // the finished layer is moved as one piece, averaged over the shutter time so fast moves blur
   g=m2;g.setTransform(1,0,0,1,0,0);g.clearRect(0,0,W,H);const moving=(b.move&&t-b.s<IN)||(next&&next.move&&t>next.s-OUT),n=moving?14:1;if(n>1)g.globalCompositeOperation='lighter';
@@ -175,7 +176,7 @@ const ready=Promise.all([document.fonts.load('300 50px D'),document.fonts.load('
 (async()=>{try{await ready;const plan=await(await fetch('/plan.json')).json();B=plan.beats;FPS=plan.fps;N=plan.frames;SPK=plan.speaker;
  for(const job of plan.jobs){for(const f of job.at||Array.from({length:N},(_,i)=>i)){
   const t=f/FPS;let i=B.length-1;while(i&&B[i].s>t+1e-6)i--;shot=film=null;
-  if(B[i].clip&&(job.layer==='clip'||job.layer==='all'))film=await createImageBitmap(await(await fetch('/clip/'+f+'.png')).blob());
+  if(B[i].clip&&job.layer==='clip'||(B[i].clip||B[i].bg==='real')&&job.layer==='all')film=await createImageBitmap(await(await fetch('/clip/'+f+'.png')).blob());
   if(SPK&&(job.layer==='spk'||job.layer==='all')&&B[i].speaker){box=plan.boxes[f];shot=await createImageBitmap(await(await fetch('/speaker/'+f+'.png')).blob())}
   draw(t,job.layer);const r=await fetch(`/frame?job=${job.name}&f=${f}`,{method:'POST',body:g0.getImageData(0,0,W,H).data});if(!r.ok)throw Error(await r.text())}
   await fetch(`/done?job=${job.name}`,{method:'POST'})}
