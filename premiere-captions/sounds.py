@@ -78,7 +78,7 @@ def make(beats, seconds, voice, path):
             add(swoosh(rng, .4, 300, 2600), s - .18, .55)  # back to the real shot, softly
         if b.get('fx') == 'bars':
             add(buzz(rng), s - .04, .5)
-        if b.get('fx') == 'flash':
+        if b.get('fx') in ('flash', 'tint'):
             add(flicker(rng), s, .6)
         for line in b['lines']:
             for w in line[1]:
