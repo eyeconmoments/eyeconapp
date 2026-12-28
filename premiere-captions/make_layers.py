@@ -305,7 +305,7 @@ def main():
     frames = int(seconds * FPS)
     heard = find_words(json.loads((args.work / 'words.json').read_text(encoding='utf-8')))
     for b in design['beats']:
-        b['layers'] += [k for k, wanted in (('back', b.get('ghost')), ('fx', b.get('fx') or b.get('move'))) if wanted and k not in b['layers']]
+        b['layers'] += [k for k, wanted in (('back', b.get('ghost')), ('fx', b.get('fx') or b.get('move') or b.get('punch'))) if wanted and k not in b['layers']]
     beats, guessed = time_beats(design['beats'], heard, seconds)
     for b in beats:
         b['speaker'] = 'spk' in b['layers']
