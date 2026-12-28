@@ -266,6 +266,8 @@ def main():
     p.add_argument('--chrome', required=True)
     p.add_argument('--chrome-arg', action='append', default=[])
     p.add_argument('--stills', action='store_true', help='only make one picture per beat, to check before the full run')
+    p.add_argument('--sounds', type=Path, help='a folder of sound files to use instead of the made ones')
+    p.add_argument('--sounds-only', action='store_true', help='only make the sounds of a finished video again')
     args = p.parse_args()
 
     import wave
@@ -285,6 +287,14 @@ def main():
 
     out = args.work / 'layers'
     out.mkdir(exist_ok=True)
+    mix = ['-filter_complex', '[1:a][2:a]amix=2:duration=first:normalize=0,alimiter=limit=0.95[a]', '-map', '0:v', '-map', '[a]']
+    sound = ['-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart']
+    if args.sounds_only:
+        sounds.make(beats, seconds, args.work / 'voice.wav', out / 'sounds.wav', args.sounds, args.ffmpeg)
+        subprocess.run([args.ffmpeg, '-v', 'error', '-y', '-i', str(out / 'preview.mp4'), '-i', str(args.work / 'voice.wav'), '-i', str(out / 'sounds.wav')] + mix + ['-c:v', 'copy'] + sound + [str(out / 'preview-new.mp4')], check=True)
+        (out / 'preview-new.mp4').replace(out / 'preview.mp4')
+        print('Done:', out)
+        return
     cuts = {round(c * FPS) for c in design.get('cuts', [])}
     speaker = out / 'speaker'
     if (speaker / 'boxes.json').exists():
@@ -301,13 +311,13 @@ def main():
         plan['jobs'] = [{'name': 'stills', 'layer': 'all', 'at': [e - 2 for e in ends], 'encode': ['-vf', f'scale=360:-1,tile={len(ends)}x1', '-frames:v', '1', str(out / 'stills.png')]}]
         serve(args, plan, out)
         return
-    sounds.make(beats, seconds, args.work / 'voice.wav', out / 'sounds.wav')
+    sounds.make(beats, seconds, args.work / 'voice.wav', out / 'sounds.wav', args.sounds, args.ffmpeg)
     opaque = ['-c:v', 'prores_ks', '-profile:v', '3', '-pix_fmt', 'yuv422p10le']
     clear = ['-c:v', 'prores_ks', '-profile:v', '4444', '-pix_fmt', 'yuva444p10le', '-alpha_bits', '16']
     colour = ['-vf', 'scale=out_color_matrix=bt709:out_range=tv', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-colorspace', 'bt709']
     files = [(key, out / (title + '.mov')) for key, title in LAYERS if any(key in b['layers'] for b in beats)]
     plan['jobs'] = [{'name': key, 'layer': key, 'encode': colour + (opaque if key == 'bg' else clear) + [str(path)]} for key, path in files]
-    plan['jobs'].append({'name': 'preview', 'layer': 'all', 'encode': ['-i', str(args.work / 'voice.wav'), '-i', str(out / 'sounds.wav'), '-filter_complex', '[1:a][2:a]amix=2:duration=first:normalize=0,alimiter=limit=0.95[a]', '-map', '0:v', '-map', '[a]'] + colour + ['-c:v', 'libx264', '-crf', '18', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', str(out / 'preview.mp4')]})
+    plan['jobs'].append({'name': 'preview', 'layer': 'all', 'encode': ['-i', str(args.work / 'voice.wav'), '-i', str(out / 'sounds.wav')] + mix + colour + ['-c:v', 'libx264', '-crf', '18', '-pix_fmt', 'yuv420p'] + sound + [str(out / 'preview.mp4')]})
     serve(args, plan, out)
     (out / 'timeline.xml').write_text(timeline(design['name'], beats, frames, files, args.work / 'voice.wav', seconds, out / 'sounds.wav', args.work / 'speaker_a.mp4', cuts), encoding='utf-8')
     print('Done:', out)
