@@ -104,7 +104,7 @@ const ICON={},M3=document.createElement('canvas');M3.width=W;M3.height=H;const m
 async function loadIcons(){const names=[...new Set(B.flatMap(b=>b.icons||[]))];if(!names.length)return;const set=await(await fetch('/icons.json')).json();
  for(const n of names){if(!set.icons[n])throw Error('no icon called '+n);const im=new Image();im.src='data:image/svg+xml,'+encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="720" height="720" viewBox="0 0 ${set.size} ${set.size}">${set.icons[n]}</svg>`);await im.decode();ICON[n]=spr(860,900,()=>{shadow(46,30,.5);g.drawImage(im,-360,-360,720,720)})}}
 const icon=(n,z)=>{const k=ICON[n],q=z/720;g.drawImage(k,-430*q,-450*q,860*q,900*q)};
-const huge=(word,col,w)=>{g.textAlign='center';g.textBaseline='alphabetic';g.letterSpacing='0px';g.font='800 400px D';const m=g.measureText(word),z=Math.min(w/m.width,1.75);g.fillStyle=col;g.scale(z,z);g.fillText(word,0,m.actualBoundingBoxAscent/2)};
+const huge=(word,col,w,most=1.75)=>{g.textAlign='center';g.textBaseline='alphabetic';g.letterSpacing='0px';g.font='800 400px D';const m=g.measureText(word),z=Math.min(w/m.width,most);g.fillStyle=col;g.scale(z,z);g.fillText(word,0,m.actualBoundingBoxAscent/2)};
 const stampBox=word=>{g.font='800 150px D';g.letterSpacing='-4px';const w=g.measureText(word).width/2+50,z=Math.min(1.25,480/w);g.scale(z,z);g.fillStyle='#fffffff0';g.fillRect(-w,-110,w*2,220);stamp(word,LOOK.darkOnAccent?INK:RED)};
 // Pictures by name: (t, beat start, layer, start time of the nth key word in that beat)
 const PIC={
@@ -145,7 +145,8 @@ icons:(t,s,L,K,b)=>{if(L!=='front')return;const n=b.icons.length,spots=[[[540,12
 iconspk:(t,s,L,K,b)=>{if(L==='back')disc(t,s,b.bg==='red'?mix(RED,-.36):b.bg==='paper'?RED:mix(INK,.16));if(L==='spk')speaker(t,s);
   if(L==='front'){b.icons.forEach((name,i)=>{const a=(K[0]||s)-.05+i*.16,x=[[815],[235,850],[205,540,875]][b.icons.length-1][i];if(t>a)at(x,1540+Math.sin(t*2.4+i*2)*12,pop(t,a,.4),lerp(.8,[.1,-.1,.08][i],out((t-a)/.45)),()=>icon(name,b.icons.length>2?300:360))});
    if(b.stamp)slam(t,K.length?K[K.length-1]:s+.5,540,1420,-.12,()=>stampBox(b.stamp),3)}},
-big:(t,s,L,K,b)=>{if(L==='back'){const a=(K[0]||s)-.04;if(t>a)at(540,900,pop(t,a,.4)*(1+(t-s)*.025),0,()=>huge(b.big,b.bg==='red'?(LOOK.darkOnAccent?INK:WHITE):b.bg==='black'?BRIGHT:LOOK.accentOnPaper||RED,1040))}if(L==='spk'&&b.speaker)speaker(t,s)},
+// With the speaker the word lands across their chest: behind them it would be hidden by their head
+big:(t,s,L,K,b)=>{if(L===(b.speaker?'front':'back')){const a=(K[0]||s)-.04;if(t>a)at(540,b.speaker?1500:900,pop(t,a,.4)*(1+Math.min(.05,(t-s)*.025)),0,()=>{if(b.speaker)shadow(36,10,.6);huge(b.big,b.speaker?(b.bg==='black'?BRIGHT:WHITE):b.bg==='red'?(LOOK.darkOnAccent?INK:WHITE):b.bg==='black'?BRIGHT:LOOK.accentOnPaper||RED,b.speaker?960:1040,b.speaker?1.1:1.75)})}if(L==='spk'&&b.speaker)speaker(t,s)},
 behind:(t,s,L,K,b)=>{if(L==='back'&&box){const z=box[3]/H,top=(700-box[1])/z,a=(K[0]||s)-.04,p=out((t-a)/.4);if(t>a){g.save();g.globalAlpha=cl(p*1.5);at(540,top+75+lerp(120,0,p),lerp(1.25,1,p)*(1+(t-a)*.015),0,()=>{shadow(30,8,.5);huge(b.big,b.tone==='accent'?BRIGHT:WHITE,1050)});g.restore()}}
   if(L==='spk'&&film&&shot){const o=g;g=m3;g.globalCompositeOperation='copy';g.drawImage(film,0,0);g.globalCompositeOperation='destination-in';g.drawImage(shot,0,0);g=o;g.drawImage(M3,0,0)}},
 page:(t,s,L,K,b)=>{const p=out((t-s)/.45),y=b.big?1330:1190,u=Math.min(t-s,4);
