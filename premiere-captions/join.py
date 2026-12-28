@@ -5,6 +5,7 @@
 Each FOLDER is a video's work folder, holding layers/timeline.xml from make_layers.py. The videos follow in the order
 given, with --gap seconds between them and a marker with the name at each start. Every layer keeps its own track.
 FOLDER+FOLDER joins parts of one video without a gap (an opening, the video, an ending); the longest part gives the name.
+FOLDER@SECONDS leaves out what comes before that second, for an opening that already says it.
 Split screens drawn with --patch lie on top of their video, and --card goes after every video, each on tracks of their own.
 """
 import argparse
@@ -31,16 +32,18 @@ def read(path):
 
 
 def join(name, videos, gap, card=None, card_frames=60):
-    """The joined timeline as an XML tree, and a line about each video. A video is a list of folders."""
+    """The joined timeline as an XML tree, and a line about each video. A video is a list of (folder, first frame) pairs."""
     joined, tracks, report, start, n = None, {}, [], 0, 0
     for folders in videos:
         first, titles = start, []
-        for folder in folders:
+        for folder, skip in folders:
             tree = read(folder / 'layers' / 'timeline.xml')
             if joined is None:
                 joined = tree
             sequence = tree.getroot().find('sequence')
-            frames = int(sequence.find('duration').text)
+            frames = int(sequence.find('duration').text) - skip
+            if frames <= 0:
+                sys.exit(f'{folder} is shorter than the part to leave out')
             titles.append((frames, sequence.find('name').text))
             sequences = [sequence]
             if (folder / 'layers' / 'patch.xml').exists():
@@ -54,12 +57,23 @@ def join(name, videos, gap, card=None, card_frames=60):
                     kind = re.sub(r'^screen \d+ ', '', items[0].find('file/name').text)
                     if kind not in ORDER:
                         sys.exit(f'{folder} has a layer this does not know: {kind}')
+                    described = {}
                     for item in items:
+                        if len(item.find('file')):
+                            described[item.find('file').get('id')] = item.find('file')
+                        if int(item.find('end').text) <= skip:
+                            continue
+                        late = max(0, skip - int(item.find('start').text))
+                        item.find('start').text = str(int(item.find('start').text) + late)
+                        item.find('in').text = str(int(item.find('in').text) + late)
                         item.set('id', f'v{n}-{item.get("id")}')
                         file = item.find('file')
+                        if not len(file) and file.get('id') in described:
+                            item[list(item).index(file)] = file = described[file.get('id')]
+                        described.pop(file.get('id'), None)
                         file.set('id', f'v{n}-{file.get("id")}')
                         for edge in ('start', 'end'):
-                            item.find(edge).text = str(int(item.find(edge).text) + start)
+                            item.find(edge).text = str(int(item.find(edge).text) - skip + start)
                         tracks.setdefault(kind, ET.Element('track')).append(item)
             start += frames
         if card:
@@ -93,6 +107,12 @@ def join(name, videos, gap, card=None, card_frames=60):
     return joined, report
 
 
+def part(text):
+    """FOLDER or FOLDER@SECONDS as a folder and its first frame."""
+    found = re.fullmatch(r'(.+)@([\d.]+)', text)
+    return (Path(found[1]), round(float(found[2]) * 24000 / 1001)) if found else (Path(text), 0)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--name', required=True)
@@ -100,11 +120,11 @@ def main():
     p.add_argument('--card', type=Path, help='a short 1080x1920 clip to put after every video')
     p.add_argument('--card-frames', type=int, default=60, help='how many frames of it')
     p.add_argument('--out', type=Path, required=True)
-    p.add_argument('folders', nargs='+', help='FOLDER or FOLDER+FOLDER')
+    p.add_argument('folders', nargs='+', help='FOLDER, FOLDER@SECONDS or FOLDER+FOLDER')
     args = p.parse_args()
     if args.card and not args.card.exists():
         sys.exit(f'{args.card} is not there')
-    tree, report = join(args.name, [[Path(f) for f in v.split('+')] for v in args.folders], round(args.gap * 24), args.card, args.card_frames)
+    tree, report = join(args.name, [[part(f) for f in v.split('+')] for v in args.folders], round(args.gap * 24), args.card, args.card_frames)
     args.out.write_text('<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE xmeml>' + ET.tostring(tree.getroot(), encoding='unicode'), encoding='utf-8')
     for at, frames, title in report:
         print(f'{at / 24 // 60:.0f}:{at / 24 % 60:05.2f}  {frames} frames  {title}')
