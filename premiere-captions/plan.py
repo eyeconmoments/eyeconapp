@@ -9,7 +9,8 @@
 
 Words marked * are heavy and + heavy in the accent colour; / starts a new line. Scenes: real, behind big=WORD
 (a huge word behind the speaker in the real shot), icons A [B C], speaker [A B], big=WORD [speaker], page A [big= label=],
-clip FILE[@seconds], pic NAME (one of the drawn pictures). Extra words: red, paper, black, stamp=, move=, fx=, ghost=, start=.
+clip FILE[@seconds], pic NAME (one of the drawn pictures), split PHOTO [seam=1000 up=150] (the real shot moves up by "up"
+and the photo pops into the part below "seam"). Extra words: red, paper, black, stamp=, move=, fx=, ghost=, start=.
 An underscore in a value is a space. Colours, moves and wipes that are left out are chosen in turn.
 """
 import json
@@ -48,18 +49,20 @@ def screen(line, n, before, look):
     names = [p for p in plain if p not in ('red', 'paper', 'black', 'speaker')]
     if '=' in kind:
         kind = 'big'
-    real = kind in ('real', 'behind')
+    real = kind in ('real', 'behind', 'split')
     b = {'keys': [], 'lines': [], 'odd': n % 2}
     if colour is None:
         turn = ['red', 'paper', 'black']
         last = before['bg'] if before else 'real'
         colour = turn[n % 3] if turn[n % 3] != last else turn[(n + 1) % 3]
     b['bg'] = 'real' if real else 'paper' if kind == 'page' else 'black' if kind == 'clip' else colour
-    layers = {'real': [], 'behind': ['back', 'spk'], 'icons': ['front'], 'speaker': ['back', 'spk', 'front'], 'big': ['back', 'spk', 'front'] if 'speaker' in plain else ['back'], 'page': ['back', 'front'], 'clip': ['clip'], 'pic': ['back', 'spk', 'front']}[kind]
+    layers = {'real': [], 'behind': ['back', 'spk'], 'icons': ['front'], 'speaker': ['back', 'spk', 'front'], 'big': ['back', 'spk', 'front'] if 'speaker' in plain else ['back'], 'page': ['back', 'front'], 'clip': ['clip'], 'split': ['clip'], 'pic': ['back', 'spk', 'front']}[kind]
     b['layers'] = ([] if real else ['bg']) + layers + ['text']
     if kind == 'clip':
         file, _, start = names[0].partition('@')
         b['clip'] = {'file': file, 'from': float(start or 0)}
+    elif kind == 'split':
+        b['split'] = {'photo': names[0], 'seam': int(opts.get('seam', 1000)), 'up': int(opts.get('up', 150))}
     elif kind == 'pic':
         b['pic'] = names[0]
     elif kind != 'real':
@@ -83,10 +86,10 @@ def screen(line, n, before, look):
                 b['keys'].append(count)
             count += 1
         letters = len(part.replace('*', '').replace('+', '').strip())
-        size = (78 if low else 94) if not heavy else max(110, min(150 if real else 230, int(1750 / max(4, letters))))
+        size = (78 if low else 94) if not heavy else max(110, min(118 if kind == 'split' else 150 if real else 230, int(1750 / max(4, letters))))
         b['lines'].append([size, row])
     rows = sum(size for size, _ in b['lines'])
-    b['y'] = 1230 if real else 1500 - rows if kind == 'clip' else 230 if rows < 420 else 190
+    b['y'] = 1730 - rows if kind == 'split' else 1230 if real else 1500 - rows if kind == 'clip' else 230 if rows < 420 else 190
     b['name'] = ' '.join(w[0] for _, row in b['lines'] for w in row)[:28]
 
     if not real:
