@@ -58,7 +58,7 @@ def thud(rng, seconds=.45, pitch=95):
 
 # What each sound is for: words its file name may hold, and the seconds to keep before and after its loudest moment.
 WANTED = {
-    'swoosh': (('cinematic-whoosh', 'whoosh', 'swoosh', 'swish'), .45, .3),
+    'swoosh': (('whoosh-fast', 'transition', 'cinematic-whoosh', 'whoosh', 'swoosh', 'swish'), .45, .3),
     'big swoosh': (('rocket', 'whoosh', 'swoosh'), .5, .55),
     'glitch': (('glitch', 'flicker', 'electric'), .2, .3),
     'hit': (('hard-hit', 'hit', 'slam'), .05, .4),
