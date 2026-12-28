@@ -287,7 +287,7 @@ def main():
         serve(args, plan, out)
         return
     opaque = ['-c:v', 'prores_ks', '-profile:v', '3', '-pix_fmt', 'yuv422p10le']
-    clear = ['-c:v', 'prores_ks', '-profile:v', '4444', '-pix_fmt', 'yuva444p10le', '-alpha_bits', '8']
+    clear = ['-c:v', 'prores_ks', '-profile:v', '4444', '-pix_fmt', 'yuva444p10le', '-alpha_bits', '16']
     colour = ['-vf', 'scale=out_color_matrix=bt709:out_range=tv', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-colorspace', 'bt709']
     files = [(key, out / (title + '.mov')) for key, title in LAYERS if any(key in b['layers'] for b in beats)]
     plan['jobs'] = [{'name': key, 'layer': key, 'encode': colour + (opaque if key == 'bg' else clear) + [str(path)]} for key, path in files]
