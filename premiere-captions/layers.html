@@ -101,6 +101,15 @@ const speaker=(t,s)=>{const p=out((t-s)/.45);if(!SPK){at(540,lerp(1700,1420,p)-(
 const pop=(t,s,d=.38)=>back((t-s)/d);
 // The icon set, drawn once per icon with its shadow
 const ICON={},M3=document.createElement('canvas');M3.width=W;M3.height=H;const m3=M3.getContext('2d');
+const PHOTO={};
+async function loadPhotos(){for(const n of new Set(B.flatMap(b=>b.split?[b.split.photo]:[])))PHOTO[n]=await createImageBitmap(await(await fetch('/photo/'+encodeURIComponent(n))).blob())}
+// The real shot moves up and a photo pops into the part below the seam
+function split(b,t){const{photo,seam,up}=b.split,e=t-b.s,p=out((e-.04)/.42),y=lerp(H+20,seam,back((e-.04)/.42)),u=Math.max(0,t-b.s);
+ at(540,0,1+u*.012,0,()=>g.drawImage(film,-540,-up*p));
+ const k=PHOTO[photo],h=H-seam,z=Math.max(W/k.width,(h+100)/k.height)*(1.02+u*.035);
+ g.save();g.beginPath();g.rect(0,y,W,H-y+1);g.clip();g.translate(540,y);g.drawImage(k,-k.width*z/2,0,k.width*z,k.height*z);
+ const d=g.createLinearGradient(0,h*.4,0,h);d.addColorStop(0,'#0000');d.addColorStop(1,'#000b');g.fillStyle=d;g.fillRect(-540,0,W,h+100);g.restore();
+ shadow(40,0,.6);g.fillStyle=RED;g.fillRect(-60,y-8,W+120,16);g.shadowColor='transparent'}
 async function loadIcons(){const names=[...new Set(B.flatMap(b=>b.icons||[]))];if(!names.length)return;const set=await(await fetch('/icons.json')).json();
  for(const n of names){if(!set.icons[n])throw Error('no icon called '+n);const im=new Image();im.src='data:image/svg+xml,'+encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="720" height="720" viewBox="0 0 ${set.size} ${set.size}">${set.icons[n]}</svg>`);await im.decode();ICON[n]=spr(860,900,()=>{shadow(46,30,.5);g.drawImage(im,-360,-360,720,720)})}}
 const icon=(n,z)=>{const k=ICON[n],q=z/720;g.drawImage(k,-430*q,-450*q,860*q,900*q)};
@@ -172,7 +181,7 @@ function ghost(b,t){if(!b.ghost)return;const col=onDark(b);g.save();g.translate(
 // How the picture flies in after a cut and out before the next one: [x, y, turn, zoom] at full strength
 const MOVES={left:[-1100,0,-.12,1.12],right:[1100,0,.12,1.12],up:[0,-1500,.05,1.1],down:[0,1500,-.05,1.1],spin:[0,0,1.5,2.1],twist:[260,-160,-.8,1.7],zoom:[0,0,0,2.6],pull:[0,0,.1,.35]};
 const IN=.3,OUT=.13;
-function pose(b,next,t){const a=[0,0,0,1],e=t-b.s;let m,k;if(b.pic==='behind')return a;
+function pose(b,next,t){const a=[0,0,0,1],e=t-b.s;let m,k;if(b.pic==='behind'||b.split)return a;
  if(b.move&&e<IN){m=MOVES[b.move];k=1-back(e/IN)}else if(next&&next.move&&t>next.s-OUT){m=MOVES[next.move];const q=1-(next.s-t)/OUT;k=-q*q*.55}else return a;
  return[m[0]*k,m[1]*k,m[2]*k,Math.max(.05,k>=0?1+(m[3]-1)*k:1+Math.abs(m[3]-1)*-k*.8)]}
 const bump=(b,t)=>{let z=1;if(b.bg==='real')return z;for(const[,ws]of b.lines)for(const w of ws)if(w[2]&&t>=w[1])z+=.075*Math.exp(-(t-w[1])*9);return z};
@@ -193,6 +202,7 @@ function draw(t,layer){g0.setTransform(1,0,0,1,0,0);g0.clearRect(0,0,W,H);let i=
  g=g0;if(b.bg==='real'){if(layer==='all'&&film)g.drawImage(film,0,0)}else if(on('bg'))g.drawImage(BG[b.bg],0,0);
  if(layer!=='bg'&&layer!=='fx'){g=o2;g.setTransform(1,0,0,1,0,0);g.clearRect(0,0,W,H);
   if(on('clip')&&b.clip&&film)at(540,960,1.03+.14*(1-out((t-b.s)/.28))+(t-b.s)*.03+punch*.08,0,()=>g.drawImage(film,-540,-960));
+  if(on('clip')&&b.split&&film)split(b,t);
   if(on('back'))ghost(b,t);for(const l of['back','spk','front'])if(on(l)&&b.pic)PIC[b.pic](t,b.s,l,b.keys,b);if(on('text'))caption(b,t);
   // the finished layer is moved as one piece, averaged over the shutter time so fast moves blur
   g=m2;g.setTransform(1,0,0,1,0,0);g.clearRect(0,0,W,H);const moving=(b.move&&t-b.s<IN)||(next&&next.move&&t>next.s-OUT),n=moving?14:1;if(n>1)g.globalCompositeOperation='lighter';
@@ -217,10 +227,10 @@ const ready=Promise.all([document.fonts.load('300 50px D'),document.fonts.load('
   g.fillStyle=lin(-330,0,310,0,'#6d0713','#d8152b','#b20f22');g.beginPath();g.roundRect(-330,-420,640,820,[8,16,16,8]);g.fill();g.fillStyle='#0003';g.fillRect(-275,-420,10,820);g.strokeStyle='#f0d9a4';g.lineWidth=6;g.strokeRect(-235,-370,500,720);g.fillStyle='#f0d9a4';g.textAlign='center';g.font='800 104px D';g.letterSpacing='-4px';g.fillText('KNIFE',15,-150);g.fillText('LAW',15,-45);g.letterSpacing='0px';g.font='300 40px D';g.fillText('England & Wales',15,40);
   g.lineWidth=9;g.lineCap='round';g.strokeStyle='#f0d9a4';g.beginPath();g.moveTo(15,110);g.lineTo(15,290);g.moveTo(-65,290);g.lineTo(95,290);g.moveTo(-85,140);g.lineTo(115,140);g.stroke();for(const x of[-85,115]){g.lineWidth=5;g.beginPath();g.moveTo(x,140);g.lineTo(x-42,215);g.moveTo(x,140);g.lineTo(x+42,215);g.stroke();g.beginPath();g.arc(x,215,44,0,Math.PI);g.fill()}});});
 // Draws every frame of one layer and posts the raw pixels to make_layers.py, which feeds ffmpeg.
-(async()=>{try{await ready;const plan=await(await fetch('/plan.json')).json();B=plan.beats;FPS=plan.fps;N=plan.frames;SPK=plan.speaker;await loadIcons();
+(async()=>{try{await ready;const plan=await(await fetch('/plan.json')).json();B=plan.beats;FPS=plan.fps;N=plan.frames;SPK=plan.speaker;await loadIcons();await loadPhotos();
  for(const job of plan.jobs){for(const f of job.at||Array.from({length:N},(_,i)=>i)){
   const t=f/FPS;let i=B.length-1;while(i&&B[i].s>t+1e-6)i--;shot=film=null;
-  if(B[i].clip&&job.layer==='clip'||(B[i].clip||B[i].bg==='real')&&job.layer==='all'||B[i].pic==='behind'&&job.layer==='spk')film=await createImageBitmap(await(await fetch('/clip/'+f+'.png')).blob());
+  if((B[i].clip||B[i].split)&&job.layer==='clip'||(B[i].clip||B[i].bg==='real')&&job.layer==='all'||B[i].pic==='behind'&&job.layer==='spk')film=await createImageBitmap(await(await fetch('/clip/'+f+'.png')).blob());
   box=plan.boxes&&plan.boxes[f];if(SPK&&(job.layer==='spk'||job.layer==='all')&&B[i].speaker){shot=await createImageBitmap(await(await fetch('/speaker/'+f+'.png')).blob())}
   draw(t,job.layer);const r=await fetch(`/frame?job=${job.name}&f=${f}`,{method:'POST',body:g0.getImageData(0,0,W,H).data});if(!r.ok)throw Error(await r.text())}
   await fetch(`/done?job=${job.name}`,{method:'POST'})}

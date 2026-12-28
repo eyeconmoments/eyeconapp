@@ -130,14 +130,14 @@ def cut_out(args, frames, cuts, out):
     return boxes
 
 
-def video_shots(args, beats, frames, outdir):
+def video_shots(args, beats, frames, outdir, only=None):
     """Takes the frames of each beat's own video shot ("clip": {"file", "from"}), or of the real shot ("bg": "real")."""
     folder = outdir / 'clip'
     shutil.rmtree(folder, ignore_errors=True)
     folder.mkdir()
     for b, end in zip(beats, [b['frame'] for b in beats[1:]] + [frames]):
         real = b['bg'] == 'real'
-        if 'clip' not in b and not real:
+        if 'clip' not in b and not real or only and only not in b:
             continue
         count = end - b['frame']
         # the real shot is already in time with the voice; half a frame early lands on the right picture
@@ -169,6 +169,7 @@ def serve(args, plan, outdir):
             path = self.path.split('?')[0]
             picture = re.fullmatch(r'/(speaker|clip)/(\d+)\.png', path)
             font = re.fullmatch(r'/fonts/([\w-]+\.(?:otf|woff2))', path)
+            photo = re.fullmatch(r'/photo/([\w-]+\.(?:jpe?g|png))', path)
             if path == '/':
                 self.reply((HERE / 'layers.html').read_text(encoding='utf-8').replace('/*LOOK*/classic', '/*LOOK*/' + plan['look']).encode(), 'text/html; charset=utf-8')
             elif path == '/icons.json':
@@ -177,6 +178,8 @@ def serve(args, plan, outdir):
                 self.reply(json.dumps(plan).encode(), 'application/json')
             elif picture and (outdir / picture[1] / (picture[2] + '.png')).exists():
                 self.reply((outdir / picture[1] / (picture[2] + '.png')).read_bytes(), 'image/png')
+            elif photo and (args.work / photo[1]).is_file():
+                self.reply((args.work / photo[1]).read_bytes(), 'image/jpeg')
             elif font and (HERE / 'fonts' / font[1]).exists():
                 self.reply((HERE / 'fonts' / font[1]).read_bytes(), 'font/otf')
             else:
@@ -257,6 +260,30 @@ def timeline(name, beats, frames, files, voice, voice_seconds, effects, original
     return f'<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE xmeml><xmeml version="4"><sequence id="s1"><name>{escape(name)}</name><duration>{frames}</duration>{rate}<timecode>{rate}<string>00:00:00:00</string><frame>0</frame><displayformat>NDF</displayformat></timecode><media><video><format><samplecharacteristics>{rate}<width>{W}</width><height>{H}</height><pixelaspectratio>square</pixelaspectratio><fielddominance>none</fielddominance></samplecharacteristics></format>{"".join(tracks)}</video><audio>{sound}</audio></media></sequence></xmeml>'
 
 
+def patch(args, plan, name, out):
+    """Draws only the split screens, as short files of their own that lie on top of a timeline already in Premiere."""
+    beats, folder = plan['beats'], out / 'patch'
+    folder.mkdir(exist_ok=True)
+    clear = ['-vf', 'scale=out_color_matrix=bt709:out_range=tv', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-colorspace', 'bt709', '-c:v', 'prores_ks', '-profile:v', '4444', '-pix_fmt', 'yuva444p10le', '-alpha_bits', '16']
+    ends, tracks, plan['jobs'] = [b['frame'] for b in beats[1:]] + [plan['frames']], [], []
+    rate = '<rate><timebase>24</timebase><ntsc>TRUE</ntsc></rate>'
+    size = f'<width>{W}</width><height>{H}</height><pixelaspectratio>square</pixelaspectratio>'
+    for key, title in (('clip', 'photo and shot'), ('text', 'captions'), ('fx', 'flashes')):
+        items = ''
+        for n, (b, end) in enumerate(zip(beats, ends), 1):
+            if 'split' not in b:
+                continue
+            path, long = folder / f'screen {n} {title}.mov', end - b['frame']
+            plan['jobs'].append({'name': f'{key}{n}', 'layer': key, 'at': list(range(b['frame'], end)), 'encode': clear + [str(path)]})
+            url = 'file://localhost/' + urllib.parse.quote(path.resolve().as_posix().lstrip('/'))
+            items += f'<clipitem id="{key}{n}"><name>{escape(title + " - " + b["name"])}</name><enabled>TRUE</enabled><duration>{long}</duration>{rate}<start>{b["frame"]}</start><end>{end}</end><in>0</in><out>{long}</out><file id="{key}{n}file"><name>{escape(path.name)}</name><pathurl>{escape(url)}</pathurl>{rate}<duration>{long}</duration><media><video><samplecharacteristics>{rate}{size}</samplecharacteristics></video></media></file></clipitem>'
+        tracks.append(f'<track>{items}</track>')
+    if not plan['jobs']:
+        sys.exit('This plan has no split screen')
+    serve(args, plan, out)
+    (out / 'patch.xml').write_text(f'<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE xmeml><xmeml version="4"><sequence id="p1"><name>{escape(name)}</name><duration>{plan["frames"]}</duration>{rate}<timecode>{rate}<string>00:00:00:00</string><frame>0</frame><displayformat>NDF</displayformat></timecode><media><video><format><samplecharacteristics>{rate}{size}<fielddominance>none</fielddominance></samplecharacteristics></format>{"".join(tracks)}</video><audio></audio></media></sequence></xmeml>', encoding='utf-8')
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--work', type=Path, required=True)
@@ -268,6 +295,7 @@ def main():
     p.add_argument('--stills', action='store_true', help='only make one picture per beat, to check before the full run')
     p.add_argument('--sounds', type=Path, help='a folder of sound files to use instead of the made ones')
     p.add_argument('--sounds-only', action='store_true', help='only make the sounds of a finished video again')
+    p.add_argument('--patch', action='store_true', help='draw only the split screens, to lie on top of a finished timeline')
     args = p.parse_args()
 
     import wave
@@ -293,6 +321,17 @@ def main():
         sounds.make(beats, seconds, args.work / 'voice.wav', out / 'sounds.wav', args.sounds, args.ffmpeg)
         subprocess.run([args.ffmpeg, '-v', 'error', '-y', '-i', str(out / 'preview.mp4'), '-i', str(args.work / 'voice.wav'), '-i', str(out / 'sounds.wav')] + mix + ['-c:v', 'copy'] + sound + [str(out / 'preview-new.mp4')], check=True)
         (out / 'preview-new.mp4').replace(out / 'preview.mp4')
+        print('Done:', out)
+        return
+    if args.patch:
+        video_shots(args, beats, frames, out, 'split')
+        plan = {'look': design.get('look', 'classic'), 'beats': beats, 'fps': FPS, 'frames': frames, 'speaker': False}
+        if args.stills:
+            spots = [f for b, e in zip(beats, [b['frame'] for b in beats[1:]] + [frames]) if 'split' in b for f in (b['frame'] + 6, (b['frame'] + e) // 2, e - 2)]
+            plan['jobs'] = [{'name': 'stills', 'layer': 'all', 'at': spots, 'encode': ['-vf', f'scale=540:-1,tile={len(spots)}x1', '-frames:v', '1', str(out / 'patch.png')]}]
+            serve(args, plan, out)
+        else:
+            patch(args, plan, design['name'], out)
         print('Done:', out)
         return
     cuts = {round(c * FPS) for c in design.get('cuts', [])}
