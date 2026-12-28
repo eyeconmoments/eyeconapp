@@ -69,6 +69,8 @@ def screen(line, n, before, look):
     elif kind != 'real':
         b['pic'] = {'speaker': 'iconspk'}.get(kind, kind)
         b['icons'] = names
+    if kind in ('behind', 'big') and not opts.get('big'):
+        raise ValueError('needs big=WORD')
     for k in ('big', 'label', 'stamp', 'ghost', 'tone'):
         if k in opts:
             b[k] = opts[k]
