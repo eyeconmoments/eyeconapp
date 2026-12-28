@@ -55,7 +55,7 @@ def screen(line, n, before, look):
         last = before['bg'] if before else 'real'
         colour = turn[n % 3] if turn[n % 3] != last else turn[(n + 1) % 3]
     b['bg'] = 'real' if real else 'paper' if kind == 'page' else 'black' if kind == 'clip' else colour
-    layers = {'real': [], 'behind': ['back', 'spk'], 'icons': ['front'], 'speaker': ['back', 'spk', 'front'], 'big': ['back'] + ['spk'] * ('speaker' in plain), 'page': ['back', 'front'], 'clip': ['clip'], 'pic': ['back', 'spk', 'front']}[kind]
+    layers = {'real': [], 'behind': ['back', 'spk'], 'icons': ['front'], 'speaker': ['back', 'spk', 'front'], 'big': ['back', 'spk', 'front'] if 'speaker' in plain else ['back'], 'page': ['back', 'front'], 'clip': ['clip'], 'pic': ['back', 'spk', 'front']}[kind]
     b['layers'] = ([] if real else ['bg']) + layers + ['text']
     if kind == 'clip':
         file, _, start = names[0].partition('@')
