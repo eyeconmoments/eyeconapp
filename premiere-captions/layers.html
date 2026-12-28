@@ -145,7 +145,7 @@ icons:(t,s,L,K,b)=>{if(L!=='front')return;const n=b.icons.length,spots=[[[540,12
 iconspk:(t,s,L,K,b)=>{if(L==='back')disc(t,s,b.bg==='red'?mix(RED,-.36):b.bg==='paper'?RED:mix(INK,.16));if(L==='spk')speaker(t,s);
   if(L==='front'){b.icons.forEach((name,i)=>{const a=(K[0]||s)-.05+i*.16,x=[[815],[235,850],[205,540,875]][b.icons.length-1][i];if(t>a)at(x,1540+Math.sin(t*2.4+i*2)*12,pop(t,a,.4),lerp(.8,[.1,-.1,.08][i],out((t-a)/.45)),()=>icon(name,b.icons.length>2?300:360))});
    if(b.stamp)slam(t,K.length?K[K.length-1]:s+.5,540,1420,-.12,()=>stampBox(b.stamp),3)}},
-big:(t,s,L,K,b)=>{if(L==='back'){const a=(K[0]||s)-.04;if(t>a)at(540,900,pop(t,a,.4)*(1+(t-s)*.025),0,()=>huge(b.big,b.bg==='red'?(LOOK.darkOnAccent?INK:WHITE):RED,1040))}if(L==='spk'&&b.speaker)speaker(t,s)},
+big:(t,s,L,K,b)=>{if(L==='back'){const a=(K[0]||s)-.04;if(t>a)at(540,900,pop(t,a,.4)*(1+(t-s)*.025),0,()=>huge(b.big,b.bg==='red'?(LOOK.darkOnAccent?INK:WHITE):b.bg==='black'?BRIGHT:LOOK.accentOnPaper||RED,1040))}if(L==='spk'&&b.speaker)speaker(t,s)},
 behind:(t,s,L,K,b)=>{if(L==='back'&&box){const z=box[3]/H,top=(700-box[1])/z,a=(K[0]||s)-.04,p=out((t-a)/.4);if(t>a){g.save();g.globalAlpha=cl(p*1.5);at(540,top+75+lerp(120,0,p),lerp(1.25,1,p)*(1+(t-a)*.015),0,()=>{shadow(30,8,.5);huge(b.big,b.tone==='accent'?BRIGHT:WHITE,1050)});g.restore()}}
   if(L==='spk'&&film&&shot){const o=g;g=m3;g.globalCompositeOperation='copy';g.drawImage(film,0,0);g.globalCompositeOperation='destination-in';g.drawImage(shot,0,0);g=o;g.drawImage(M3,0,0)}},
 page:(t,s,L,K,b)=>{const p=out((t-s)/.45),y=b.big?1330:1190,u=Math.min(t-s,4);
@@ -157,7 +157,7 @@ page:(t,s,L,K,b)=>{const p=out((t-s)/.45),y=b.big?1330:1190,u=Math.min(t-s,4);
 number:(t,s,L,K)=>{if(L==='back'){const p=out((t-s)/.5);at(540,1060,p*(1+(t-s)*.03),0,()=>{g.fillStyle='#0c0c0e';g.beginPath();g.arc(0,0,440,0,7);g.fill()})}if(L==='spk')speaker(t,s)}
 };
 function caption(b,t){let y=b.y;const base=onDark(b),accent=b.bg==='real'||b.clip||b.bg==='black'?BRIGHT:LOOK.accentOnPaper||RED;g.textBaseline='alphabetic';g.textAlign='left';
- for(const[sz,ws]of b.lines){y+=sz*.86;const sp=sz*(LOOK.heavy==='Anton.woff2'?.33:.21);let w=0;const m=ws.map(q=>{g.font=`${q[2]?800:300} ${sz}px D`;g.letterSpacing=(sz*(q[2]?TRACK:-.045))+'px';const v=g.measureText(q[0]).width;w+=v;return v});w+=sp*(ws.length-1);const fit=Math.min(1,960/w);let x=540-w*fit/2;
+ for(const[sz,ws]of b.lines){y+=sz*.86;const sp=sz*(LOOK.heavy==='Anton.woff2'?.33:LOOK.heavy?.27:.21);let w=0;const m=ws.map(q=>{g.font=`${q[2]?800:300} ${sz}px D`;g.letterSpacing=(sz*(q[2]?TRACK:-.045))+'px';const v=g.measureText(q[0]).width;w+=v;return v});w+=sp*(ws.length-1);const fit=Math.min(1,960/w);let x=540-w*fit/2;
   ws.forEach((q,i)=>{const p=out((t-q[1])/.26);if(t>=q[1]){g.save();g.font=`${q[2]?800:300} ${sz}px D`;g.letterSpacing=(sz*(q[2]?TRACK:-.045))+'px';g.globalAlpha=cl((t-q[1]+.03)/.12);const cx=x+m[i]*fit/2,u=1-p,k=(b.y+i)%3;g.translate(cx,y+(q[2]?0:lerp(38,0,p)));
    // over the real shot the words only rise and settle
    if(b.bg==='real')g.scale(1+u*.1,1+u*.1);else if(q[2]){const c=-sz*.36;g.translate(0,c);if(k===0)g.scale(1+u*1.3,1+u*1.3);else if(k===1){g.rotate(-.5*u);g.scale(1+u*.8,1+u*.8)}else{g.transform(1,0,-.9*u,1,-420*u,0);g.scale(1,Math.max(.08,1-u*.8))}g.translate(0,-c)}
