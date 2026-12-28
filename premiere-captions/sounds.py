@@ -74,13 +74,15 @@ def make(beats, seconds, voice, path):
         if b.get('move'):
             low = b['move'] in ('spin', 'twist')
             add(swoosh(rng, .62 if low else .46, 220 if low else 400, 2600 if low else 4300), s - .22, 1)
+        elif n and beats[n - 1]['bg'] != 'real' and b['bg'] == 'real':
+            add(swoosh(rng, .4, 300, 2600), s - .18, .55)  # back to the real shot, softly
         if b.get('fx') == 'bars':
             add(buzz(rng), s - .04, .5)
         if b.get('fx') == 'flash':
             add(flicker(rng), s, .6)
         for line in b['lines']:
             for w in line[1]:
-                if len(w) > 2 and w[2]:
+                if b['bg'] != 'real' and len(w) > 2 and w[2]:
                     add(thud(rng, .2, 150), w[1], .3)
         for hit in b['hits']:
             add(thud(rng), hit, .95)

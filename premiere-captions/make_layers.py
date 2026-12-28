@@ -130,18 +130,21 @@ def cut_out(args, frames, cuts, out):
 
 
 def video_shots(args, beats, frames, outdir):
-    """Takes the frames of each beat's own video shot ("clip": {"file", "from"}), filling the upright frame."""
+    """Takes the frames of each beat's own video shot ("clip": {"file", "from"}), or of the real shot ("bg": "real")."""
     folder = outdir / 'clip'
     shutil.rmtree(folder, ignore_errors=True)
     folder.mkdir()
     for b, end in zip(beats, [b['frame'] for b in beats[1:]] + [frames]):
-        if 'clip' not in b:
+        real = b['bg'] == 'real'
+        if 'clip' not in b and not real:
             continue
         count = end - b['frame']
-        subprocess.run([args.ffmpeg, '-v', 'error', '-ss', str(b['clip']['from']), '-i', str(args.work / b['clip']['file']), '-vf', f'fps={RATE},scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},setsar=1', '-frames:v', str(count), '-start_number', str(b['frame']), '-compression_level', '1', str(folder / '%d.png')], check=True)
+        # the real shot is already in time with the voice; half a frame early lands on the right picture
+        file, start = ('speaker_a.mp4', max(0, (b['frame'] - .5) / FPS)) if real else (b['clip']['file'], b['clip']['from'])
+        subprocess.run([args.ffmpeg, '-v', 'error', '-ss', str(start), '-i', str(args.work / file), '-vf', f'fps={RATE},scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},setsar=1', '-frames:v', str(count), '-start_number', str(b['frame']), '-compression_level', '1', str(folder / '%d.png')], check=True)
         missing = [f for f in range(b['frame'], end) if not (folder / f'{f}.png').exists()]
         if missing:
-            sys.exit(f"{b['clip']['file']} is too short for the beat {b['name']}: {len(missing)} of {count} frames missing")
+            sys.exit(f"{file} is too short for the beat {b['name']}: {len(missing)} of {count} frames missing")
 
 
 def serve(args, plan, outdir):
@@ -217,7 +220,7 @@ def serve(args, plan, outdir):
         sys.exit('Drawing failed: ' + state['error'])
 
 
-def timeline(name, beats, frames, files, voice, voice_seconds, effects):
+def timeline(name, beats, frames, files, voice, voice_seconds, effects, original, cuts):
     """A Final Cut XML timeline: one track per layer, cut at every beat, so each piece can be moved or trimmed."""
     rate = '<rate><timebase>24</timebase><ntsc>TRUE</ntsc></rate>'
     url = lambda p: 'file://localhost/' + urllib.parse.quote(p.resolve().as_posix().lstrip('/'))
@@ -231,6 +234,9 @@ def timeline(name, beats, frames, files, voice, voice_seconds, effects):
         media = f'<video><samplecharacteristics>{rate}<width>{W}</width><height>{H}</height><pixelaspectratio>square</pixelaspectratio></samplecharacteristics></video>' if video else '<audio><samplecharacteristics><depth>16</depth><samplerate>48000</samplerate></samplecharacteristics><channelcount>1</channelcount></audio>'
         return f'<file id="{key}"><name>{escape(path.name)}</name><pathurl>{escape(url(path))}</pathurl>{rate}<duration>{frames}</duration><media>{media}</media></file>'
 
+    # the real shot runs untouched along the bottom, so removing what is above always brings it back
+    edges = [0] + sorted(c for c in cuts if 0 < c < frames) + [frames]
+    tracks.append('<track>' + ''.join(f'<clipitem id="o{a}"><name>original shot</name><enabled>TRUE</enabled><duration>{frames}</duration>{rate}<start>{a}</start><end>{b}</end><in>{a}</in><out>{b}</out>{file_tag("original", original, True)}</clipitem>' for a, b in zip(edges, edges[1:])) + '</track>')
     for key, path in files:
         items = ''
         for b, end in zip(beats, ends):
@@ -300,7 +306,7 @@ def main():
     plan['jobs'] = [{'name': key, 'layer': key, 'encode': colour + (opaque if key == 'bg' else clear) + [str(path)]} for key, path in files]
     plan['jobs'].append({'name': 'preview', 'layer': 'all', 'encode': ['-i', str(args.work / 'voice.wav'), '-i', str(out / 'sounds.wav'), '-filter_complex', '[1:a][2:a]amix=2:duration=first:normalize=0,alimiter=limit=0.95[a]', '-map', '0:v', '-map', '[a]'] + colour + ['-c:v', 'libx264', '-crf', '18', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', str(out / 'preview.mp4')]})
     serve(args, plan, out)
-    (out / 'timeline.xml').write_text(timeline(design['name'], beats, frames, files, args.work / 'voice.wav', seconds, out / 'sounds.wav'), encoding='utf-8')
+    (out / 'timeline.xml').write_text(timeline(design['name'], beats, frames, files, args.work / 'voice.wav', seconds, out / 'sounds.wav', args.work / 'speaker_a.mp4', cuts), encoding='utf-8')
     print('Done:', out)
 
 
