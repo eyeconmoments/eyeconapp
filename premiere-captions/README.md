@@ -11,6 +11,20 @@ Makes a reel-style edit from one talking clip: captions word by word, the speake
 
 Use `--stills` first: it makes one picture per screen to check.
 
-`layers.html` holds all the drawing. A picture in `beats.json` (`"pic"`) is one of the names in its `PIC` list. `"move"` is how a screen flies in (left, right, up, down, spin, twist, zoom), `"fx"` what covers the cut (flash, slats, bars, ring) and `"ghost"` the big text sliding behind. `"bg": "real"` leaves the real shot showing with calm captions over it; the untouched shot always runs along the bottom track of the timeline. The font is Inter (licence in `fonts/`).
+The plan can also be a short text file, which is quicker to write (read by `plan.py`, which picks the moves, wipes and colours in turn):
+
+```
+name: Animated captions - example
+look: page
+cuts: 13.6
+behind big=ROLEX | Can they *really / *do +that?
+icons page-facing-up stamp=ALLOWED | They need a / *good +reason.
+clip arrest.mp4@2.5 | That's when it / *changed.
+real | And that was it.
+```
+
+Each line is one screen: what is on it, then the words as spoken. `*word` is heavy, `+word` heavy in the accent colour, `/` starts a new caption line and `_` stands for a space in an option. The screens are `real`, `behind` (a huge word behind the speaker in the real shot), `speaker`, `icons`, `page` (a black-and-white photo card), `big`, `clip` (footage) and `pic` (a drawing from `PIC`). `look` is one of classic, page, casefile, editorial, neon or poster (`LOOKS` in `layers.html`), and icon names are the keys of `icons.json` (Microsoft Fluent Emoji, MIT licence).
+
+`layers.html` holds all the drawing. A picture in `beats.json` (`"pic"`) is one of the names in its `PIC` list. `"move"` is how a screen flies in (left, right, up, down, spin, twist, zoom), `"fx"` what covers the cut (flash, slats, bars, ring) and `"ghost"` the big text sliding behind. `"bg": "real"` leaves the real shot showing with calm captions over it; the untouched shot always runs along the bottom track of the timeline. The font licences are in `fonts/`.
 
 Needs Python with numpy and onnxruntime, ffmpeg, Chrome, and `rvm_resnet50_fp32.onnx` from the RobustVideoMatting 1.0.0 release.

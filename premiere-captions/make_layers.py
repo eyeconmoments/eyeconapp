@@ -9,6 +9,7 @@ import argparse, difflib, http.server, json, os, re, shutil, subprocess, sys, te
 from pathlib import Path
 from xml.sax.saxutils import escape
 
+import plan as planning
 import sounds
 
 W, H = 1080, 1920
@@ -167,9 +168,11 @@ def serve(args, plan, outdir):
         def do_GET(self):
             path = self.path.split('?')[0]
             picture = re.fullmatch(r'/(speaker|clip)/(\d+)\.png', path)
-            font = re.fullmatch(r'/fonts/([\w-]+\.otf)', path)
+            font = re.fullmatch(r'/fonts/([\w-]+\.(?:otf|woff2))', path)
             if path == '/':
-                self.reply((HERE / 'layers.html').read_bytes(), 'text/html; charset=utf-8')
+                self.reply((HERE / 'layers.html').read_text(encoding='utf-8').replace('/*LOOK*/classic', '/*LOOK*/' + plan['look']).encode(), 'text/html; charset=utf-8')
+            elif path == '/icons.json':
+                self.reply((HERE / 'icons.json').read_bytes(), 'application/json')
             elif path == '/plan.json':
                 self.reply(json.dumps(plan).encode(), 'application/json')
             elif picture and (outdir / picture[1] / (picture[2] + '.png')).exists():
@@ -268,7 +271,7 @@ def main():
     import wave
     with wave.open(str(args.work / 'voice.wav')) as v:
         seconds = v.getnframes() / v.getframerate()
-    design = json.loads(args.beats.read_text(encoding='utf-8'))
+    design = planning.read(args.beats)
     frames = int(seconds * FPS)
     heard = find_words(json.loads((args.work / 'words.json').read_text(encoding='utf-8')))
     for b in design['beats']:
@@ -292,7 +295,7 @@ def main():
         boxes = cut_out(args, frames, cuts, speaker)
 
     video_shots(args, beats, frames, out)
-    plan = {'beats': beats, 'fps': FPS, 'frames': frames, 'speaker': True, 'boxes': boxes}
+    plan = {'look': design.get('look', 'classic'), 'beats': beats, 'fps': FPS, 'frames': frames, 'speaker': True, 'boxes': boxes}
     if args.stills:
         ends = [b['frame'] for b in beats[1:]] + [frames]
         plan['jobs'] = [{'name': 'stills', 'layer': 'all', 'at': [e - 2 for e in ends], 'encode': ['-vf', f'scale=360:-1,tile={len(ends)}x1', '-frames:v', '1', str(out / 'stills.png')]}]
