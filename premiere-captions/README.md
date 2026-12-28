@@ -27,6 +27,8 @@ Each line is one screen: what is on it, then the words as spoken. `*word` is hea
 
 `layers.html` holds all the drawing. A picture in `beats.json` (`"pic"`) is one of the names in its `PIC` list. `"move"` is how a screen flies in (left, right, up, down, spin, twist, zoom), `"fx"` what covers the cut (flash, slats, bars, ring) and `"ghost"` the big text sliding behind. `"bg": "real"` leaves the real shot showing with calm captions over it; the untouched shot always runs along the bottom track of the timeline. The font licences are in `fonts/`.
 
+`cut.py` makes the first two of those files out of the camera's own files: any number of parts, cropped upright around the speaker, with the seconds where they join.
+
 `join.py` puts several finished videos one after another on a single timeline, with a gap and a marker between them and every layer on its own track. `A+B` joins an opening and its video without a gap, `FOLDER@SECONDS` leaves out the start of a video, and `--card` puts a short end card after every video.
 
 To add split screens to a video that is already in Premiere, change those lines in its plan and run `make_layers.py` with `--patch`: only they are drawn, as short files of their own, and need no cut-out speaker. `join.py` then lays them on top of their video.
