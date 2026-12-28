@@ -5,7 +5,7 @@ Makes a reel-style edit from one talking clip: captions word by word, the speake
 `make_layers.py` takes a folder with `speaker_a.mp4` (upright 1080x1920), `voice.wav` and whisper's `words.json`, plus a `beats.json` that says which words go on which screen. It writes to `layers/`:
 
 - a ProRes file per layer (background, video shot, shapes, speaker, pictures, captions, flashes), see-through apart from the background
-- `sounds.wav`: swooshes, flickers and buzzes for the cuts, made by `sounds.py`
+- `sounds.wav`: swooshes, flickers and buzzes for the cuts, made by `sounds.py`, or cut from your own files with `--sounds FOLDER` (picked by file name: whoosh, glitch, hit, impact, click, riser, ticking, typing); `--sounds-only` renews the sound of a finished video without drawing it again
 - `timeline.xml`, which Premiere imports as a new sequence with each layer on its own track, cut at every screen
 - `preview.mp4`
 

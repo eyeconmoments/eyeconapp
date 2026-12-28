@@ -1,4 +1,5 @@
-"""Swooshes, flickers, buzzes and thuds for the cuts, made from scratch so they are free to use."""
+"""Swooshes, flickers, buzzes and thuds for the cuts: made from scratch, or cut from a folder of sound files."""
+import subprocess
 import wave
 
 import numpy as np
@@ -55,9 +56,102 @@ def thud(rng, seconds=.45, pitch=95):
     return body + click
 
 
-def make(beats, seconds, voice, path):
+# What each sound is for: words its file name may hold, and the seconds to keep before and after its loudest moment.
+WANTED = {
+    'swoosh': (('cinematic-whoosh', 'whoosh', 'swoosh', 'swish'), .45, .3),
+    'big swoosh': (('rocket', 'whoosh', 'swoosh'), .5, .55),
+    'glitch': (('glitch', 'flicker', 'electric'), .2, .3),
+    'hit': (('hard-hit', 'hit', 'slam'), .05, .4),
+    'boom': (('impact', 'boom', 'thud'), .05, .9),
+    'pop': (('interface-click', 'pop', 'click'), .02, .2),
+    'click': (('select-click', 'click', 'pop'), .05, .3),
+    'riser': (('riser',), 1.4, .12),
+    'tick': (('ticking', 'clock'), None, None),
+    'typing': (('typing', 'keyboard'), None, None),
+    'heart': (('fast-heartbeat',), None, None),
+}
+# Long sounds that run quietly under a screen showing one of these icons.
+UNDER = {
+    'tick': {'stopwatch', 'hourglass-done', 'alarm-clock', 'watch', 'calendar'},
+    'typing': {'laptop', 'speech-balloon', 'cloud', 'envelope'},
+    'heart': {'locked', 'chains', 'police-car-light'},
+}
+
+
+def load(folder, ffmpeg):
+    """The sounds of a folder by purpose, as {name: (samples, seconds before its loudest moment)}."""
+    files = sorted(p for p in folder.iterdir() if p.suffix.lower() in ('.wav', '.mp3', '.aif', '.aiff', '.m4a', '.flac', '.ogg'))
+    found = {}
+    for purpose, (names, before, after) in WANTED.items():
+        file = next((p for name in names for p in files if name in p.stem.lower().replace(' ', '-').replace('_', '-')), None)
+        if file is None:
+            continue
+        raw = subprocess.run([ffmpeg, '-v', 'error', '-i', str(file), '-ac', '1', '-ar', str(RATE), '-f', 'f32le', '-'], capture_output=True, check=True).stdout
+        sound = np.frombuffer(raw, np.float32).astype(float)
+        if not len(sound) or not np.abs(sound).max():
+            continue
+        peak = 0
+        if before is not None:
+            peak = int(np.abs(sound).argmax())
+            first = max(0, peak - int(before * RATE))
+            sound = sound[first:peak + int(after * RATE)].copy()
+            peak -= first
+            fade = min(len(sound) - peak, int(after * RATE * .6))
+            sound[len(sound) - fade:] *= np.linspace(1, 0, fade) ** 1.5
+            rise = min(peak, int(before * RATE * .4)) if first else 0
+            sound[:rise] *= np.linspace(0, 1, rise)
+        found[purpose] = (sound, peak / RATE)
+        print(f'sound for {purpose}: {file.name}')
+    return found
+
+
+def from_folder(add, found, beats, seconds):
+    """Places a folder's sounds: a swoosh into each screen, a glitch on flashes, hits on stamps and big words."""
+    def put(names, at, level):
+        for name in names:
+            if name in found:
+                sound, lead = found[name]
+                add(sound, at - lead, level)
+                return
+
+    for n, b in enumerate(beats):
+        s, end = b['s'], beats[n + 1]['s'] if n + 1 < len(beats) else seconds
+        if b.get('move'):
+            put(('big swoosh', 'swoosh') if b['move'] in ('spin', 'twist') else ('swoosh', 'big swoosh'), s + .04, .8)
+        elif n and beats[n - 1]['bg'] != 'real' and b['bg'] == 'real':
+            put(('swoosh',), s, .4)  # back to the real shot, softly
+        if b.get('fx') in ('flash', 'tint', 'bars'):
+            put(('glitch',), s + .05, .6)
+        keys = b.get('keys') or [s + .1]
+        if b.get('stamp'):
+            put(('hit', 'boom'), keys[-1] + .1, .9)
+        if b.get('big'):
+            put(('boom', 'hit'), keys[0], .8)
+        for i, _ in enumerate(b.get('icons', [])):
+            put(('click', 'pop'), keys[min(i, len(keys) - 1)], .35)
+        for line in b['lines']:
+            for w in line[1]:
+                if b['bg'] != 'real' and len(w) > 2 and w[2]:
+                    put(('pop', 'click'), w[1], .35)
+        for hit in b['hits']:
+            put(('hit', 'boom'), hit, .9)
+        if n and b.get('tone') == 'accent':
+            put(('riser',), s, .45)  # leads up to a turning point
+        for name, icons in UNDER.items():
+            if name in found and icons & set(b.get('icons', [])):
+                bed = found[name][0][:max(0, int((end - s) * RATE))].copy()
+                edge = min(len(bed) // 3, int(.15 * RATE))
+                if edge:
+                    bed[:edge] *= np.linspace(0, 1, edge)
+                    bed[-edge:] *= np.linspace(1, 0, edge)
+                    add(bed, s, .3)
+                break
+
+
+def make(beats, seconds, voice, path, folder=None, ffmpeg='ffmpeg'):
     """Writes the whole sound track, kept clearly under the voice."""
     rng = np.random.default_rng(4)
+    found = load(folder, ffmpeg) if folder else {}
     total = int(seconds * RATE)
     track = np.zeros(total)
 
@@ -69,7 +163,9 @@ def make(beats, seconds, voice, path):
         sound = sound[:max(0, total - i)]
         track[i:i + len(sound)] += sound
 
-    for n, b in enumerate(beats):
+    if found:
+        from_folder(add, found, beats, seconds)
+    for n, b in enumerate([] if found else beats):
         s = b['s']
         if b.get('move'):
             low = b['move'] in ('spin', 'twist')
