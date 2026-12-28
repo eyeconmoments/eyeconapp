@@ -9,6 +9,8 @@ import argparse, difflib, http.server, json, os, re, shutil, subprocess, sys, te
 from pathlib import Path
 from xml.sax.saxutils import escape
 
+import sounds
+
 W, H = 1080, 1920
 HEAD_TOP, HERE = 700, Path(__file__).resolve().parent
 RATE, FPS = '24000/1001', 24000 / 1001
@@ -215,7 +217,7 @@ def serve(args, plan, outdir):
         sys.exit('Drawing failed: ' + state['error'])
 
 
-def timeline(name, beats, frames, files, voice, voice_seconds):
+def timeline(name, beats, frames, files, voice, voice_seconds, effects):
     """A Final Cut XML timeline: one track per layer, cut at every beat, so each piece can be moved or trimmed."""
     rate = '<rate><timebase>24</timebase><ntsc>TRUE</ntsc></rate>'
     url = lambda p: 'file://localhost/' + urllib.parse.quote(p.resolve().as_posix().lstrip('/'))
@@ -238,7 +240,11 @@ def timeline(name, beats, frames, files, voice, voice_seconds):
             items += f'<clipitem id="c{n}"><name>{escape(path.stem.split(' ', 1)[1] + " - " + b["name"])}</name><enabled>TRUE</enabled><duration>{frames}</duration>{rate}<start>{b["frame"]}</start><end>{end}</end><in>{b["frame"]}</in><out>{end}</out>{file_tag(key, path, True)}</clipitem>'
         tracks.append(f'<track>{items}</track>')
     length = min(frames, int(voice_seconds * FPS))
-    sound = f'<track><clipitem id="voice"><name>voice</name><enabled>TRUE</enabled><duration>{length}</duration>{rate}<start>0</start><end>{length}</end><in>0</in><out>{length}</out>{file_tag("voicefile", voice, False)}<sourcetrack><mediatype>audio</mediatype><trackindex>1</trackindex></sourcetrack></clipitem></track>'
+    audio = lambda n, name, path, a, b: f'<clipitem id="{name}{n}"><name>{name}</name><enabled>TRUE</enabled><duration>{length}</duration>{rate}<start>{a}</start><end>{b}</end><in>{a}</in><out>{b}</out>{file_tag(name + "file", path, False)}<sourcetrack><mediatype>audio</mediatype><trackindex>1</trackindex></sourcetrack></clipitem>'
+    sound = f'<track>{audio(1, "voice", voice, 0, length)}</track>'
+    # the sound effects are cut a little before each screen, where its swoosh begins
+    starts = [0] + [b['frame'] - 6 for b in beats[1:]]
+    sound += '<track>' + ''.join(audio(n, 'sounds', effects, a, b) for n, (a, b) in enumerate(zip(starts, starts[1:] + [length])) if b > a) + '</track>'
     return f'<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE xmeml><xmeml version="4"><sequence id="s1"><name>{escape(name)}</name><duration>{frames}</duration>{rate}<timecode>{rate}<string>00:00:00:00</string><frame>0</frame><displayformat>NDF</displayformat></timecode><media><video><format><samplecharacteristics>{rate}<width>{W}</width><height>{H}</height><pixelaspectratio>square</pixelaspectratio><fielddominance>none</fielddominance></samplecharacteristics></format>{"".join(tracks)}</video><audio>{sound}</audio></media></sequence></xmeml>'
 
 
@@ -286,14 +292,15 @@ def main():
         plan['jobs'] = [{'name': 'stills', 'layer': 'all', 'at': [e - 2 for e in ends], 'encode': ['-vf', f'scale=360:-1,tile={len(ends)}x1', '-frames:v', '1', str(out / 'stills.png')]}]
         serve(args, plan, out)
         return
+    sounds.make(beats, seconds, args.work / 'voice.wav', out / 'sounds.wav')
     opaque = ['-c:v', 'prores_ks', '-profile:v', '3', '-pix_fmt', 'yuv422p10le']
     clear = ['-c:v', 'prores_ks', '-profile:v', '4444', '-pix_fmt', 'yuva444p10le', '-alpha_bits', '16']
     colour = ['-vf', 'scale=out_color_matrix=bt709:out_range=tv', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-colorspace', 'bt709']
     files = [(key, out / (title + '.mov')) for key, title in LAYERS if any(key in b['layers'] for b in beats)]
     plan['jobs'] = [{'name': key, 'layer': key, 'encode': colour + (opaque if key == 'bg' else clear) + [str(path)]} for key, path in files]
-    plan['jobs'].append({'name': 'preview', 'layer': 'all', 'encode': ['-i', str(args.work / 'voice.wav')] + colour + ['-c:v', 'libx264', '-crf', '18', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', str(out / 'preview.mp4')]})
+    plan['jobs'].append({'name': 'preview', 'layer': 'all', 'encode': ['-i', str(args.work / 'voice.wav'), '-i', str(out / 'sounds.wav'), '-filter_complex', '[1:a][2:a]amix=2:duration=first:normalize=0,alimiter=limit=0.95[a]', '-map', '0:v', '-map', '[a]'] + colour + ['-c:v', 'libx264', '-crf', '18', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', str(out / 'preview.mp4')]})
     serve(args, plan, out)
-    (out / 'timeline.xml').write_text(timeline(design['name'], beats, frames, files, args.work / 'voice.wav', seconds), encoding='utf-8')
+    (out / 'timeline.xml').write_text(timeline(design['name'], beats, frames, files, args.work / 'voice.wav', seconds, out / 'sounds.wav'), encoding='utf-8')
     print('Done:', out)
 
 
