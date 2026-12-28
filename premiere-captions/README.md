@@ -27,4 +27,6 @@ Each line is one screen: what is on it, then the words as spoken. `*word` is hea
 
 `layers.html` holds all the drawing. A picture in `beats.json` (`"pic"`) is one of the names in its `PIC` list. `"move"` is how a screen flies in (left, right, up, down, spin, twist, zoom), `"fx"` what covers the cut (flash, slats, bars, ring) and `"ghost"` the big text sliding behind. `"bg": "real"` leaves the real shot showing with calm captions over it; the untouched shot always runs along the bottom track of the timeline. The font licences are in `fonts/`.
 
+`join.py` puts several finished videos one after another on a single timeline, with a gap and a marker between them and every layer on its own track.
+
 Needs Python with numpy and onnxruntime, ffmpeg, Chrome, and `rvm_resnet50_fp32.onnx` from the RobustVideoMatting 1.0.0 release.
