@@ -133,6 +133,9 @@ def from_folder(add, found, beats, seconds):
             for w in line[1]:
                 if b['bg'] != 'real' and len(w) > 2 and w[2]:
                     put(('pop', 'click'), w[1], .35)
+        if b.get('punch'):
+            put(('boom', 'hit'), b['punch'], 1.4)
+            put(('swoosh', 'big swoosh'), b['punch'] - .1, .8)
         for hit in b['hits']:
             put(('hit', 'boom'), hit, .9)
         if n and b.get('tone') == 'accent':
@@ -180,6 +183,8 @@ def make(beats, seconds, voice, path, folder=None, ffmpeg='ffmpeg'):
             for w in line[1]:
                 if b['bg'] != 'real' and len(w) > 2 and w[2]:
                     add(thud(rng, .2, 150), w[1], .3)
+        if b.get('punch'):
+            add(thud(rng, .9, 70), b['punch'], 1.4)
         for hit in b['hits']:
             add(thud(rng), hit, .95)
     with wave.open(str(voice)) as v:

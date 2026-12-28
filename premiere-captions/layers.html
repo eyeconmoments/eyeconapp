@@ -185,6 +185,15 @@ function pose(b,next,t){const a=[0,0,0,1],e=t-b.s;let m,k;if(b.pic==='behind'||b
  if(b.move&&e<IN){m=MOVES[b.move];k=1-back(e/IN)}else if(next&&next.move&&t>next.s-OUT){m=MOVES[next.move];const q=1-(next.s-t)/OUT;k=-q*q*.55}else return a;
  return[m[0]*k,m[1]*k,m[2]*k,Math.max(.05,k>=0?1+(m[3]-1)*k:1+Math.abs(m[3]-1)*-k*.8)]}
 const bump=(b,t)=>{let z=1;if(b.bg==='real')return z;for(const[,ws]of b.lines)for(const w of ws)if(w[2]&&t>=w[1])z+=.075*Math.exp(-(t-w[1])*9);return z};
+// A punch that lands on the lens: the glove comes at the viewer, the glass cracks and the picture flashes white into the cut
+function punched(b,t){const d=t-b.punch,x=540,y=900;if(d<-.26)return;
+ if(d<0){if(b.icons){const p=1-d/-.26;at(lerp(1000,x,p),lerp(1750,y,p),.25+p*p*3.4,lerp(.5,-.1,p),()=>icon('boxing-glove',430))}return}
+ seed=4242;const grow=out(d/.07),rays=[];for(let i=0;i<17;i++){let a=i*.3696+R()*.22,r=40,q=[[x+Math.cos(a)*r,y+Math.sin(a)*r]];while(r<1500){r+=90+R()*170;a+=(R()-.5)*.2;q.push([x+Math.cos(a)*r,y+Math.sin(a)*r])}rays.push(q)}
+ const path=(f,w)=>{for(const[o,c]of[[3,'#000a'],[0,'#fffffff0']]){g.strokeStyle=c;g.lineWidth=w;g.beginPath();f(o);g.stroke()}};g.lineJoin='round';
+ for(const q of rays)path(o=>q.forEach((p,i)=>{if(i<=grow*q.length)i?g.lineTo(p[0]+o,p[1]+o):g.moveTo(p[0]+o,p[1]+o)}),5);
+ for(const k of[1,2,3])if(grow*6>k)path(o=>rays.forEach((q,i)=>{const e=rays[(i+1)%rays.length];if((i*7+k*3)%5>1){g.moveTo(q[k][0]+o,q[k][1]+o);g.lineTo(e[k][0]+o,e[k][1]+o)}}),4);
+ const r=g.createRadialGradient(x,y,0,x,y,260);r.addColorStop(0,'#fffffff0');r.addColorStop(.35,'#ffffff80');r.addColorStop(1,'#fff0');g.fillStyle=r;g.fillRect(0,0,W,H);
+ g.globalAlpha=cl(1-d/.12)*.95;g.fillStyle='#fff';g.fillRect(0,0,W,H);g.globalAlpha=1}
 // Flashes and wipes over the cuts, on their own layer
 function effects(b,next,t){const one=(c,d)=>{if(!c.fx||d<-.14||d>.3)return;
   if(c.fx==='flash'){if(d<0)return;const k=1-d/.3,r=g.createRadialGradient(540,900,60,540,900,1300);r.addColorStop(0,`rgba(255,255,255,${.85*k*k})`);r.addColorStop(1,`rgba(255,255,255,${.35*k*k})`);g.fillStyle=r;g.fillRect(0,0,W,H);
@@ -208,7 +217,7 @@ function draw(t,layer){g0.setTransform(1,0,0,1,0,0);g0.clearRect(0,0,W,H);let i=
   g=m2;g.setTransform(1,0,0,1,0,0);g.clearRect(0,0,W,H);const moving=(b.move&&t-b.s<IN)||(next&&next.move&&t>next.s-OUT),n=moving?14:1;if(n>1)g.globalCompositeOperation='lighter';
   for(let q=0;q<n;q++){const u=Math.max(b.s,t+(n>1?(q/(n-1)-.5)*.6/FPS:0)),[x,y,r,z]=pose(b,next,u),Z=z*bump(b,u);g.save();g.globalAlpha=1/n;g.translate(540+x+sx,1000+y+sy);g.rotate(r);g.scale(Z,Z);g.drawImage(O,-540,-1000);g.restore()}
   g.globalCompositeOperation='source-over';g=g0;g.drawImage(M,0,0)}
- if(on('fx'))effects(b,next,t)}
+ if(on('fx')){if(b.punch)punched(b,t);effects(b,next,t)}}
 const ready=Promise.all([document.fonts.load('300 50px D'),document.fonts.load('800 50px D')]).then(()=>{
  cards=[card(kara,.95,RED,'Kara'),card(kangha,.95,'#c9c5bd','Kangha'),card(kirpan,.34,'#1b1b1f','Kirpan')];
  helmet=makeHelmet();patrol=makePatrol();redCar=makeRed();copCar=makeCop();

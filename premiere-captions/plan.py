@@ -10,7 +10,8 @@
 Words marked * are heavy and + heavy in the accent colour; / starts a new line. Scenes: real, behind big=WORD
 (a huge word behind the speaker in the real shot), icons A [B C], speaker [A B], big=WORD [speaker], page A [big= label=],
 clip FILE[@seconds], pic NAME (one of the drawn pictures), split PHOTO [seam=1000 up=150] (the real shot moves up by "up"
-and the photo pops into the part below "seam"). Extra words: red, paper, black, stamp=, move=, fx=, ghost=, start=.
+and the photo pops into the part below "seam"). Extra words: red, paper, black, stamp=, move=, fx=, ghost=, start=,
+punch=SECONDS (the screen is punched and cracks then, with a boom; add glove for a boxing glove flying in).
 An underscore in a value is a space. Colours, moves and wipes that are left out are chosen in turn.
 """
 import json
@@ -46,7 +47,7 @@ def screen(line, n, before, look):
     opts = {k: v.replace('_', ' ') for k, v in opts.items()}
     plain = [p for p in rest if '=' not in p]
     colour = next((p for p in plain if p in ('red', 'paper', 'black')), None)
-    names = [p for p in plain if p not in ('red', 'paper', 'black', 'speaker')]
+    names = [p for p in plain if p not in ('red', 'paper', 'black', 'speaker', 'glove')]
     if '=' in kind:
         kind = 'big'
     real = kind in ('real', 'behind', 'split')
@@ -71,6 +72,10 @@ def screen(line, n, before, look):
     for k in ('big', 'label', 'stamp', 'ghost', 'tone'):
         if k in opts:
             b[k] = opts[k]
+    if 'punch' in opts:
+        b['punch'] = float(opts['punch'])
+        if 'glove' in plain:
+            b['icons'] = ['boxing-glove']
     if 'start' in opts:
         b['start'] = float(opts['start'])
 
