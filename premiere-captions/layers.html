@@ -187,7 +187,7 @@ function pose(b,next,t){const a=[0,0,0,1],e=t-b.s;let m,k;if(b.pic==='behind'||b
 const bump=(b,t)=>{let z=1;if(b.bg==='real')return z;for(const[,ws]of b.lines)for(const w of ws)if(w[2]&&t>=w[1])z+=.075*Math.exp(-(t-w[1])*9);return z};
 // A punch that lands on the lens: the glove comes at the viewer, the glass cracks and the picture flashes white into the cut
 function punched(b,t){const d=t-b.punch,x=540,y=900;if(d<-.26)return;
- if(d<0){if(b.icons){const p=1-d/-.26;at(lerp(1000,x,p),lerp(1750,y,p),.25+p*p*3.4,lerp(.5,-.1,p),()=>icon('boxing-glove',430))}return}
+ if(d<0){if(b.icons&&b.icons.includes('boxing-glove')){const p=1-d/-.26;at(lerp(1000,x,p),lerp(1750,y,p),.25+p*p*3.4,lerp(.5,-.1,p),()=>icon('boxing-glove',430))}return}
  seed=4242;const grow=out(d/.07),rays=[];for(let i=0;i<17;i++){let a=i*.3696+R()*.22,r=40,q=[[x+Math.cos(a)*r,y+Math.sin(a)*r]];while(r<1500){r+=90+R()*170;a+=(R()-.5)*.2;q.push([x+Math.cos(a)*r,y+Math.sin(a)*r])}rays.push(q)}
  const path=(f,w)=>{for(const[o,c]of[[3,'#000a'],[0,'#fffffff0']]){g.strokeStyle=c;g.lineWidth=w;g.beginPath();f(o);g.stroke()}};g.lineJoin='round';
  for(const q of rays)path(o=>q.forEach((p,i)=>{if(i<=grow*q.length)i?g.lineTo(p[0]+o,p[1]+o):g.moveTo(p[0]+o,p[1]+o)}),5);
