@@ -157,7 +157,8 @@ def bright_behind(ffmpeg, pictures, beat):
     top = min(H - 100, int(beat['y']))
     high = min(H - top, int(sum(size * 1.02 + 12 for size, _ in beat['lines'])))
     grey = [np.frombuffer(subprocess.run([ffmpeg, '-v', 'error', '-i', str(p), '-vf', f'format=gray,crop={W - 120}:{high}:60:{top}', '-f', 'rawvideo', '-'], capture_output=True, check=True).stdout, np.uint8) for p in pictures]
-    return bool((np.concatenate(grey) > 200).mean() > .5)
+    grey = np.concatenate(grey)
+    return bool((grey > 200).mean() > .5 and (grey < 70).mean() < .15)
 
 
 def serve(args, plan, outdir):
