@@ -146,6 +146,18 @@ def video_shots(args, beats, frames, outdir, only=None):
         missing = [f for f in range(b['frame'], end) if not (folder / f'{f}.png').exists()]
         if missing:
             sys.exit(f"{file} is too short for the beat {b['name']}: {len(missing)} of {count} frames missing")
+        if b['lines']:
+            b['bright'] = bright_behind(args.ffmpeg, [folder / f'{f}.png' for f in (b['frame'], b['frame'] + count // 2, end - 1)], b)
+            print(f"{b['name']}: {'dark' if b['bright'] else 'white'} words on this shot")
+
+
+def bright_behind(ffmpeg, pictures, beat):
+    """Whether the shot is so bright where the caption lies that white words would disappear in it."""
+    import numpy as np
+    top = min(H - 100, int(beat['y']))
+    high = min(H - top, int(sum(size * 1.02 + 12 for size, _ in beat['lines'])))
+    grey = [np.frombuffer(subprocess.run([ffmpeg, '-v', 'error', '-i', str(p), '-vf', f'format=gray,crop={W - 120}:{high}:60:{top}', '-f', 'rawvideo', '-'], capture_output=True, check=True).stdout, np.uint8) for p in pictures]
+    return bool((np.concatenate(grey) > 200).mean() > .5)
 
 
 def serve(args, plan, outdir):
